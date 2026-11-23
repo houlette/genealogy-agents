@@ -22,6 +22,7 @@ Extend a flagged line only after its verification task is done (AGENTS.md,
 evidence rules 4 and 5). The list is the reserve for tasks.md: move a few
 rows into the queue when it runs low rather than copying the whole list.
 """
+import re
 import sys
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
@@ -55,7 +56,9 @@ def main():
             out.append("for-review")
         if "Evidence: source not recorded" in text:
             out.append("no-source")
-        if "Parents: hypothesis" in text:
+        grade = next((m.group(1) for _, line in R[pid]["lines"]
+                      for m in [re.match(r"1 NOTE Parents: (established|probable|hypothesis)", line)] if m), None)
+        if grade == "hypothesis":
             out.append("hypothesis")
         return out
 

@@ -257,3 +257,37 @@ class ParseUnit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CurrentGrade(unittest.TestCase):
+    """The current grade is the first note that begins 'Parents: <grade>'; disagreeing grade notes are reported."""
+
+    def run_grades(self, notes):
+        people = {
+            "@I1@": {"lines": [(1, "FAMC", "@F1@")] + [(1, "NOTE", n) for n in notes]},
+            "@I2@": {"lines": [(1, "FAMS", "@F1@")]},
+        }
+        families = {"@F1@": {"lines": [(1, "HUSB", "@I2@"), (1, "CHIL", "@I1@")]}}
+        old = check_tree.ROOT
+        check_tree.ROOT = "@I1@"
+        try:
+            return check_tree.link_grades(people, families)
+        finally:
+            check_tree.ROOT = old
+
+    def test_superseded_note_text_is_not_read(self):
+        s, _, conflicts = self.run_grades([
+            "Earlier grade, superseded: hypothesis (link kept). Kept: 'Parents: hypothesis' was the old note.",
+            "Parents: established. The marriage names the father.",
+        ])
+        self.assertIn("1 established, 0 probable, 0 hypothesis", s)
+        self.assertEqual(conflicts, [])
+
+    def test_two_disagreeing_grade_notes_are_reported(self):
+        s, _, conflicts = self.run_grades([
+            "Parents: probable (4 November).",
+            "Parents: hypothesis (link kept) (after review).",
+        ])
+        self.assertIn("1 probable", s)
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("@I1@ has 2 notes", conflicts[0])

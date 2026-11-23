@@ -202,23 +202,35 @@ def first_year(lines, event):
     return None
 
 
+GRADE_RE = re.compile(r"Parents: (established|probable|hypothesis)")
+
+
 def link_grades(people, families):
-    """Grade of each parent link on the root person's direct line, from the child's "Parents:" note."""
+    """Grade of each parent link on the root person's direct line, from the child's "Parents:" note.
+
+    The current grade is the first level-1 NOTE that begins "Parents: <grade>", the rule the
+    viewer (make-tree-view.py) and tools/frontier.py also use. A superseded grade note should
+    begin "Earlier grade" so that it is not read; two grade notes that disagree are reported.
+    """
     def parents(pid):
         fams = [v for l, t, v in people[pid]["lines"] if l == 1 and t == "FAMC" and v in families]
         if not fams:
             return []
         return [v for l, t, v in families[fams[0]]["lines"] if l == 1 and t in ("HUSB", "WIFE") and v in people]
 
-    grades, ungraded, hypotheses = collections.Counter(), [], []
+    grades, ungraded, hypotheses, conflicts = collections.Counter(), [], [], []
     if ROOT not in people:
-        return "direct-line parent links: root person missing", []
+        return "direct-line parent links: root person missing", [], []
     seen, queue = {ROOT}, [ROOT]
     while queue:
         pid = queue.pop()
-        notes = " ".join(v for l, t, v in people[pid]["lines"] if t in ("NOTE", "CONT", "CONC"))
         par = parents(pid)
-        m = re.search(r"Parents: (established|probable|hypothesis)", notes)
+        graded = [GRADE_RE.match(v) for l, t, v in people[pid]["lines"] if l == 1 and t == "NOTE" and GRADE_RE.match(v)]
+        m = graded[0] if graded else None
+        if len({g.group(1) for g in graded}) > 1:
+            conflicts.append(f"{pid} has {len(graded)} notes beginning 'Parents: <grade>' with different grades "
+                             f"({', '.join(g.group(1) for g in graded)}); the first is read as current, so begin "
+                             "each superseded one 'Earlier grade' instead")
         if m and m.group(1) == "hypothesis":
             hypotheses.append(pid)
         if par:
@@ -235,7 +247,7 @@ def link_grades(people, families):
                f"{len(hypotheses) - grades['hypothesis']} hypotheses without a link")
     detail = (["Direct-line people whose parent link has no 'Parents:' grade yet:"] + [f"  {x}" for x in sorted(ungraded)]
               + ["", "Recorded hypotheses (with or without a kept link):"] + [f"  {x}" for x in sorted(hypotheses)] + [""])
-    return summary, detail
+    return summary, detail, conflicts
 
 
 def main():
@@ -311,7 +323,8 @@ def main():
                     warnings.append(f"{fid} child {name(c)} born {cb}, after parent {name(p)} died {pd}")
 
     errors += source_errors
-    link_summary, link_detail = link_grades(people, families)
+    link_summary, link_detail, grade_conflicts = link_grades(people, families)
+    warnings += grade_conflicts
     source_summary += "; " + link_summary
     source_detail += link_detail
     if "--sources" in sys.argv:
