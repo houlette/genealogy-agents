@@ -136,16 +136,52 @@ def read_json(path, default=None):
 RIGHTS = {"show": [], "never": []}   # loaded from site-src/rights.json in main()
 
 
+# ---------- record images kept in the archive (tools/sources_archive.py) ----------
+# A project that keeps its images in S3 may have none of them on disk. An image still counts when the manifest lists it;
+# its web copy is reused from site/img or private/img, and only an image with no web copy yet is fetched, one at a time,
+# into a temporary file. Without this a build on such a disk finds no images, and a deploy deletes them all from the site.
+_ARCHIVE = {}
+
+
+def archive():
+    if not _ARCHIVE:
+        import sources_archive as sa
+        st = sa.settings()
+        _ARCHIVE.update(sa=sa, s=st, listed=set(sa.read_manifest(os.path.join(cfg.PROJECT_DIR, st["manifest"]))))
+    return _ARCHIVE
+
+
+def have_image(f):
+    return os.path.exists(f) or f in archive()["listed"]
+
+
+def fetch_image(f):
+    """A temporary local copy of an archived image, or None. The caller deletes it."""
+    a = archive()
+    if not a["s"].get("bucket") or f not in a["listed"]:
+        return None
+    import subprocess
+    import tempfile
+    fd, tmp = tempfile.mkstemp(suffix=os.path.splitext(f)[1])
+    os.close(fd)
+    url = a["sa"].s3_url(a["s"]) + f[len("sources/"):]
+    if subprocess.call(a["sa"].aws(["s3", "cp", url, tmp, "--only-show-errors"], a["s"])) == 0:
+        return tmp
+    os.remove(tmp)
+    return None
+
+
 def files_in(citation):
     """Image files a citation points to, including images beside a cited .md."""
     out = []
     for f in re.findall(r"sources/[^ ;),]+", citation):
         f = f.rstrip(".")
-        if re.search(r"\.(jpe?g|png)$", f, re.I) and os.path.exists(f):
+        if re.search(r"\.(jpe?g|png)$", f, re.I) and have_image(f):
             out.append(f)
         elif f.endswith(".md"):
             stem = f[:-3]
-            out += sorted(g for g in glob.glob(glob.escape(stem) + "*")
+            near = set(glob.glob(glob.escape(stem) + "*")) | {g for g in archive()["listed"] if g.startswith(stem)}
+            out += sorted(g for g in near
                           if re.search(r"\.(jpe?g|png)$", g, re.I) and not os.path.basename(g)[len(os.path.basename(stem)):].lstrip("-_").startswith(("p0", "page")))
     seen = []
     for f in out:
@@ -228,10 +264,15 @@ def make_image(path, private, images, citation, pid):
         outdir = os.path.join(PRIV if private else SITE, "img")
         os.makedirs(outdir, exist_ok=True)
         big, th = os.path.join(outdir, key + ".webp"), os.path.join(outdir, key + "_t.webp")
-        if not (os.path.exists(big) and os.path.getmtime(big) >= os.path.getmtime(path)):
+        here = os.path.exists(path)
+        if not (os.path.exists(big) and os.path.exists(th) and (not here or os.path.getmtime(big) >= os.path.getmtime(path))):
             from PIL import Image
+            src = path if here else fetch_image(path)
+            if not src:
+                print("  image not on disk and not fetched from the archive:", path)
+                return None
             try:
-                im = Image.open(path)
+                im = Image.open(src)
                 im = im.convert("RGB")
                 im.thumbnail((2000, 2000))
                 im.save(big, "WEBP", quality=80)
@@ -240,6 +281,9 @@ def make_image(path, private, images, citation, pid):
             except Exception as e:
                 print("  image failed:", path, e)
                 return None
+            finally:
+                if src != path:
+                    os.remove(src)
         from PIL import Image
         with Image.open(big) as im:
             w, h = im.size
