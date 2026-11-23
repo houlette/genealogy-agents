@@ -467,7 +467,9 @@ def me(request: Request):
     r = reader_for(request)
     if not r:
         return JSONResponse({}, 401)
-    return {"email": r["email"], "name": r["name"], "anchor": r["person"] or admin_person(), "self": bool(r["person"]),
+    # A reader not yet linked to a person reads the site from its root person, by name, never from the admin's person
+    # as if it were their own (Ryan, 23 November 2026: every page from the perspective of the person viewing it).
+    return {"email": r["email"], "name": r["name"], "anchor": r["person"] or public_data().get("root"), "self": bool(r["person"]),
             "admin": r["email"] == ADMIN_EMAIL}
 
 

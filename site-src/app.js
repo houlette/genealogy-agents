@@ -117,15 +117,56 @@ function relation(from, to, noSpouse) {
     if (r && r !== "you" && !r.includes(" of ")) return `${word(sx, "husband", "wife", "spouse")} of your ${r}`;
     if (r === "you") return word(sx, "husband", "wife", "spouse");
   }
+  // Related through the reader's own husband or wife: "your husband's 9th great-grandfather".
+  for (const s of spousesOf(from)) {
+    const r = relation(s, to, true);
+    if (r && r !== "you") return `${word(P[s]?.sx, "husband", "wife", "spouse")}'s ${r}`;
+  }
   return "";
 }
+// Whose point of view the pages take (Ryan, 23 November 2026: everything on the site from the perspective of the person
+// viewing it). A reader the admin has linked to their own person in the tree reads "you" and "your"; anyone else (not signed
+// in, or not yet linked) reads the site's root person by name, never "you" for someone who is not them.
+const viewYou = () => !!ME.self;
+const viewName = () => ME.anchor === D.root || !known(ME.anchor) ? ROOTNAME : firstName(ME.anchor);
+const youName = () => viewYou() ? "You" : viewName();
+const yourWord = cap => viewYou() ? (cap ? "Your" : "your") : viewName() + "'s";   // plain text: esc() it in HTML
 const relLabel = k => {
   const r = relation(ME.anchor, k);
   if (!r) return "";
-  if (r === "you") return "You";
-  const who = ME.anchor === D.root && !ME.self ? ROOTNAME + "'s " : "Your ";
-  return r.includes(" of your ") ? r.replace(" of your ", ME.anchor === D.root && !ME.self ? ` of ${ROOTNAME}'s ` : " of your ") : who + r;
+  if (r === "you") return youName();
+  return r.includes(" of your ") ? r.replace(" of your ", ` of ${yourWord(false)} `) : yourWord(true) + " " + r;
 };
+// Phrases in the biographies and stories marked by the build (tools/build_site.py, mark_perspective) as being about one
+// person, such as "Ryan's 9th great-grandparents on his father's father's side", rewritten for the reader. A reader who
+// does not descend from that person reads it for the site's root person; failing that, the words stay as written.
+function viewRel(box) {
+  box.querySelectorAll(".vrel").forEach(s => {
+    const k = s.dataset.k.split(" ").find(x => P[x]);
+    if (!k) return;
+    for (const [v, you, name] of [[ME.anchor, viewYou(), viewName()], [D.root, false, ROOTNAME]]) {
+      const up = upPrev(v);
+      if (!(k in up.d) || !up.d[k]) continue;
+      const cap = "cap" in s.dataset, w = s.dataset.w;
+      const who = you ? (cap ? "Your" : "your") : name + "'s";
+      let t;
+      if (/^ancestor/.test(w)) t = `${who} ${w}`;
+      else {
+        const r = relation(v, k);
+        if (!/(father|mother|parent)$/.test(r)) continue;
+        t = `${who} ${r.replace(/(?:grand)?(?:father|mother|parent)$/, m => (m.startsWith("grand") ? "grand" : "") + w.replace(/^grand/, ""))}`;
+        const n = +s.dataset.side || 0;
+        if (n) {
+          const path = [k]; while (path[0] !== v) path.unshift(up.prev[path[0]]);   // v, a parent of v, ..., k
+          const steps = path.slice(1, 1 + n).map(x => word(P[x]?.sx, "father's", "mother's", "parent's"));
+          if (steps.length === n && path.length > n + 1) t += ` on ${you ? "your" : word(P[v]?.sx, "his", "her", "their")} ${steps.join(" ")} side`;
+        }
+      }
+      s.textContent = t;
+      return;
+    }
+  });
+}
 
 // ---------- header, search ----------
 function renderMe() {
@@ -230,7 +271,7 @@ function buildJourneyShell() {
     <section class="mapwrap" aria-label="Map">
       <div class="mapctl">
         <label class="linepick">Family line <select id="linesel">${LINES.map(l => `<option value="${esc(l.sn)}">${esc(l.sn)} (${l.gens} generations)</option>`).join("")}</select></label>
-        <label class="linepick">Show <select id="allsel"><option value="">This family line only</option><option value="sel">Every ancestor of the person selected</option><option value="me">${ME.anchor === D.root && !ME.self ? `All of ${esc(ROOTNAME)}'s ancestors` : "All your ancestors"}</option></select></label>
+        <label class="linepick">Show <select id="allsel"><option value="">This family line only</option><option value="sel">Every ancestor of the person selected</option><option value="me">${viewYou() ? "All your ancestors" : `All of ${esc(viewName())}'s ancestors`}</option></select></label>
         <div class="allnote" id="allnote" hidden></div></div>
       <div class="mapbox"><div class="map" id="map"></div><div class="yearbig" id="yearbig"></div></div></section>
     <section class="timeline" aria-label="Timeline">
@@ -408,7 +449,7 @@ function drawAll(fly) {
       .bindPopup(`<b>${esc(PL[pk].name)}</b><br>${ks.map(k => `<a href="#/map/${k}">${esc(P[k].n)}</a> <small>${esc(yearsOf(k))}</small>`).join("<br>")}`, {maxHeight: 260})
       .addTo(J.all);
   });
-  const n = Object.keys(by).length, you = root === ME.anchor && (ME.self || ME.anchor !== D.root);
+  const n = Object.keys(by).length, you = root === ME.anchor && viewYou();
   note.hidden = false;
   note.innerHTML = `${you ? "Your" : esc(P[root].n) + "'s"} ${anc.length} known ancestors, at ${n} place${n === 1 ? "" : "s"}, each pinned where they were born or first recorded${unmapped ? `; ${unmapped} have no place on the map yet` : ""}. Larger pins hold more people; colours show the country of birth.`;
   if (fly && n) J.map.flyToBounds(L.latLngBounds(Object.keys(by).map(coords)), {padding: [30, 30], maxZoom: 9, duration: 1});
@@ -517,7 +558,7 @@ function showPerson(k) {
     ...childrenOf(k).map(x => card(x, word(P[x]?.sx, "Son", "Daughter", "Child"))),
   ];
   const onMap = (p.ev || []).some(e => coords(e.pk));
-  const relBtn = rel && k !== ME.anchor && known(ME.anchor) ? `<a class="btn ghost" href="#/related/${ME.anchor}/${k}">${ME.self || ME.anchor !== D.root ? "How you are related" : `How ${esc(ROOTNAME)} is related`}</a>` : "";
+  const relBtn = rel && k !== ME.anchor && known(ME.anchor) ? `<a class="btn ghost" href="#/related/${ME.anchor}/${k}">${viewYou() ? "How you are related" : `How ${esc(viewName())} is related`}</a>` : "";
   view.innerHTML = `<article class="person">${back}
     <header class="phead">
       ${rel ? `<div class="rel">${esc(rel)}</div>` : ""}
@@ -541,7 +582,7 @@ function showPerson(k) {
     ${contribForm(k)}
     ${researchNotes(k)}
     ${D.site?.history_footer ? `<p class="foot">${esc(D.site.history_footer)}</p>` : ""}
-  </article>`;
+  </article>`;  viewRel(view);
 }
 // ---------- evidence labels (site-src/README.md, "Evidence labels") ----------
 const EV_LABELS = [["Seen in the original record", "green", 1], ["Stated in a later record", "green", 0], ["From an index", "blue", 0],
@@ -597,7 +638,6 @@ let treeLegend = "";
 // The fan's centre, and the trail of centres from the reader (or the site's root) to it, shown as breadcrumbs.
 // The centre is in the address (#/tree/<id>); the trail is rebuilt from the tree when the page is reloaded.
 const FAN = {centre: null, trail: [], pick: null, paths: {}};
-const youName = () => ME.anchor === D.root && !ME.self ? ROOTNAME : "You";
 const crumbName = k => k === ME.anchor ? youName() : nameOf(k);
 function fanTrail(k) {
   const t = FAN.trail, n = FAN.pick;
@@ -857,8 +897,8 @@ function fanZoom(svg, wrap, full, start, gens, label, onView) {
 function renderPanelLite(k) {
   const p = P[k], panel = $("#panel");
   if (!known(k)) {
-    panel.innerHTML = `<h2>Your family tree</h2><p class="intro">${current === "kin"
-      ? "Your ancestors run to the left in couples, father above mother, the earliest generations furthest left as on the timeline. The line under a name opens that person's brothers and sisters, with any of their children the research has found. The arrows beside each person walk along the line; tap anyone for details."
+    panel.innerHTML = `<h2>${k === ME.anchor ? esc(yourWord(true)) : "The"} family tree</h2><p class="intro">${current === "kin"
+      ? "The ancestors run to the left in couples, father above mother, the earliest generations furthest left as on the timeline. The line under a name opens that person's brothers and sisters, with any of their children the research has found. The arrows beside each person walk along the line; tap anyone for details."
       : current === "lives" ? LIVES_HELP
       : "The chart shows every generation of ancestors the research has found; zoom out to see the outer rings. A branch where more is known gets more of the circle. Colours show where each person was born. Tap a name for details, and double-click it to put that person in the centre."}</p>${treeLegend}`;
     return;
@@ -869,7 +909,7 @@ function renderPanelLite(k) {
     <p><a class="btn" href="#/p/${k}">Open ${first}'s page &rsaquo;</a></p>
     <p class="treebtns">${current !== "tree" ? `<a class="btn ghost" href="#/tree/${k}">${first}'s ancestors</a>` : k !== FAN.centre ? `<a class="btn ghost" href="#/tree/${k}">Centre the fan here</a>` : ""} <a class="btn ghost" href="#/kin/${k}">${first}'s family tree</a></p>
     ${current === "kin" ? kinSibsHTML(k) : ""}
-    <p class="hint">${current === "kin" ? `The arrow to the left of a person goes to their parents and the one to the right back to their child; the arrow keys do the same, with up and down moving between father and mother. Relationships are to ${ME.self || ME.anchor !== D.root ? "you" : esc(ROOTNAME)}.`
+    <p class="hint">${current === "kin" ? `The arrow to the left of a person goes to their parents and the one to the right back to their child; the arrow keys do the same, with up and down moving between father and mother. Relationships are to ${viewYou() ? "you" : esc(viewName())}.`
       : current === "lives" ? LIVES_HELP
       : k === FAN.centre ? `The chart shows ${first}'s ancestors, every generation the research has found. Zoom out to see the outer rings.` : `Choose "Centre the fan here", or double-click ${first}'s name in the chart, to see ${first}'s ancestors in the middle.`}</p>
     ${treeLegend}`;
@@ -896,7 +936,7 @@ function showKin(base, focus) {
   if (KIN.base !== base) { KIN.open.clear(); KIN.depth = deep; KIN.sel = null; }
   KIN.base = base; KIN.depth = Math.min(KIN.depth || deep, deep);
   const opts = Array.from({length: deep}, (_, i) => `<option value="${i + 1}"${i + 1 === KIN.depth ? " selected" : ""}>${backLabel(i + 1)}</option>`).join("");
-  treeLegend = `<div class="fanlegend"><b>Colour stripe: where each person was born</b>${countryKey()}<span><i style="border:2px solid var(--accent);background:none"></i>${ME.self ? "Your" : esc(ROOTNAME) + "'s"} direct line</span></div>`;
+  treeLegend = `<div class="fanlegend"><b>Colour stripe: where each person was born</b>${countryKey()}<span><i style="border:2px solid var(--accent);background:none"></i>${esc(yourWord(true))} direct line</span></div>`;
   $("#view").innerHTML = `<div class="treeview"><div class="treebar">${treeSwitch("kin", base)}
     <label class="kindepth">Go back to the <select id="kindepth">${opts}</select></label><span class="hint">Tap anyone for details. The arrows beside each person walk along the line (the arrow keys do the same); zoom out to see the family names.</span><nav class="crumbs" id="kincrumbs" aria-label="The line followed"></nav></div>
     <div class="fanwrap kinwrap" id="kin" tabindex="0" aria-label="Family tree: earlier generations to the left"><div class="kincols" id="kincols" aria-hidden="true"></div><div class="kinmap" id="kinmap" aria-hidden="true"></div><div class="selcard" id="selcard" hidden></div></div><aside class="panel" id="panel"></aside></div>`;
@@ -1017,7 +1057,7 @@ function drawKin() {
     }
     el("rect", {x, y, width: BW, height: n.hm, rx: 6, class: "main"}, b);
     el("rect", {x, y, width: 5, height: n.hm, rx: 2, class: "stripe", style: `fill:var(${kn ? (regionKey((P[k].ev || []).find(e => /Born|Christened|Baptized/.test(e.t))?.pk) || "--c-un") : "--c-un"})`}, b);
-    const rel = relLabel(k), relS = rel && rel !== "You" ? (rel.startsWith("Your ") ? rel.slice(5) : rel.startsWith(ROOTNAME + "'s ") ? rel.slice(ROOTNAME.length + 3) : rel) : rel;
+    const rel = relLabel(k), relS = rel && rel.startsWith(yourWord(true) + " ") ? rel.slice(yourWord(true).length + 1) : rel;
     el("text", {x: x + 13, y: y + 22, "font-size": 15.5, class: "nm"}, b).textContent = fit(nameOf(k), 27);
     el("text", {x: x + 13, y: y + 41, "font-size": 12.5, class: "sub"}, b).textContent = n.dup ? "Also on another line: see the arrow" : fit([kn ? yearsOf(k) : "", relS].filter(Boolean).join(" · "), 34);
     if (list.length) el("text", {x: x + 13, y: y + 61, "font-size": 12.5, class: "tag", "data-tag": k}, b).textContent = fit(tagText(n), 36);
@@ -1282,7 +1322,7 @@ function showLives(base) {
     <span><i style="background:var(--muted)"></i>Birth to death</span><span><i style="background:var(--muted);border-radius:50%"></i>Only the birth year known</span>
     <span><i style="border:1.5px dashed var(--ink);background:none"></i>Birth year estimated</span><span><i style="background:var(--accent);width:5px"></i>Earliest known on the line</span>
     <span><i style="background:var(--history);opacity:.45;width:5px"></i>Historical event</span></div>`;
-  const who = base === ME.anchor ? (youName() === "You" ? "your" : esc(ROOTNAME) + "'s") : esc(firstName(base)) + "'s";
+  const who = esc(base === ME.anchor ? yourWord(false) : firstName(base) + "'s");
   $("#view").innerHTML = `<div class="treeview"><div class="treebar">${treeSwitch("lives", base)}
     <span class="lvzoom"><button type="button" data-lz="out" aria-label="Zoom out: more years at once">&minus;</button><button type="button" data-lz="in" aria-label="Zoom in">+</button><button type="button" data-lz="fit">Fit all the years</button></span>
     <label class="kindepth">Show <select id="lvwhich"><option value="all">Every family line</option><option value="long"${LV.which === "long" ? " selected" : ""}>Lines of two or more people</option></select></label>
@@ -1435,6 +1475,7 @@ function showStory(st) {
     </div>
     <div class="storymap"><div class="map" id="smap"></div><div class="yearbig" id="syear"></div></div>
   </div>`;
+  viewRel($("#view"));
   window.scrollTo(0, 0);
   S.map = L.map("smap", {zoomControl: true, scrollWheelZoom: false});
   const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
@@ -1622,7 +1663,8 @@ const table = (head, rows) => `<details><summary>Show as a table</summary><table
 
 function showNumbers() {
   current = "numbers"; stop();
-  const root = D.root;
+  // Counted from the reader when the tree has their ancestors, otherwise from the site's root person.
+  const root = parentsOf(ME.anchor).length ? ME.anchor : D.root, whose = esc(root === ME.anchor ? yourWord(false) : ROOTNAME + "'s");
   // Direct ancestors and their generation (nearest path if a person appears twice).
   const gen = upMap(root); delete gen[root];
   const anc = Object.keys(gen);
@@ -1719,7 +1761,7 @@ function showNumbers() {
     </div>
     ${sec("How far back we have got", "Ancestors found in each generation, out of the number every person has (2 parents, 4 grandparents, 8 great-grandparents and so on).", hbars(frontRows, {max: 100, labelW: 215, W: CW}),
       table(["Generation", "Found", "Possible"], front.map((f, i) => [frontRows[i].label, f.n, f.of])))}
-    ${sec("Where the family came from", `Each branch of the tree counted back to its earliest known ancestor and that person's country of birth (or, where it is not recorded, the birth country of the nearest descendant on the branch whose birthplace is), as shares of ${esc(ROOTNAME)}'s ancestry.${D.site?.origins_note ? " " + esc(D.site.origins_note) : ""}`, origBar +
+    ${sec("Where the family came from", `Each branch of the tree counted back to its earliest known ancestor and that person's country of birth (or, where it is not recorded, the birth country of the nearest descendant on the branch whose birthplace is), as shares of ${whose} ancestry.${D.site?.origins_note ? " " + esc(D.site.origins_note) : ""}`, origBar +
       `<div class="legendrow">${orig.map(o => `<span><i style="background:var(${o.v})"></i>${o.t} ${(o.f * 100).toFixed(1)}%</span>`).join("")}</div>`,
       table(["Country", "Share"], orig.map(o => [o.t, (o.f * 100).toFixed(1) + "%"])))}
     <div class="cols2">
@@ -1734,7 +1776,7 @@ function showNumbers() {
       ${sec("The most common first names", "First given names of everyone in the tree, with spellings in other languages counted together (Johann, Jean and John are all John).", hbars(nameRows, {labelW: 100, W: CW2}),
         table(["Name", "People"], nameRows.map(r => [r.label, r.value])))}
     </div>
-    ${sec("Names handed down", `Where a child on ${esc(ROOTNAME)}'s direct line carries a parent's given name, generation after generation. Spellings in other languages count as the same name (Louis and Lewis, Johann and John).`,
+    ${sec("Names handed down", `Where a child on ${whose} direct line carries a parent's given name, generation after generation. Spellings in other languages count as the same name (Louis and Lewis, Johann and John).`,
       `<ul class="chains">${chainsU.slice(0, 14).map(c => `<li><span class="nm">${esc(c.n)}, ${c.ch.length} generations:</span> ${c.ch.map(k => `<a href="#/p/${k}">${esc(P[k].n)}</a> (${P[k].by || "?"})`).join(" &rarr; ")}</li>`).join("") || "<li>None found.</li>"}</ul>`)}
   </div>`;
   document.querySelectorAll(".numbers .hov").forEach(g => {
@@ -1849,12 +1891,12 @@ function surprise() {
 }
 function showHome() {
   current = "home"; stop();
-  const me = ME.anchor, linked = ME.self || me !== D.root;
+  const me = ME.anchor, linked = viewYou();
   const mine = upMapC(me), gens = Math.max(0, ...Object.values(mine));
   const people = Object.keys(P).filter(known).length, stories = D.stories || [];
   const close = [me, ...parentsOf(me), ...parentsOf(me).flatMap(parentsOf)].filter(known);
   const big = k => `<a class="card" href="#/p/${k}"><div class="k">${esc(relLabel(k))}</div><div class="nm">${esc(P[k].n)}</div><div class="yr">${esc(yearsOf(k))}</div></a>`;
-  const lines = LINES.slice(0, 8).map(l => `<a class="tile2" href="#/line/${encodeURIComponent(l.sn)}"><b>${esc(l.sn)}</b><span>${l.gens} generations, from ${esc(yearsOf(l.founder).split(" ")[0] === "about" ? "about " + (P[l.founder].est || "") : String(P[l.founder].by || ""))}</span></a>`).join("");
+  const lines = [...LINES].sort((a, b) => (b.chain.some(k => k in mine) ? 1 : 0) - (a.chain.some(k => k in mine) ? 1 : 0)).slice(0, 8).map(l => `<a class="tile2" href="#/line/${encodeURIComponent(l.sn)}"><b>${esc(l.sn)}</b><span>${l.gens} generations, from ${esc(yearsOf(l.founder).split(" ")[0] === "about" ? "about " + (P[l.founder].est || "") : String(P[l.founder].by || ""))}</span></a>`).join("");
   const day = onThisDay();
   const hello = ME.name ? `Welcome, ${esc(ME.name.split(" ")[0])}` : "Welcome";
   $("#view").innerHTML = `<div class="home">
@@ -1864,7 +1906,7 @@ function showHome() {
       <div class="search bigsearch"><label for="hq">Find someone in the family</label>
         <input id="hq" type="search" autocomplete="off" placeholder="Type a name, for example ${esc((P[parentsOf(me)[0]] || {}).sn || (LINES[0] || {}).sn || "Smith")}"><div class="qres" id="hqres" role="listbox"></div></div>
     </section>
-    ${close.length >= 2 ? `<section><h2>${linked ? "Start with you" : `Start with ${esc(ROOTNAME)}'s family`}</h2><p class="sub">Tap a name to read about that person. Each page leads on to their parents, and theirs.</p><div class="cards big">${close.map(big).join("")}</div></section>`
+    ${close.length >= 2 ? `<section><h2>${linked ? "Start with you" : `Start with ${esc(viewName())}'s family`}</h2><p class="sub">Tap a name to read about that person. Each page leads on to their parents, and theirs.</p><div class="cards big">${close.map(big).join("")}</div></section>`
       : `<section><h2>The family lines</h2><p class="sub">Each surname, followed back as far as the records go.</p><div class="tilegrid">${lines}</div></section>`}
     ${stories.length ? `<section><h2>Read a story</h2><p class="sub">Each chapter tells how one branch of the family came to be where it is.</p>
       <div class="storylist">${stories.slice(0, 3).map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="k">${esc(st.line ? "The " + st.line + " line" : "")}</div><h3>${esc(st.title)}</h3><p>${esc(st.subtitle)}</p></a>`).join("")}</div>
@@ -1872,7 +1914,7 @@ function showHome() {
     ${day ? `<section><h2>${day.off === 0 ? "On this day in the family" : `Coming up on ${day.d.getDate()} ${MONTHS_FULL[day.d.getMonth()]}`}</h2>
       <ul class="onthisday">${day.hits.map(x => `<li><span class="yr">${x.y}</span><a href="#/p/${x.k}">${esc(x.text)}</a>, ${day.year - x.y} years ago${x.pl ? `<div class="where">${esc(x.pl)}</div>` : "."}</li>`).join("")}</ul></section>` : ""}
     <section><h2>More to explore</h2><div class="tilegrid">
-      <a class="tile2" href="#/tree"><b>Family tree</b><span>Everyone you descend from, in one picture.</span></a>
+      <a class="tile2" href="#/tree"><b>Family tree</b><span>${linked ? "Everyone you descend from" : `Everyone ${esc(viewName())} descends from`}, in one picture.</span></a>
       <a class="tile2" href="#/timeline"><b>Timeline</b><span>Every ancestor's life, century by century, by family line.</span></a>
       <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
       <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people and see the link between them.</span></a>
@@ -1915,7 +1957,7 @@ function showRelated(a, b) {
     if (!path) for (const m of spousesOf(b)) { const p2 = kinPath(a, m); if (p2) { path = p2; via = `${nameOf(b)} married ${nameOf(m)}.`; break; } }
     if (!path) for (const m of spousesOf(a)) { const p2 = kinPath(m, b); if (p2) { path = p2; via = `${nameOf(a)} married ${nameOf(m)}.`; break; } }
     const r = relation(a, b);
-    const mine = a === ME.anchor && (ME.self || ME.anchor !== D.root);
+    const mine = a === ME.anchor && viewYou();
     const say = r && r !== "you" ? `${esc(nameOf(b))} is ${mine ? "your" : esc(nameOf(a)) + "'s"} ${esc(r.replace(" of your ", mine ? " of your " : " of their "))}.` : "";
     if (!path) {
       // Not related by blood: do the two lines meet later, in someone descended from both?

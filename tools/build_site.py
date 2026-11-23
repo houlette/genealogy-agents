@@ -350,6 +350,97 @@ def read_stories(people, living, places_raw):
     return out, problems
 
 
+# ---------- whose point of view ----------
+# biographies.md and stories/ are written from the project's root person ("Ryan's 9th great-grandparents on his father's
+# father's side"), but every page of the site speaks to the person reading it (Ryan, 23 November 2026). Each such phrase is
+# wrapped in <span class="vrel"> naming the person it is about, and the page rewrites it for the reader ("your 10th
+# great-grandparents on your father's father's side"), or, for a reader who does not descend from that person, for the
+# site's root person by name. A phrase the build cannot tie to one person is left as written and listed in the report.
+
+PERSP_GEN = r"(?:(?P<n>\d+)(?:st|nd|rd|th|x) great-|(?P<gr>(?:great-)+))?(?P<w>(?:grand)?(?:father|mother|parent)s?)"
+PERSP_ANC = r"(?:(?:paternal|maternal)(?:-(?:paternal|maternal))* )?(?P<anc>ancestors?)"
+PERSP_SIDE = r"(?P<side> on his (?:(?:father|mother)['\u2019]s )+side)?"
+
+
+def mark_perspective(sections, chapters, people, graph, names, writer):
+    first = (names.get(writer) or "").split(" ")[0]
+    if not first:
+        return []
+    pat = re.compile(rf"\b{re.escape(first)}['\u2019]s (?:{PERSP_GEN}|{PERSP_ANC}){PERSP_SIDE}(?![\w-])")
+    # Every generation at which each ancestor stands above the writer (more than one where cousins married).
+    depths, layer, d = {}, {writer}, 0
+    while layer and d < 60:
+        for x in layer:
+            depths.setdefault(x, set()).add(d)
+        layer, d = {p for x in layer for p in graph[x]["p"]}, d + 1
+    left = []
+
+    def words(s):
+        return set(fold(re.sub(r"<[^>]+>", " ", s)).split())
+
+    def named(x, window, whole):
+        t = fold(names.get(x) or "").split()
+        return bool(t) and t[0] in window and (t[-1] in window or t[-1] in whole)
+
+    def mark(html, subjects, where, extra=()):
+        whole = words(html)
+        near = {y for x in subjects for y in graph[x]["p"] + graph[x]["c"] + graph[x]["s"]}
+
+        def one(m):
+            if m.group("anc"):
+                cands, w, side = [x for x in depths if x != writer], m.group("anc"), 0
+            else:
+                g = int(m.group("n")) + 2 if m.group("n") else m.group("gr").count("great-") + 2 if m.group("gr") else 0
+                w = m.group("w")
+                g = g or (2 if w.startswith("grand") else 1)
+                sx = "M" if "father" in w else "F" if "mother" in w else None
+                cands = [x for x in depths if g in depths[x] and (not sx or people[x]["sex"] == sx)]
+                side = len(re.findall(r"(?:father|mother)['\u2019]s", m.group("side") or ""))
+            # The sentence the phrase is in and the next one, as words.
+            a = max(html.rfind(". ", 0, m.start()), html.rfind(">", 0, m.start()), 0)
+            b = html.find(". ", m.end())
+            b = html.find(". ", b + 2) if b >= 0 else -1
+            window = words(html[a:b if b >= 0 else len(html)])
+            # Who it is about: the section's own people, then someone named in the sentence or the next, then the
+            # parents, children or spouses of the section's people ("daughter Ellen (Ryan's great-grandmother)"), then
+            # the chapter's people. Several at one generation give the same words, so the first one or two serve.
+            reps = ([x for x in subjects if x in cands] or [x for x in cands if named(x, window, whole)]
+                    or [x for x in cands if x in near] or [x for x in extra if x in cands])
+            if not reps:
+                left.append(f"{where}: {m.group(0)}")
+                return m.group(0)
+            reps = reps[:2 if w.endswith("s") else 1]
+            start = html[:m.start()].rstrip()
+            cap = not start or start.endswith((">", ".", ":", ";")) and not start.endswith("</strong>")
+            return (f'<span class="vrel" data-k="{" ".join(reps)}" data-w="{w}" data-side="{side}"'
+                    f'{" data-cap" if cap else ""}>{m.group(0)}</span>')
+        return pat.sub(one, html)
+
+    by_head = {}
+    for pid, secs in sections.items():
+        for s in secs:
+            by_head.setdefault((s["head"], s["html"]), []).append(pid)
+    done = {}
+    for (head, h), pids in by_head.items():
+        done[(head, h)] = mark(h, pids, f"biographies.md, {head}")
+    for secs in sections.values():
+        for s in secs:
+            s["html"] = done[(s["head"], s["html"])]
+    for ch in chapters:
+        for st in ch["steps"]:
+            one = [st["person"].strip("@")] if st.get("person") else []
+            st["html"] = mark(st["html"], one, f"stories, {ch['slug']}", [x.strip("@") for x in ch["people"]])
+    # Mentions of the writer by name that are not a relationship ("two of Ryan's lines"), for the report.
+    # Ryan as the person who remembered or reported something ("[Ryan]", "Ryan says") is a source, not a point of view.
+    bare = re.compile(rf"[^.>]{{0,60}}(?<!\[)\b{re.escape(first)}\b(?!\]|['\u2019]s (?:own|decision|request|rule|approval|memory)"
+                      r"| (?:says|said|reports|reported|remembers|remembered|recalls|recalled)\b)[^.<]{0,60}")
+    texts = [(f"biographies.md, {hd}", h) for (hd, _), h in done.items()] + [(f"stories, {c['slug']}", s["html"]) for c in chapters for s in c["steps"]]
+    for where, h in texts:
+        for m in bare.finditer(re.sub(r'<span class="vrel"[^>]*>.*?</span>', "", h)):
+            left.append(f"{where}: {m.group(0).strip()}")
+    return sorted(set(left))
+
+
 # ---------- one-sentence summaries ----------
 
 def date_phrase(d):
@@ -509,6 +600,7 @@ def main():
             places_raw[k] = dict(places_raw.get(k, {}), **v)
     stories, unmatched = biography_sections(people, names)
     chapters, story_problems = read_stories(people, living, places_raw)
+    persp_left = mark_perspective(stories, chapters, people, graph, names, cfg.ROOT.strip("@"))
 
     for d in (SITE, PRIV):
         os.makedirs(d, exist_ok=True)
@@ -644,6 +736,9 @@ def main():
     print(f"{len(service)} service records")
     print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
     print(f"stories matched to {len(stories)} people; {len(unmatched)} headings unmatched; {len(unplaced)} places not mapped")
+    if persp_left:
+        print(f"\n{len(persp_left)} phrases name the project's root person and are shown to every reader as written "
+              "(reword them, for example as a relationship the build can tie to one person):\n  " + "\n  ".join(persp_left))
     if REPORT:
         print("\nUnmatched story headings:\n  " + "\n  ".join(unmatched))
         print("\nPlaces not on the map:\n  " + "\n  ".join(unplaced))

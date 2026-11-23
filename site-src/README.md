@@ -75,6 +75,12 @@ A step with no place on the map.
 
 `place` must be a place that `site-src/places.json` puts on the map, written exactly as in `tree.ged`; the build reports a step whose place is missing. HTML comments become a collapsed "About the sources" note under the step, with their TODO sentences left out. The build stops if a step names a living person.
 
+### Whose point of view
+
+Every page speaks to the person reading it. A reader the admin has linked to their own person in the tree reads "you" and "your" ("Your 9th great-grandfather", "Everyone you descend from"), and a reader related only through a husband or wife reads "Your husband's 9th great-grandfather". A reader who is not signed in, or not yet linked, reads the site's `root` person by name ("Adrian's 10th great-grandfather"), never "you" for someone else.
+
+`biographies.md` and the story chapters are written from the project's root person, by first name ("Alex's 9th great-grandparents on his father's father's side", "Ellen was Alex's great-grandmother"). The build marks each such phrase with the person it is about (the section's own people first, then someone named in the same sentence or the next, then their parents, children or spouses, then the chapter's `people`), and the page rewrites it for the reader, including the side. For a reader who does not descend from that person the page uses the site's root person, and failing that leaves the words as written. A mention the build cannot tie to one person, such as "two of Alex's lines" or "Generation 18 from Alex", is listed at the end of the build's output; reword it without the name ("two of the family's lines"). Mentions of the root person as a source ("[Alex]", "Alex says", "Alex's memory") are left alone.
+
 ## The family tree views
 
 The "Family tree" tab has three views of a person's ancestors, each with its own address, so a reader can bookmark or share it and the browser's Back button works:
