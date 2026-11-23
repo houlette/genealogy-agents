@@ -254,12 +254,30 @@ function viewClick(ev) {
 // ---------- journey view ----------
 const J = {map: null, line: null, chain: [], sel: null, year: 1600, playing: null, pinned: false, region: null, layers: null};
 
+// The family lines from the reader's own ancestors (Ryan, 23 November 2026), worked out as tools/build_site.py works out
+// D.lines for the site's root person: per surname with two or more ancestors born in a known year, the earliest of them,
+// and the line from that person down to the reader. Another line stays reachable from a person's page or a story.
+let MYLINES = null;
+function myLines() {
+  if (MYLINES) return MYLINES;
+  const root = ME.anchor, anc = upMapC(root), by = {};
+  for (const k in anc) { const s = P[k]?.sn; if (k !== root && s && P[k].by) (by[s] ||= []).push(k); }
+  const out = [];
+  for (const [sn, ks] of Object.entries(by)) {
+    if (ks.length < 2) continue;
+    const founder = ks.reduce((a, b) => P[b].by < P[a].by ? b : a), chain = [founder];
+    for (let cur = founder, nx; cur !== root && (nx = childrenOf(cur).find(c => c in anc)); cur = nx) chain.push(nx);
+    out.push({sn, founder, chain: chain.filter(k => known(k) && !P[k].lv), gens: ks.length});
+  }
+  out.sort((a, b) => b.gens - a.gens || P[a.founder].by - P[b.founder].by);
+  return (MYLINES = out.length ? out : LINES);
+}
 function lineFor(k) {
-  return LINES.find(l => l.chain.includes(k));
+  return myLines().find(l => l.chain.includes(k)) || LINES.find(l => l.chain.includes(k));
 }
 function showJourney({line, person}) {
-  let L = line ? LINES.find(l => l.sn === line) : person ? lineFor(person) : null;
-  if (!L) { const mine = upMapC(ME.anchor); L = (J.line && person) ? J.line : J.line || LINES.find(l => l.chain.some(k => k in mine)) || LINES[0]; }
+  let L = line ? myLines().find(l => l.sn === line) || LINES.find(l => l.sn === line) : person ? lineFor(person) : null;
+  if (!L) L = J.line || myLines()[0];
   if (current !== "journey") buildJourneyShell();
   if (J.line !== L) setLine(L);
   select(person && P[person] ? person : (J.sel && J.chain.includes(J.sel) && !line ? J.sel : L.chain[0]), !!person);
@@ -277,7 +295,7 @@ function buildJourneyShell() {
   <div class="journey">
     <section class="mapwrap" aria-label="Map">
       <div class="mapctl">
-        <label class="linepick">Family line <select id="linesel">${LINES.map(l => `<option value="${esc(l.sn)}">${esc(l.sn)} (${l.gens} generations)</option>`).join("")}</select></label>
+        <label class="linepick">Family line <select id="linesel">${myLines().map(l => `<option value="${esc(l.sn)}">${esc(l.sn)} (${l.gens} generations)</option>`).join("")}</select></label>
         <label class="linepick">Show <select id="allsel"><option value="">This family line only</option><option value="sel">Every ancestor of the person selected</option><option value="me">${viewYou() ? "All your ancestors" : `All of ${esc(viewName())}'s ancestors`}</option></select></label>
         <div class="allnote" id="allnote" hidden></div></div>
       <div class="mapbox"><div class="map" id="map"></div><div class="yearbig" id="yearbig"></div></div></section>
@@ -324,7 +342,10 @@ function arc(a, b) {
 }
 function setLine(Lc) {
   J.line = Lc; J.chain = Lc.chain.filter(k => known(k));
-  $("#linesel").value = Lc.sn;
+  const sel = $("#linesel");
+  if (![...sel.options].some(o => o.value === Lc.sn))   // a line reached from a page or story that is not the reader's
+    sel.add(new Option(`${Lc.sn} (not one of ${viewYou() ? "your" : viewName() + "'s"} lines)`, Lc.sn));
+  sel.value = Lc.sn;
   // Each person's part of the route runs from about age 22 until the next generation reaches 22.
   const take = i => i === 0 ? -Infinity : (birthYear(J.chain[i]) || 0) + 22;
   const path = [], all = [];
@@ -1907,7 +1928,7 @@ function showHome() {
   const people = Object.keys(P).filter(known).length, stories = D.stories || [];
   const close = [me, ...parentsOf(me), ...parentsOf(me).flatMap(parentsOf)].filter(known);
   const big = k => `<a class="card" href="#/p/${k}"><div class="k">${esc(relLabel(k))}</div><div class="nm">${esc(P[k].n)}</div><div class="yr">${esc(yearsOf(k))}</div></a>`;
-  const lines = [...LINES].sort((a, b) => (b.chain.some(k => k in mine) ? 1 : 0) - (a.chain.some(k => k in mine) ? 1 : 0)).slice(0, 8).map(l => `<a class="tile2" href="#/line/${encodeURIComponent(l.sn)}"><b>${esc(l.sn)}</b><span>${l.gens} generations, from ${esc(yearsOf(l.founder).split(" ")[0] === "about" ? "about " + (P[l.founder].est || "") : String(P[l.founder].by || ""))}</span></a>`).join("");
+  const lines = myLines().slice(0, 8).map(l => `<a class="tile2" href="#/line/${encodeURIComponent(l.sn)}"><b>${esc(l.sn)}</b><span>${l.gens} generations, from ${esc(yearsOf(l.founder).split(" ")[0] === "about" ? "about " + (P[l.founder].est || "") : String(P[l.founder].by || ""))}</span></a>`).join("");
   const day = onThisDay();
   const hello = ME.name ? `Welcome, ${esc(ME.name.split(" ")[0])}` : "Welcome";
   $("#view").innerHTML = `<div class="home">
@@ -1915,7 +1936,7 @@ function showHome() {
       <h1>${hello}</h1>
       <p class="lead">This is our family's history: ${people} people over ${gens} generations, with ${stories.length} stories and ${Object.keys(IMG).length} original records. Find someone you know, read a story, or follow a family across the map.</p>
       <div class="search bigsearch"><label for="hq">Find someone in the family</label>
-        <input id="hq" type="search" autocomplete="off" placeholder="Type a name, for example ${esc((P[parentsOf(me)[0]] || {}).sn || (LINES[0] || {}).sn || "Smith")}"><div class="qres" id="hqres" role="listbox"></div></div>
+        <input id="hq" type="search" autocomplete="off" placeholder="Type a name, for example ${esc((P[parentsOf(me)[0]] || {}).sn || (myLines()[0] || {}).sn || "Smith")}"><div class="qres" id="hqres" role="listbox"></div></div>
     </section>
     ${close.length >= 2 ? `<section><h2>${linked ? "Start with you" : `Start with ${esc(viewName())}'s family`}</h2><p class="sub">Tap a name to read about that person. Each page leads on to their parents, and theirs.</p><div class="cards big">${close.map(big).join("")}</div></section>`
       : `<section><h2>The family lines</h2><p class="sub">Each surname, followed back as far as the records go.</p><div class="tilegrid">${lines}</div></section>`}
