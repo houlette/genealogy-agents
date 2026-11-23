@@ -264,6 +264,13 @@ function showJourney({line, person}) {
   if (J.line !== L) setLine(L);
   select(person && P[person] ? person : (J.sel && J.chain.includes(J.sel) && !line ? J.sel : L.chain[0]), !!person);
 }
+// The map's tiles: Esri's gray canvas, and over it the matching reference layer with the names of towns, rivers, states and
+// countries (the canvas alone has none). Both sit under the site's lines and pins.
+function baseTiles(map, dark) {
+  const url = kind => `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${dark ? "Dark" : "Light"}_Gray_${kind}/MapServer/tile/{z}/{y}/{x}`;
+  L.tileLayer(url("Base"), {maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"}).addTo(map);
+  L.tileLayer(url("Reference"), {maxZoom: 16}).addTo(map);
+}
 function buildJourneyShell() {
   current = "journey";
   $("#view").innerHTML = `
@@ -287,8 +294,7 @@ function buildJourneyShell() {
   </div>`;
   J.map = L.map("map", {zoomControl: true});
   const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
-  L.tileLayer(`https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${dark ? "Dark" : "Light"}_Gray_Base/MapServer/tile/{z}/{y}/{x}`,
-    {maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"}).addTo(J.map);
+  baseTiles(J.map, dark);
   J.all = L.layerGroup().addTo(J.map);
   J.layers = L.layerGroup().addTo(J.map);
   J.allMode = "";
@@ -1479,8 +1485,7 @@ function showStory(st) {
   window.scrollTo(0, 0);
   S.map = L.map("smap", {zoomControl: true, scrollWheelZoom: false});
   const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
-  L.tileLayer(`https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${dark ? "Dark" : "Light"}_Gray_Base/MapServer/tile/{z}/{y}/{x}`,
-    {maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"}).addTo(S.map);
+  baseTiles(S.map, dark);
   S.layers = L.layerGroup().addTo(S.map);
   S.pts = steps.filter(x => x.lat != null);
   S.pts.forEach(x => L.circleMarker([x.lat, x.lon], {radius: 5, color: css(x.lon > -30 ? "--map-europe" : "--map-america"), weight: 2, fillColor: css("--surface"), fillOpacity: 1})
@@ -1560,8 +1565,7 @@ function showService(k) {
   window.scrollTo(0, 0);
   SV.map = L.map("svmap", {zoomControl: true, scrollWheelZoom: false, worldCopyJump: false});
   const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
-  L.tileLayer(`https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${dark ? "Dark" : "Light"}_Gray_Base/MapServer/tile/{z}/{y}/{x}`,
-    {maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"}).addTo(SV.map);
+  baseTiles(SV.map, dark);
   SV.layers = L.layerGroup().addTo(SV.map);
   // Unwrap longitudes so a Pacific crossing runs west across the ocean, not east across the world.
   const pts = [];
