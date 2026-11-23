@@ -5,6 +5,7 @@
     python3 tools/sources_archive.py push       # upload new or changed images (never deletes)
     python3 tools/sources_archive.py verify     # compare the bucket with the manifest
     python3 tools/sources_archive.py pull       # download images the manifest lists but the disk lacks
+    python3 tools/sources_archive.py pull PATH...      # download only these images (sources/...)
     python3 tools/sources_archive.py missing PATH...   # cited paths that are neither on disk nor in the manifest
 
 Image files (the extensions in archive.extensions) under sources/ are listed
@@ -160,8 +161,21 @@ def push(s, dry_run=False):
     return subprocess.call(cmd)
 
 
-def pull(s):
+def pull(s, paths=()):
     need_bucket(s)
+    if paths:
+        # Only the named images: a bare pull copies the whole bucket, which may not fit on the disk.
+        bad = 0
+        for p in paths:
+            rel = os.path.relpath(os.path.join(PROJECT_DIR, p), PROJECT_DIR)
+            if not rel.startswith(SOURCES + os.sep):
+                print("not under sources/:", p)
+                bad = 1
+                continue
+            os.makedirs(os.path.dirname(os.path.join(PROJECT_DIR, rel)), exist_ok=True)
+            bad |= subprocess.call(aws(["s3", "cp", s3_url(s) + rel[len(SOURCES) + 1:], os.path.join(PROJECT_DIR, rel),
+                                        "--only-show-errors"], s)) != 0
+        return bad
     cmd = aws(["s3", "sync", s3_url(s), os.path.join(PROJECT_DIR, SOURCES), "--only-show-errors"]
               + include_args(), s)
     return subprocess.call(cmd)
@@ -212,7 +226,7 @@ def main():
     if a.command == "push":
         return push(s, a.dry_run)
     if a.command == "pull":
-        return pull(s)
+        return pull(s, a.paths)
     return verify(s)
 
 
