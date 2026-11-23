@@ -1673,8 +1673,15 @@ function showNumbers() {
   const gen = upMap(root); delete gen[root];
   const anc = Object.keys(gen);
   const maxG = Math.max(0, ...Object.values(gen));
-  const known = Object.keys(P).filter(k => P[k].n);
+  // The reader's tree (Ryan, 23 November 2026: every view on this page from the person signed in): their direct
+  // ancestors, and the families those ancestors made, so the brothers, sisters, half-siblings and husbands and wives
+  // count too. Without the brothers and sisters the ages at death would leave out every child who died young.
+  const fams = Object.keys(F).filter(f => F[f].h in gen || F[f].w in gen || F[f].h === root || F[f].w === root);
+  const tree = new Set([root, ...anc, ...fams.flatMap(f => [F[f].h, F[f].w, ...(F[f].c || [])]).filter(Boolean)]);
+  const known = [...tree].filter(k => P[k]?.n);
   const dead = known.filter(k => P[k].dy && P[k].by);
+  const recs = Object.keys(IMG).filter(i => (IMG[i].people || []).some(k => tree.has(k)));
+  const places = new Set(known.flatMap(k => (P[k].ev || []).map(e => e.pk).filter(pk => pk && PL[pk])));
 
   // Research frontier
   const front = [];
@@ -1710,7 +1717,7 @@ function showNumbers() {
 
   // Children per family, by century of the parents' births
   const kidsC = {};
-  Object.values(F).forEach(f => {
+  fams.map(f => F[f]).forEach(f => {
     const ys = [f.h, f.w].map(x => P[x]?.by).filter(Boolean); if (!ys.length || !(f.c || []).length) return;
     (kidsC[centuryOf(Math.min(...ys))] ||= []).push(f.c.length);
   });
@@ -1755,13 +1762,13 @@ function showNumbers() {
 
   const sec = (title, cap, body, tbl) => `<section class="chart"><h2>${title}</h2><p class="cap">${cap}</p>${body}${tbl || ""}</section>`;
   $("#view").innerHTML = `<div class="numbers"><h1>The family in numbers</h1>
-    <p class="sub">Worked out from everyone in the tree who has died. Living relatives are left out, and small groups (under five people) are not shown.</p>
+    <p class="sub">Worked out from ${whose} tree: ${whose} direct ancestors and their families, with the brothers, sisters, husbands and wives. Living relatives are left out, and small groups (under five people) are not shown.</p>
     <div class="tiles">
       <div class="tile"><b>${anc.length}</b><span>direct ancestors found</span></div>
       <div class="tile"><b>${maxG}</b><span>generations back, at the furthest</span></div>
-      <div class="tile"><b>${known.length}</b><span>people in the tree</span></div>
-      <div class="tile"><b>${Object.keys(IMG).length}</b><span>original records to look at</span></div>
-      <div class="tile"><b>${Object.keys(PL).length}</b><span>places on the map</span></div>
+      <div class="tile"><b>${known.length}</b><span>people in ${whose} tree</span></div>
+      <div class="tile"><b>${recs.length}</b><span>original records to look at</span></div>
+      <div class="tile"><b>${places.size}</b><span>places on the map</span></div>
     </div>
     ${sec("How far back we have got", "Ancestors found in each generation, out of the number every person has (2 parents, 4 grandparents, 8 great-grandparents and so on).", hbars(frontRows, {max: 100, labelW: 215, W: CW}),
       table(["Generation", "Found", "Possible"], front.map((f, i) => [frontRows[i].label, f.n, f.of])))}
@@ -1771,13 +1778,13 @@ function showNumbers() {
     <div class="cols2">
       ${sec("How long they lived", "Median age at death, by century of birth. Children who died young are included, which pulls the earlier centuries down.", vbars(lifeRows, {W: CW2}),
         table(["Born in", "People", "Median age at death"], lifeRows.map(r => [r.label, r.n, Math.round(r.value)])))}
-      ${sec("Children per family", "Average number of children recorded in the tree, by century the parents were born. Records of babies who died soon after birth are often missing, so these are low.", vbars(kidRows, {W: CW2}),
+      ${sec("Children per family", `Average number of children recorded in ${whose} ancestors' families, by century the parents were born. Records of babies who died soon after birth are often missing, so these are low.`, vbars(kidRows, {W: CW2}),
         table(["Parents born in", "Families", "Children on average"], kidRows.map(r => [r.label, r.n, r.value.toFixed(1)])))}
     </div>
     <div class="cols2">
       ${sec("Age at first marriage", "Median age at a first recorded marriage, by century of birth. Tap or point at a bar for men and women separately.", vbars(marRows, {W: CW2}),
         table(["Born in", "People", "Median", "Men", "Women"], marRows.map(r => [r.label, r.n, Math.round(r.value), r.men, r.women])))}
-      ${sec("The most common first names", "First given names of everyone in the tree, with spellings in other languages counted together (Johann, Jean and John are all John).", hbars(nameRows, {labelW: 100, W: CW2}),
+      ${sec("The most common first names", `First given names of everyone in ${whose} tree, with spellings in other languages counted together (Johann, Jean and John are all John).`, hbars(nameRows, {labelW: 100, W: CW2}),
         table(["Name", "People"], nameRows.map(r => [r.label, r.value])))}
     </div>
     ${sec("Names handed down", `Where a child on ${whose} direct line carries a parent's given name, generation after generation. Spellings in other languages count as the same name (Louis and Lewis, Johann and John).`,
