@@ -249,6 +249,52 @@ details.notes > summary { font: 600 1.15rem var(--serif); }
 .kin text.sibhead { fill: var(--muted); font-style: italic; }
 .kin text.kid.deep { fill: var(--muted); }
 .kin:hover rect.main { stroke: var(--accent); }
+/* Family tree with siblings, laid out sideways (22 November 2026): boxes, brackets, walking arrows, surname labels,
+   the column headings that stay at the top, and the overview map */
+.kinwrap:focus { outline: none; }
+.kinwrap:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kinsvg rect.main { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.kinsvg .kin.line rect.main { stroke: var(--accent); stroke-width: 2; }
+.kinsvg .kin.me rect.main { fill: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.kinsvg .kin.focus rect.main { stroke: var(--accent); stroke-width: 3; }
+.kinsvg .kin.sel rect.main { stroke: var(--ink); stroke-width: 2.5; }
+.kinsvg .kin.dup rect.main { stroke-dasharray: 5 4; }
+.kinsvg .kin text.tag { fill: var(--accent); font-weight: 600; pointer-events: all; cursor: pointer; }
+.kinsvg .kin text.tag:hover { text-decoration: underline; }
+.kinsvg .kinlines path { fill: none; stroke: var(--muted); stroke-opacity: .55; stroke-width: 1.2; vector-effect: non-scaling-stroke; cursor: inherit; }
+.kinsvg .kinlines path.on { stroke: var(--accent); stroke-opacity: 1; stroke-width: 2.2; }
+.kinsvg .kinlines path:hover { filter: none; }
+.kinsvg .karrow { cursor: pointer; }
+.kinsvg .karrow .hit { fill: transparent; }
+.kinsvg .karrow .dot { fill: var(--surface); stroke: var(--accent); stroke-width: 1.5; }
+.kinsvg .karrow .chev { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; cursor: pointer; }
+.kinsvg .karrow:hover .dot, .kinsvg .karrow:focus .dot { fill: var(--accent); }
+.kinsvg .karrow:hover .chev { stroke: var(--accent-ink); filter: none; }
+.kinsvg .karrow.more .dot, .kinsvg .karrow.dup .dot { stroke-dasharray: 3 2; }
+.kinsvg.noarrows .kinarrows { display: none; }
+.kinsvg.far g.kin text { display: none; }
+.kinsvg:not(.far) .kinnames { display: none; }
+.kinsvg text.snlab { fill: var(--ink); font-family: var(--serif); font-weight: 500; paint-order: stroke; stroke: var(--bg); stroke-width: .25em; stroke-linejoin: round; pointer-events: none; }
+.kinsvg text.snlab.entry { font-weight: 700; }
+.kinwrap .fanzoom { top: auto; bottom: 12px; }
+.kincols { position: absolute; top: 0; left: 0; right: 0; height: 0; z-index: 4; pointer-events: none; }
+.kincols div { position: absolute; top: 6px; text-align: center; font-size: .85rem; line-height: 1.25; color: var(--ink); background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kincols span { display: block; color: var(--muted); font-size: .8rem; }
+.kincols i { display: none; font-style: normal; font-weight: 600; }
+.kincols.short b, .kincols.short span { display: none; }
+.kincols.short i { display: block; }
+.kincols.short div { padding: 2px 2px; font-size: .8rem; }
+.kinmap { position: absolute; left: 12px; bottom: 12px; z-index: 5; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); padding: 4px; cursor: crosshair; }
+.fanwrap .kinmap svg { position: static; display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.kinmap rect { fill: var(--muted); opacity: .4; }
+.kinmap rect.line { opacity: .7; }
+.kinmap rect.on { fill: var(--accent); opacity: 1; }
+.kinmap rect.vp { fill: color-mix(in srgb, var(--accent) 12%, transparent); opacity: 1; stroke: var(--ink); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.panel .sibh { font-size: 1rem; margin: 18px 0 6px; }
+.panel ul.sibl { list-style: none; margin: 0; padding: 0; }
+.panel ul.sibl li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.panel ul.sibl .dates { color: var(--muted); font-size: .9rem; }
+@media (max-width: 600px) { .kinmap { display: none; } }
 
 /* How are we related */
 .related { max-width: 900px; margin: 0 auto; padding: 24px 20px 70px; }

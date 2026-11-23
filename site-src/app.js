@@ -186,7 +186,7 @@ function route() {
   if (h[0] === "numbers") return showNumbers();
   if (h[0] === "story") { const st = (D.stories || []).find(x => x.slug === h[1]); return st ? showStory(st) : showStories(); }
   if (h[0] === "tree") return showTree(h[1] && P[h[1]] ? h[1] : ME.anchor);
-  if (h[0] === "kin") return showKin(h[1] && P[h[1]] ? h[1] : null);
+  if (h[0] === "kin") return showKin(h[1] && P[h[1]] ? h[1] : null, h[2] && P[h[2]] ? h[2] : null);
   if (h[0] === "timeline") return showLives(h[1] && P[h[1]] ? h[1] : null);
   if (h[0] === "related") return showRelated(P[h[1]] ? h[1] : null, P[h[2]] ? h[2] : null);
   if (h[0] === "records") return showRecords();
@@ -780,26 +780,49 @@ function showSelCard(k) {
   c.innerHTML = `<button type="button" class="x" data-closesel aria-label="Close">&times;</button>${rel ? `<div class="rel">${esc(rel)}</div>` : ""}<b>${esc(P[k].n)}</b> <span class="dates">${esc(yearsOf(k))}</span>
     <div class="row"><a class="btn" href="#/p/${k}">Open ${first}'s page</a>${current === "tree" && k !== FAN.centre ? `<a class="btn ghost" href="#/tree/${k}">Centre the fan here</a>` : ""}</div>`;
 }
-// Zoom and pan for the fan chart: wheel, pinch, drag, and buttons. Labels too small to read are hidden.
+// Zoom and pan for the fan chart and the family tree: wheel, pinch, drag, and buttons. Labels too small to read are
+// hidden. It returns a handle that can fly the view to a place (zooming out a little on the way, as a map does),
+// and calls onView, if given, whenever the view moves.
 const FZ = {dragged: false};
-function fanZoom(svg, wrap, full, start, gens, label) {
-  let vb = {...start};
+function fanZoom(svg, wrap, full, start, gens, label, onView) {
+  let vb = {...start}, anim = 0;
   const texts = [...svg.querySelectorAll("text[data-fs]")];
   const ppu = () => Math.min(svg.clientWidth / vb.w, svg.clientHeight / vb.h) || 1;
   const apply = () => {
     svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
     const s = ppu();
     texts.forEach(t => { t.style.display = t.dataset.fs * s >= 8.5 ? "" : "none"; });
+    if (onView) onView(vb, s);
   };
+  const halt = () => { cancelAnimationFrame(anim); anim = 0; };
+  // Zooming out stops once the whole chart is in view, whichever way the chart is longer.
   const zoomAt = (f, ux, uy) => {
-    const w = Math.max(full.w / 60, Math.min(full.w * 1.05, vb.w / f)), k = w / vb.w;
+    halt();
+    const wmax = Math.max(full.w, full.h * vb.w / vb.h) * 1.05;
+    const w = Math.max(full.w / 60, Math.min(wmax, vb.w / f)), k = w / vb.w;
     vb = {x: ux - (ux - vb.x) * k, y: uy - (uy - vb.y) * k, w, h: vb.h * k};
     apply();
+  };
+  const fly = (to, ms = 700) => {
+    halt();
+    const a = {...vb}, b = {...to};
+    if (!ms || matchMedia("(prefers-reduced-motion: reduce)").matches) { vb = b; apply(); return; }
+    const ca = [a.x + a.w / 2, a.y + a.h / 2], cb = [b.x + b.w / 2, b.y + b.h / 2];
+    const far = Math.hypot(cb[0] - ca[0], cb[1] - ca[1]) / Math.max(a.w, b.w);   // in screen widths
+    const bump = Math.min(3, Math.max(0, far - 0.4)) * 0.6, t0 = performance.now();
+    const step = now => {
+      const t = Math.min(1, (now - t0) / ms), e = t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2, z = 1 + bump * Math.sin(Math.PI * t);
+      const w = a.w ** (1 - e) * b.w ** e * z, h = a.h ** (1 - e) * b.h ** e * z;
+      const cx = ca[0] + (cb[0] - ca[0]) * e, cy = ca[1] + (cb[1] - ca[1]) * e;
+      vb = {x: cx - w / 2, y: cy - h / 2, w, h}; apply();
+      anim = t < 1 ? requestAnimationFrame(step) : 0;
+    };
+    anim = requestAnimationFrame(step);
   };
   const toUser = (cx, cy) => { const r = svg.getBoundingClientRect(), s = ppu(); return [vb.x + (cx - r.left - (r.width - vb.w * s) / 2) / s, vb.y + (cy - r.top - (r.height - vb.h * s) / 2) / s]; };
   svg.addEventListener("wheel", ev => { ev.preventDefault(); tip(); const [ux, uy] = toUser(ev.clientX, ev.clientY); zoomAt(Math.exp(-ev.deltaY * 0.0015), ux, uy); }, {passive: false});
   const pts = new Map(); let last = null, moved = 0;
-  svg.addEventListener("pointerdown", ev => { pts.set(ev.pointerId, [ev.clientX, ev.clientY]); FZ.dragged = false; moved = 0; last = null; });
+  svg.addEventListener("pointerdown", ev => { halt(); pts.set(ev.pointerId, [ev.clientX, ev.clientY]); FZ.dragged = false; moved = 0; last = null; });
   svg.addEventListener("pointermove", ev => {
     if (!pts.has(ev.pointerId)) return;
     const prev = pts.get(ev.pointerId); pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
@@ -819,18 +842,23 @@ function fanZoom(svg, wrap, full, start, gens, label) {
   bar.innerHTML = `<button type="button" data-z="out" aria-label="Zoom out">&minus;</button><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="fit">${label || `All ${gens} generations`}</button>`;
   bar.addEventListener("click", ev => {
     const z = ev.target.dataset.z; if (!z) return;
-    if (z === "fit") { vb = {...full}; apply(); return; }
+    if (z === "fit") return fly({...full}, onView ? 600 : 0);
     zoomAt(z === "in" ? 1.6 : 1 / 1.6, vb.x + vb.w / 2, vb.y + vb.h / 2);
   });
   wrap.appendChild(bar);
   apply();
   new ResizeObserver(apply).observe(svg);
+  return {
+    fly, get vb() { return {...vb}; },
+    set: v => { halt(); vb = {...v}; apply(); },
+    centre: (x, y) => { halt(); vb = {...vb, x: x - vb.w / 2, y: y - vb.h / 2}; apply(); },
+  };
 }
 function renderPanelLite(k) {
   const p = P[k], panel = $("#panel");
   if (!known(k)) {
     panel.innerHTML = `<h2>Your family tree</h2><p class="intro">${current === "kin"
-      ? "Your ancestors run up the chart in couples. Under each person are their brothers and sisters, with any of their children the research has found. Choose how far back to go at the top; tap anyone for details."
+      ? "Your ancestors run to the left in couples, father above mother, the earliest generations furthest left as on the timeline. The line under a name opens that person's brothers and sisters, with any of their children the research has found. The arrows beside each person walk along the line; tap anyone for details."
       : current === "lives" ? LIVES_HELP
       : "The chart shows every generation of ancestors the research has found; zoom out to see the outer rings. A branch where more is known gets more of the circle. Colours show where each person was born. Tap a name for details, and double-click it to put that person in the centre."}</p>${treeLegend}`;
     return;
@@ -840,7 +868,8 @@ function renderPanelLite(k) {
     ${p.intro ? `<p class="intro">${esc(p.intro)}</p>` : ""}
     <p><a class="btn" href="#/p/${k}">Open ${first}'s page &rsaquo;</a></p>
     <p class="treebtns">${current !== "tree" ? `<a class="btn ghost" href="#/tree/${k}">${first}'s ancestors</a>` : k !== FAN.centre ? `<a class="btn ghost" href="#/tree/${k}">Centre the fan here</a>` : ""} <a class="btn ghost" href="#/kin/${k}">${first}'s family tree</a></p>
-    <p class="hint">${current === "kin" ? `Each couple's children are shown beneath them: the one on the line and their brothers and sisters, with any children of theirs that the research has found. Relationships are to ${ME.self || ME.anchor !== D.root ? "you" : esc(ROOTNAME)}.`
+    ${current === "kin" ? kinSibsHTML(k) : ""}
+    <p class="hint">${current === "kin" ? `The arrow to the left of a person goes to their parents and the one to the right back to their child; the arrow keys do the same, with up and down moving between father and mother. Relationships are to ${ME.self || ME.anchor !== D.root ? "you" : esc(ROOTNAME)}.`
       : current === "lives" ? LIVES_HELP
       : k === FAN.centre ? `The chart shows ${first}'s ancestors, every generation the research has found. Zoom out to see the outer rings.` : `Choose "Centre the fan here", or double-click ${first}'s name in the chart, to see ${first}'s ancestors in the middle.`}</p>
     ${treeLegend}`;
@@ -848,116 +877,347 @@ function renderPanelLite(k) {
 const countryKey = () => COUNTRIES.map(([v, t]) => `<span><i style="background:var(${v})"></i>${t}</span>`).join("");
 const treeSwitch = (mode, k) => `<span class="treeswitch"><a href="#/tree/${k}" class="${mode === "fan" ? "on" : ""}">Fan of ancestors</a><a href="#/kin/${k}" class="${mode === "kin" ? "on" : ""}">Family tree with siblings</a><a href="#/timeline/${k}" class="${mode === "lives" ? "on" : ""}">Timeline</a></span>`;
 
-// ---------- family tree with siblings: ancestors as couples, top down, with each couple's other children beside the line ----------
-const KIN = {depth: 3};
+// ---------- family tree with siblings: generations as columns, the earliest at the left as on the timeline ----------
+// Each person's brothers and sisters are folded into one line under their name, which opens the list in place.
+// The arrows beside each box walk the line: the left arrow goes to that person's parents, the right one back to their
+// child, and the view flies there. Zoomed out, the names give way to surnames placed as a map places its labels.
+// The address is #/kin/<base>/<focus>, so the browser's back button retraces the walk. Claude, 22 November 2026.
+const KIN = {depth: 0, base: null, focus: null, open: new Set(), ctl: null, L: null, sel: null};
 const KIN_ROWS = ["parents", "grandparents", "great-grandparents"];
 const backLabel = n => n <= 3 ? KIN_ROWS[n - 1] : `${ord(n - 2)} great-grandparents`;
-function showKin(base) {
-  current = "kin"; stop();
+const KG = {BW: 232, GAP: 72, PAIR: 8, SEP: 18, LINE: 19, BH: 52, TAG: 20};
+KG.CW = KG.BW + KG.GAP;
+const kinDeep = base => Math.max(1, Math.min(30, Math.max(0, ...Object.values(upMap(base)))));
+function showKin(base, focus) {
   base = base || ME.anchor;
-  const deep = Math.max(1, Math.min(12, Math.max(0, ...Object.values(upMap(base)))));
-  KIN.depth = Math.min(KIN.depth, deep);
+  if (current === "kin" && KIN.base === base && KIN.ctl && $("#kin svg")) return kinGo(focus || base);
+  current = "kin"; stop();
+  const deep = kinDeep(base);
+  if (KIN.base !== base) { KIN.open.clear(); KIN.depth = deep; KIN.sel = null; }
+  KIN.base = base; KIN.depth = Math.min(KIN.depth || deep, deep);
   const opts = Array.from({length: deep}, (_, i) => `<option value="${i + 1}"${i + 1 === KIN.depth ? " selected" : ""}>${backLabel(i + 1)}</option>`).join("");
   treeLegend = `<div class="fanlegend"><b>Colour stripe: where each person was born</b>${countryKey()}<span><i style="border:2px solid var(--accent);background:none"></i>${ME.self ? "Your" : esc(ROOTNAME) + "'s"} direct line</span></div>`;
   $("#view").innerHTML = `<div class="treeview"><div class="treebar">${treeSwitch("kin", base)}
-    <label class="kindepth">Go back to the <select id="kindepth">${opts}</select></label><span class="hint">Tap anyone for details. Use + and − to zoom, and drag to move.</span></div>
-    <div class="fanwrap" id="kin"></div><aside class="panel" id="panel"></aside></div>`;
-  $("#kindepth").addEventListener("change", e => { KIN.depth = +e.target.value; $("#kin svg")?.remove(); $(".fanzoom")?.remove(); drawKin(base); });
+    <label class="kindepth">Go back to the <select id="kindepth">${opts}</select></label><span class="hint">Tap anyone for details. The arrows beside each person walk along the line (the arrow keys do the same); zoom out to see the family names.</span><nav class="crumbs" id="kincrumbs" aria-label="The line followed"></nav></div>
+    <div class="fanwrap kinwrap" id="kin" tabindex="0" aria-label="Family tree: earlier generations to the left"><div class="kincols" id="kincols" aria-hidden="true"></div><div class="kinmap" id="kinmap" aria-hidden="true"></div><div class="selcard" id="selcard" hidden></div></div><aside class="panel" id="panel"></aside></div>`;
+  $("#kindepth").addEventListener("change", e => { KIN.depth = +e.target.value; drawKin(); kinGo(KIN.focus, {instant: true}); });
   J.chain = []; J.map = null; J.line = null;
-  drawKin(base);
-  renderPanelLite(base);
+  drawKin();
+  kinGo(focus || base, {instant: true});
+  if (!kinKeys.on) { kinKeys.on = true; document.addEventListener("keydown", kinKeys); }
 }
-function drawKin(base) {
-  const NS = "http://www.w3.org/2000/svg", wrap = $("#kin"), svg = document.createElementNS(NS, "svg");
-  const el = (t, a, p = svg) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); p.appendChild(e); return e; };
-  const BW = 240, GAP = 18, SLOT = BW + GAP, PAIR = 30, LINE = 19, BH = 54, VG = 64, N = KIN.depth;
-  const fatherOf = k => parentsOf(k).find(x => P[x]?.sx === "M") || parentsOf(k)[0] || null;
-  const motherOf = k => parentsOf(k).find(x => x !== fatherOf(k)) || null;
+// Lay the tree out. Every appearance of a person is a node: someone reached by two lines (cousins who married) is drawn
+// in full the first time, and the second time as a box whose arrow goes to the first.
+function kinLayout() {
+  const {BW, CW, PAIR, SEP, LINE, BH, TAG} = KG, base = KIN.base, N = KIN.depth;
   const byBirth = (a, b) => (birthYear(a) || 9999) - (birthYear(b) || 9999);
-  // Under each person on the line: their brothers and sisters, and any of their children the research has found.
   const listOf = k => {
     const out = [];
     const walk = (x, d) => childrenOf(x).slice().sort(byBirth).forEach(c => { if (out.length < 40) { out.push([c, d]); walk(c, d + 1); } });
     siblingsOf(k).sort(byBirth).forEach(s => { out.push([s, 0]); walk(s, 1); });
     return out;
   };
-  const relWord = r => r === 0 ? "Brothers and sisters" : r === 1 ? "Aunts and uncles" : greats(r - 1, "aunts and uncles").replace(/^./, c => c.toUpperCase());
-  const spanOf = {}, gen = {};
-  const span = (k, g) => {
-    gen[k] = g;
-    let up = 0;
-    if (g < N) { const fa = fatherOf(k), mo = motherOf(k); up = (fa ? span(fa, g + 1) : 0) + (mo ? span(mo, g + 1) : 0) + (fa && mo ? PAIR : 0); }
-    return spanOf[k] = Math.max(SLOT, up);
+  const nodes = [], first = {};
+  const mk = (k, g, child) => {
+    const n = {k, g, child, dup: k in first, fa: null, mo: null, i: nodes.length, rel: 0, y: 0};
+    nodes.push(n);
+    if (!n.dup) first[k] = n;
+    if (!n.dup && g < N) { const [fa, mo] = fanParents(k); if (fa) n.fa = mk(fa, g + 1, n); if (mo) n.mo = mk(mo, g + 1, n); }
+    n.more = !n.dup && g >= N && parentsOf(k).length > 0;
+    n.list = n.dup ? [] : listOf(k);
+    n.hm = BH + (n.list.length ? TAG : 0);
+    n.hd = 6 + (g && base === ME.anchor ? LINE : 0);   // room for the open list's heading
+    n.h = n.hm + (KIN.open.has(k) && n.list.length ? n.hd + 4 + n.list.length * LINE + 6 : 0);
+    return n;
   };
-  span(base, 0);
-  const pos = {};
-  const place = (k, L, side) => {
-    const fa = gen[k] < N ? fatherOf(k) : null, mo = gen[k] < N ? motherOf(k) : null;
-    const wf = fa ? spanOf[fa] : 0, wm = mo ? spanOf[mo] : 0, tot = wf + wm + (fa && mo ? PAIR : 0);
-    const x0 = L + (spanOf[k] - tot) / 2;
-    if (fa) place(fa, x0, "f");
-    if (mo) place(mo, x0 + wf + (fa ? PAIR : 0), "m");
-    // A husband sits at the inner (right) edge of his block and a wife at the inner (left) edge, so couples stand together.
-    const R = L + spanOf[k];
-    pos[k] = {x: side === "f" ? R - BW : side === "m" ? L : (fa && mo ? x0 + wf + PAIR / 2 : L + spanOf[k] / 2) - BW / 2, row: gen[k]};
+  const root = mk(base, 0, null);
+  // Each subtree returns its outline, the top and bottom it reaches in each generation, so the mother's side can slide
+  // up under the father's wherever their ancestors leave room. The father then sits at the foot of his own block of
+  // ancestors and the mother at the head of hers, so a couple stays together; their child sits halfway between them.
+  const lay = n => {
+    let cont = null;
+    if (n.fa) {
+      const c = lay(n.fa);
+      if (c.length > 1) { n.fa.y = Math.max(n.fa.y, Math.max(...c.slice(1).map(r => r[1])) - n.fa.hm); c[0] = [n.fa.y, n.fa.y + n.fa.h]; }
+      cont = c;
+    }
+    if (n.mo) {
+      const c = lay(n.mo);
+      if (c.length > 1) { n.mo.y = Math.min(n.mo.y, Math.min(...c.slice(1).map(r => r[0]))); c[0] = [n.mo.y, n.mo.y + n.mo.h]; }
+      let sh = 0;
+      if (cont) { sh = -Infinity; for (let d = 0; d < Math.min(cont.length, c.length); d++) sh = Math.max(sh, cont[d][1] + (d ? SEP : PAIR) - c[d][0]); }
+      n.mo.rel = sh;
+      const m = [];
+      for (let d = 0; d < Math.max(cont ? cont.length : 0, c.length); d++) {
+        const A = cont && cont[d], B = c[d] && [c[d][0] + sh, c[d][1] + sh];
+        m.push(A && B ? [Math.min(A[0], B[0]), Math.max(A[1], B[1])] : A || B);
+      }
+      cont = m;
+    }
+    const tops = [n.fa && [n.fa.y, n.fa.hm], n.mo && [n.mo.rel + n.mo.y, n.mo.hm]].filter(Boolean);
+    if (tops.length) n.y = (tops[0][0] + tops[tops.length - 1][0] + tops[tops.length - 1][1]) / 2 - n.hm / 2;
+    return [[n.y, n.y + n.h], ...(cont || [])];
   };
-  place(base, 0, "c");
-  // Keep couples side by side: a father and mother centred over one child are pulled together.
-  const list = {}, listH = {};
-  Object.keys(pos).forEach(k => { list[k] = listOf(k); listH[k] = list[k].length ? 26 + list[k].length * LINE + 6 : 0; });
-  const rowH = Array(N + 1).fill(BH);
-  Object.keys(pos).forEach(k => { rowH[pos[k].row] = Math.max(rowH[pos[k].row], BH + listH[k]); });
-  const rowY = []; let y = 0;
-  for (let r = N; r >= 0; r--) { rowY[r] = y; y += rowH[r] + VG; }
-  const mine = upMap(ME.anchor), forReader = base === ME.anchor;
-  const g = el("g", {});
-  const st = on => `stroke:${css(on ? "--accent" : "--muted")};stroke-width:${on ? 2.2 : 1.2};stroke-opacity:${on ? 1 : .55};fill:none`;
-  Object.keys(pos).forEach(k => {
-    if (gen[k] >= N) return;
-    const fa = fatherOf(k), mo = motherOf(k), pa = [fa, mo].filter(x => x && pos[x]);
-    if (!pa.length) return;
-    const cy = rowY[gen[k] + 1] + BH / 2, mx = pa.length === 2 ? (pos[fa].x + BW + pos[mo].x) / 2 : pos[pa[0]].x + BW / 2, ys = rowY[gen[k]] - VG / 2;
-    const on = k in mine;
-    if (pa.length === 2) el("path", {d: `M${pos[fa].x + BW},${cy} H${pos[mo].x}`, style: st(on)}, g);
-    el("path", {d: `M${mx},${pa.length === 2 ? cy : cy + BH / 2} V${ys} H${pos[k].x + BW / 2} V${rowY[gen[k]]}`, style: st(on)}, g);
+  lay(root);
+  const place = (n, fy) => { n.Y = fy + n.y; n.X = (N - n.g) * CW; if (n.fa) place(n.fa, fy + n.fa.rel); if (n.mo) place(n.mo, fy + n.mo.rel); };
+  place(root, 0);
+  const minY = Math.min(...nodes.map(n => n.Y));
+  nodes.forEach(n => { n.Y -= minY; n.cy = n.Y + n.hm / 2; });
+  const maxY = Math.max(...nodes.map(n => n.Y + n.h));
+  // A column's usual birth years, for its heading.
+  const cols = Array.from({length: N + 1}, (_, g) => {
+    const ys = nodes.filter(n => n.g === g && !n.dup).map(n => birthYear(n.k)).filter(Boolean).sort((a, b) => a - b);
+    return {g, x: (N - g) * CW, born: ys.length ? Math.round(ys[ys.length >> 1] / 10) * 10 : null};
   });
-  const fit = (t, n) => t.length > n ? t.slice(0, n - 1) + "…" : t;
-  const pick = (who, b) => { document.querySelectorAll(".kin.sel").forEach(e => e.classList.remove("sel")); b.classList.add("sel"); renderPanelLite(who); };
-  Object.entries(pos).forEach(([k, p]) => {
-    const x = p.x, y0 = rowY[p.row], kn = known(k), L = list[k];
-    const b = el("g", {class: "kin" + (k === ME.anchor ? " me" : "") + (k in mine ? " line" : ""), "data-id": k}, g);
-    if (L.length) {
-      el("rect", {x: x + 4, y: y0 + BH - 4, width: BW - 8, height: listH[k] + 4, rx: 5, class: "sibs"}, b);
-      el("text", {x: x + 12, y: y0 + BH + 16, "font-size": 13, "data-fs": 13, class: "sibhead"}, b).textContent = forReader ? relWord(p.row) : "Brothers and sisters";
-      L.forEach(([c, d], i) => {
-        const t = el("text", {x: x + 12 + d * 10, y: y0 + BH + 26 + (i + 1) * LINE - 5, "font-size": 12.5, "data-fs": 12.5, class: "sub kid" + (d ? " deep" : ""), "data-id": c}, b);
+  return {nodes, first, root, cols, W: (N + 1) * CW - KG.GAP, H: maxY, N};
+}
+const kinSurname = k => known(k) ? (P[k].sn || P[k].n.split(" ").slice(-1)[0]) : "";
+function drawKin() {
+  const NS = "http://www.w3.org/2000/svg", wrap = $("#kin");
+  wrap.querySelector("svg.kinsvg")?.remove(); wrap.querySelector(".fanzoom")?.remove();
+  const svg = document.createElementNS(NS, "svg"); svg.setAttribute("class", "kinsvg");
+  const el = (t, a, p = svg) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); p.appendChild(e); return e; };
+  const {BW, CW, GAP, LINE, BH} = KG;
+  const L = KIN.L = kinLayout(), {nodes, N} = L, base = KIN.base;
+  const mine = upMap(ME.anchor), forReader = base === ME.anchor;
+  const relWord = (r, n, sx) => {
+    const one = n === 1;
+    if (r === 0) return one ? word(sx, "brother", "sister", "brother or sister") : "brothers and sisters";
+    const w = one ? word(sx, "uncle", "aunt", "aunt or uncle") : "aunts and uncles";
+    return r === 1 ? w : greats(r - 1, w);
+  };
+  const tagText = n => {
+    const sibs = n.list.filter(([, d]) => !d), sx = sibs.length === 1 ? P[sibs[0][0]]?.sx : null;
+    return `${KIN.open.has(n.k) ? "▾" : "▸"} ${sibs.length} ${relWord(0, sibs.length, sx)}`;
+  };
+  const headText = n => {
+    const w = forReader && n.g ? relWord(n.g, 2) : "";
+    return w && w[0].toUpperCase() + w.slice(1);
+  };
+  const fit = (t, m) => t.length > m ? t.slice(0, m - 1) + "…" : t;
+  const lines = el("g", {class: "kinlines"}), boxes = el("g", {}), arrows = el("g", {class: "kinarrows"}), names = el("g", {class: "kinnames"});
+  // Connectors: from each person's left edge to a bracket that joins their father and mother.
+  nodes.forEach(n => {
+    const pa = [n.fa, n.mo].filter(Boolean);
+    if (!pa.length) return;
+    const xm = n.X - GAP / 2, pr = n.X - GAP, ys = [n.cy, ...pa.map(p => p.cy)];
+    el("path", {d: `M${n.X},${n.cy} H${xm} M${xm},${Math.min(...ys)} V${Math.max(...ys)}` + pa.map(p => ` M${xm},${p.cy} H${pr}`).join(""), class: n.k in mine ? "on" : ""}, lines);
+  });
+  nodes.forEach(n => {
+    const k = n.k, x = n.X, y = n.Y, kn = known(k), list = n.list, open = KIN.open.has(k) && list.length;
+    const b = el("g", {class: "kin" + (k === ME.anchor ? " me" : "") + (k in mine ? " line" : "") + (n.dup ? " dup" : ""), "data-id": k, "data-n": n.i}, boxes);
+    if (open) {
+      el("rect", {x: x + 4, y: y + n.hm - 4, width: BW - 8, height: n.h - n.hm + 4, rx: 5, class: "sibs"}, b);
+      const hd = headText(n);
+      if (hd) el("text", {x: x + 12, y: y + n.hm + 14, "font-size": 12.5, class: "sibhead"}, b).textContent = fit(hd, 36);
+      list.forEach(([c, d], i) => {
         const yrs = known(c) ? (P[c].by || P[c].est ? `${P[c].by ? "" : "c. "}${P[c].by || P[c].est}${P[c].dy ? "–" + P[c].dy : ""}` : "") : "";
-        t.textContent = fit((d ? "↳ " : "") + nameOf(c) + (yrs ? "  " + yrs : ""), 34 - d * 2);
+        el("text", {x: x + 12 + d * 10, y: y + n.hm + n.hd + (i + 1) * LINE - 4, "font-size": 12.5, class: "sub kid" + (d ? " deep" : ""), "data-id": c}, b).textContent = fit((d ? "↳ " : "") + nameOf(c) + (yrs ? "  " + yrs : ""), 34 - d * 2);
       });
     }
-    el("rect", {x, y: y0, width: BW, height: BH, rx: 6, fill: css("--surface"), stroke: css(k in mine ? "--accent" : "--line"), "stroke-width": k in mine ? 2 : 1, class: "main"}, b);
-    el("rect", {x, y: y0, width: 5, height: BH, rx: 2, fill: kn ? colorFor(k) : css("--c-un")}, b);
+    el("rect", {x, y, width: BW, height: n.hm, rx: 6, class: "main"}, b);
+    el("rect", {x, y, width: 5, height: n.hm, rx: 2, class: "stripe", style: `fill:var(${kn ? (regionKey((P[k].ev || []).find(e => /Born|Christened|Baptized/.test(e.t))?.pk) || "--c-un") : "--c-un"})`}, b);
     const rel = relLabel(k), relS = rel && rel !== "You" ? (rel.startsWith("Your ") ? rel.slice(5) : rel.startsWith(ROOTNAME + "'s ") ? rel.slice(ROOTNAME.length + 3) : rel) : rel;
-    el("text", {x: x + 13, y: y0 + 23, "font-size": 15.5, "data-fs": 15.5, class: "nm"}, b).textContent = fit(nameOf(k), 27);
-    el("text", {x: x + 13, y: y0 + 43, "font-size": 12.5, "data-fs": 12.5, class: "sub"}, b).textContent = fit([kn ? yearsOf(k) : "", relS].filter(Boolean).join(" · "), 34);
-    b.addEventListener("pointermove", ev => {
-      const who = ev.target.closest("[data-id]")?.dataset.id || k, r = relLabel(who), sp = spousesOf(who).filter(known).map(x => P[x].n);
-      tip(ev, `<b>${esc(nameOf(who))}</b>${known(who) ? "<br>" + esc(yearsOf(who)) : ""}${r ? "<br>" + esc(r) : ""}${sp.length ? "<br>Married " + sp.map(esc).join(", ") : ""}`);
-    });
-    b.addEventListener("pointerleave", () => tip());
-    b.addEventListener("click", ev => { if (FZ.dragged) return; tip(); pick(ev.target.closest("[data-id]")?.dataset.id || k, b); });
+    el("text", {x: x + 13, y: y + 22, "font-size": 15.5, class: "nm"}, b).textContent = fit(nameOf(k), 27);
+    el("text", {x: x + 13, y: y + 41, "font-size": 12.5, class: "sub"}, b).textContent = n.dup ? "Also on another line: see the arrow" : fit([kn ? yearsOf(k) : "", relS].filter(Boolean).join(" · "), 34);
+    if (list.length) el("text", {x: x + 13, y: y + 61, "font-size": 12.5, class: "tag", "data-tag": k}, b).textContent = fit(tagText(n), 36);
+    // Arrows: to this person's parents (or, past the chosen depth, a dashed one that adds generations; on a second
+    // appearance, one that goes to the first), and back to the child on the line.
+    const up = n.fa || n.mo ? "up" : n.more ? "more" : n.dup ? "dup" : null;
+    const arrow = (cx, dir, cls, label) => {
+      const a = el("g", {class: "karrow " + cls, "data-walk": dir, "data-n": n.i, role: "button", "aria-label": label}, arrows);
+      el("circle", {cx, cy: n.cy, r: 20, class: "hit"}, a);
+      el("circle", {cx, cy: n.cy, r: 11, class: "dot"}, a);
+      el("path", {d: dir === "down" ? `M${cx - 3},${n.cy - 5} l6,5 l-6,5` : `M${cx + 3},${n.cy - 5} l-6,5 l6,5`, class: "chev"}, a);
+    };
+    if (up) arrow(x - 15, up, up, up === "dup" ? `Go to ${nameOf(k)} on the other line` : up === "more" ? `Show ${nameOf(k)}'s parents` : `Go to ${nameOf(k)}'s parents`);
+    if (n.child) arrow(x + BW + 15, "down", "down", `Back to ${nameOf(n.child.k)}`);
+    // The surname label for the zoomed-out view. Where a surname joins the line (a mother's family, or the start)
+    // it is placed first; a father's father of the same name is placed only where there is room.
+    const sn = kinSurname(k);
+    if (sn && !n.dup) {
+      n.lab = el("text", {x: x + BW / 2, y: n.cy, class: "snlab", "text-anchor": "middle", "dominant-baseline": "central"}, names);
+      n.lab.textContent = sn; n.labW = sn.length * 0.6 + 0.8;
+      n.entry = !n.child || kinSurname(n.child.k) !== sn;
+    }
   });
-  const xs = Object.values(pos).map(p => p.x), minX = Math.min(...xs), maxX = Math.max(...xs) + BW;
-  for (let r = 1; r <= N; r++) el("text", {x: minX - 18, y: rowY[r] + BH / 2 + 5, "text-anchor": "end", "font-size": 17, "data-fs": 17, class: "rowlab"}, g).textContent = backLabel(r)[0].toUpperCase() + backLabel(r).slice(1);
-  wrap.appendChild(svg);
-  const pad = 30, labW = 240, full = {x: minX - labW - pad, y: -pad - 50, w: maxX - minX + labW + 2 * pad, h: y - VG + 2 * pad + 50};
-  const r = wrap.getBoundingClientRect(), W = r.width || 900, H = r.height || 700;
-  let start = full;
-  if (Math.min(W / full.w, H / full.h) < 1.05) {   // too small to read: start at a readable size, the base person at the bottom centre
-    const s = 1.1, w = W / s, h = H / s, me = pos[base];
-    start = {x: me.x + BW / 2 - w / 2, y: Math.max(full.y, full.y + full.h - h), w, h};
+  // How much of the chart each person heads, for the label order.
+  const ext = n => { if (n.ex) return n.ex; let a = n.Y, b = n.Y + n.h; for (const p of [n.fa, n.mo]) if (p) { const e = ext(p); a = Math.min(a, e[0]); b = Math.max(b, e[1]); } return (n.ex = [a, b]); };
+  nodes.forEach(n => { n.ext = ext(n)[1] - ext(n)[0]; });
+  L.labs = nodes.filter(n => n.lab).sort((a, b) => (b.entry - a.entry) || (b.ext - a.ext) || (a.g - b.g));
+  wrap.insertBefore(svg, wrap.firstChild);
+  // Events: a box selects its person; an arrow walks; the sibling line opens its list.
+  svg.addEventListener("click", ev => {
+    if (FZ.dragged) return;
+    tip();
+    const a = ev.target.closest("[data-walk]");
+    if (a) { const n = L.nodes[+a.dataset.n]; return kinStep(n, a.dataset.walk); }
+    const t = ev.target.closest("[data-tag]");
+    if (t) return kinToggle(t.dataset.tag);
+    const b = ev.target.closest("g.kin");
+    if (b) kinPick(ev.target.closest("[data-id]")?.dataset.id || b.dataset.id, L.nodes[+b.dataset.n]);
+  });
+  svg.addEventListener("pointermove", ev => {
+    const b = ev.target.closest("g.kin");
+    if (!b || FZ.dragged) return tip();
+    const who = ev.target.closest("[data-id]")?.dataset.id || b.dataset.id, r = relLabel(who), sp = spousesOf(who).filter(known).map(x => P[x].n);
+    tip(ev, `<b>${esc(nameOf(who))}</b>${known(who) ? "<br>" + esc(yearsOf(who)) : ""}${r ? "<br>" + esc(r) : ""}${sp.length ? "<br>Married " + sp.map(esc).join(", ") : ""}`);
+  });
+  svg.addEventListener("pointerleave", () => tip());
+  const pad = 40, full = {x: -pad, y: -pad - 30, w: L.W + 2 * pad, h: L.H + 2 * pad + 30};
+  const count = nodes.length + nodes.reduce((a, n) => a + n.list.length, 0);
+  KIN.ctl = fanZoom(svg, wrap, full, KIN.ctl ? KIN.ctl.vb : full, N, `Show all ${count} people`, kinView);
+  kinMinimap();
+  if (KIN.node) kinCrumbs(KIN.L.first[KIN.node.k] || KIN.L.root);
+  if (KIN.sel) svg.querySelectorAll(`g.kin[data-id="${KIN.sel}"]`).forEach(e => e.classList.add("sel"));
+}
+// Called whenever the view moves: the level of detail, the surname labels, the column headings and the overview map.
+function kinView(vb, s) {
+  const svg = $("#kin svg.kinsvg"), L = KIN.L; if (!svg || !L) return;
+  const tier = s * 15.5 >= 8.5 ? "near" : "far";
+  if (svg.dataset.tier !== tier) { svg.dataset.tier = tier; svg.classList.toggle("far", tier === "far"); }
+  svg.classList.toggle("noarrows", s < 0.4);
+  // Surnames at a steady 14 px on the screen, placed greedily in order so that none overlaps another.
+  if (tier === "far" && (!L.labS || Math.abs(Math.log(s / L.labS)) > 0.04)) {
+    L.labS = s;
+    const fs = 14 / s, hh = fs * 1.25, cell = 160 / s, grid = new Map(), placed = [];
+    const keyOf = (i, j) => i + "," + j;
+    L.labs.forEach(n => {
+      const w = n.labW * fs, x0 = n.X + KG.BW / 2 - w / 2, y0 = n.cy - hh / 2, r = [x0, y0, x0 + w, y0 + hh];
+      const i0 = Math.floor(r[0] / cell), i1 = Math.floor(r[2] / cell), j0 = Math.floor(r[1] / cell), j1 = Math.floor(r[3] / cell);
+      let hit = false;
+      for (let i = i0; i <= i1 && !hit; i++) for (let j = j0; j <= j1 && !hit; j++) for (const q of grid.get(keyOf(i, j)) || []) if (q[0] < r[2] && r[0] < q[2] && q[1] < r[3] && r[1] < q[3]) { hit = true; break; }
+      if (hit) { n.lab.style.display = "none"; return; }
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) { const kk = keyOf(i, j); if (!grid.has(kk)) grid.set(kk, []); grid.get(kk).push(r); }
+      n.lab.style.display = ""; n.lab.setAttribute("font-size", fs.toFixed(2)); n.lab.classList.toggle("entry", n.entry);
+      placed.push(n);
+    });
   }
-  fanZoom(svg, wrap, full, start, N, `Show all ${Object.keys(pos).length + Object.values(list).reduce((a, l) => a + l.length, 0)} people`);
+  // Column headings stay at the top of the chart while it moves.
+  const cw = svg.clientWidth, ox = (cw - vb.w * s) / 2, heads = $("#kincols");
+  if (heads) {
+    if (!heads.childElementCount || heads.dataset.n !== String(L.N)) {
+      heads.dataset.n = L.N;
+      heads.innerHTML = L.cols.map(c => `<div data-g="${c.g}"><b>${c.g ? backLabel(c.g)[0].toUpperCase() + backLabel(c.g).slice(1) : esc(crumbName(KIN.base))}</b>${c.born ? `<span>mostly born about ${c.born}</span>` : ""}<i>${c.born ? c.born + "s" : ""}</i></div>`).join("");
+    }
+    // Zoomed out, a heading shrinks to the decade most of the column were born in, as on a timeline.
+    heads.classList.toggle("short", s < 0.5);
+    [...heads.children].forEach((d, i) => {
+      const c = L.cols[i], x = ox + (c.x - vb.x) * s, w = KG.BW * s;
+      const show = s >= 0.12 && x + w > 0 && x < cw && (s >= 0.5 || c.born);
+      d.style.display = show ? "" : "none";
+      if (show) { d.style.left = x + "px"; d.style.width = w + "px"; }
+    });
+  }
+  const m = $("#kinmap .vp");
+  if (m) { m.setAttribute("x", vb.x); m.setAttribute("y", vb.y); m.setAttribute("width", vb.w); m.setAttribute("height", vb.h); }
+}
+// The overview map: every box as a coloured stroke, with the part on the screen outlined. Tap or drag it to move.
+function kinMinimap() {
+  const box = $("#kinmap"), L = KIN.L; if (!box) return;
+  const NS = "http://www.w3.org/2000/svg", pad = 40, vbw = L.W + 2 * pad, vbh = L.H + 2 * pad;
+  const W = 150, H = Math.min(240, Math.max(60, W * vbh / vbw));
+  box.style.width = W + "px"; box.style.height = H + "px";
+  const mine = upMap(ME.anchor);
+  const rects = L.nodes.map(n => `<rect x="${n.X}" y="${n.Y}" width="${KG.BW}" height="${Math.max(n.h, 30)}" data-n="${n.i}"${n.k in mine ? ' class="line"' : ""}/>`).join("");
+  box.innerHTML = `<svg viewBox="${-pad} ${-pad} ${vbw} ${vbh}" preserveAspectRatio="xMidYMid meet">${rects}<rect class="vp" x="0" y="0" width="0" height="0"/></svg>`;
+  const sv = box.firstChild;
+  const at = ev => { const p = sv.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY; return p.matrixTransform(sv.getScreenCTM().inverse()); };
+  let down = false;
+  sv.addEventListener("pointerdown", ev => { down = true; sv.setPointerCapture(ev.pointerId); const p = at(ev); KIN.ctl.centre(p.x, p.y); });
+  sv.addEventListener("pointermove", ev => { if (down) { const p = at(ev); KIN.ctl.centre(p.x, p.y); } });
+  sv.addEventListener("pointerup", () => { down = false; });
+  const vb = KIN.ctl.vb, m = sv.querySelector(".vp");
+  m.setAttribute("x", vb.x); m.setAttribute("y", vb.y); m.setAttribute("width", vb.w); m.setAttribute("height", vb.h);
+}
+// Walk one step: "up" to a person's parents (the father, or the only parent), "down" to the child on the line,
+// "more" to add generations past the chosen depth, "dup" to the first appearance of someone drawn twice.
+function kinStep(n, dir) {
+  if (!n) return;
+  if (dir === "up") return kinGo((n.fa || n.mo).k, {push: true, node: n.fa || n.mo});
+  if (dir === "down") return n.child && kinGo(n.child.k, {push: true, node: n.child});
+  if (dir === "dup") return kinGo(n.k, {push: true});
+  if (dir === "more") {
+    const deep = kinDeep(KIN.base);
+    KIN.depth = Math.min(deep, n.g + 3);
+    const o = $("#kindepth"); if (o) o.value = KIN.depth;
+    drawKin();
+    const m = KIN.L.first[n.k];
+    return m && (m.fa || m.mo) ? kinGo((m.fa || m.mo).k, {push: true, node: m.fa || m.mo}) : kinGo(n.k, {push: true});
+  }
+}
+// Go to a person: mark them, rebuild the trail, and fly so that they, their partner and their parents are in view.
+function kinGo(k, o = {}) {
+  let n = o.node || KIN.L.first[k];
+  if (!n && P[k]) {   // past the chosen depth: add the generations needed
+    const g = upMap(KIN.base)[k];
+    if (g != null) { KIN.depth = Math.min(kinDeep(KIN.base), g + 2); const s = $("#kindepth"); if (s) s.value = KIN.depth; drawKin(); n = KIN.L.first[k]; }
+  }
+  n = n || KIN.L.root;
+  KIN.focus = n.k; KIN.node = n;
+  if (o.push) history.pushState(null, "", `#/kin/${KIN.base}/${n.k}`);
+  document.querySelectorAll("#kin g.kin.focus").forEach(e => e.classList.remove("focus"));
+  document.querySelector(`#kin g.kin[data-n="${n.i}"]`)?.classList.add("focus");
+  kinCrumbs(n);
+  KIN.sel = n.k; kinMarkSel(); renderPanelLite(n.k);
+  const svg = $("#kin svg.kinsvg"), W = svg.clientWidth || 900, H = svg.clientHeight || 600;
+  // About two and a half columns where the screen allows; on a phone, full size with the person's box kept in view.
+  const s = Math.min(1.15, Math.max(W / (2.6 * KG.CW), Math.min(1, W / (1.25 * KG.CW))));
+  const c = n.child, cy = c && c.fa && c.mo ? (c.fa.Y + c.mo.Y + c.mo.hm) / 2 : n.cy;   // the couple together
+  const lean = Math.max(0, Math.min((n.fa || n.mo || n.more ? 0.45 : n.child ? 0.1 : 0) * KG.CW, (W / s - KG.BW) / 2 - 34));
+  const cx = n.X + KG.BW / 2 - lean;
+  const to = {x: cx - W / s / 2, y: cy - H / s / 2, w: W / s, h: H / s};
+  KIN.ctl.fly(to, o.instant ? 0 : 750);
+}
+function kinCrumbs(n) {
+  const nav = $("#kincrumbs"); if (!nav) return;
+  const t = []; for (let x = n; x; x = x.child) t.unshift(x);
+  document.querySelectorAll("#kinmap rect.on").forEach(r => r.classList.remove("on"));
+  t.forEach(x => document.querySelector(`#kinmap rect[data-n="${x.i}"]`)?.classList.add("on"));
+  if (t.length < 2) { nav.innerHTML = ""; return; }
+  const long = t.length > 6;
+  const items = t.map((x, i) => `<li${long && i > 0 && i < t.length - 4 ? ' class="far"' : ""}>${i === t.length - 1
+    ? `<span aria-current="page">${esc(crumbName(x.k))}</span>` : `<a href="#/kin/${KIN.base}/${x.k}">${esc(crumbName(x.k))}</a>`}</li>`);
+  if (long) items.splice(1, 0, `<li class="gap"><button type="button" data-crumbs aria-label="Show all ${t.length} people on the way">&hellip;</button></li>`);
+  nav.innerHTML = `<ol>${items.join("")}</ol>`;
+}
+function kinMarkSel() {
+  document.querySelectorAll("#kin g.kin.sel").forEach(e => e.classList.remove("sel"));
+  if (KIN.sel) document.querySelectorAll(`#kin g.kin[data-id="${KIN.sel}"]`).forEach(e => e.classList.add("sel"));
+}
+function kinPick(who, n) {
+  KIN.sel = who; kinMarkSel(); renderPanelLite(who); showSelCard(who);
+  if (n && n.k === who) { KIN.focus = who; KIN.node = n; history.replaceState(null, "", `#/kin/${KIN.base}/${who}`); kinCrumbs(n);
+    document.querySelectorAll("#kin g.kin.focus").forEach(e => e.classList.remove("focus")); document.querySelector(`#kin g.kin[data-n="${n.i}"]`)?.classList.add("focus"); }
+}
+// Open or close a person's list of brothers and sisters, keeping their box where it is on the screen.
+function kinToggle(k) {
+  const before = KIN.L.first[k], bx = before.X, by = before.Y, vb = KIN.ctl.vb, fn = KIN.node && KIN.node.k;
+  if (KIN.open.has(k)) KIN.open.delete(k); else KIN.open.add(k);
+  drawKin();
+  const after = KIN.L.first[k];
+  KIN.ctl.set({...vb, x: vb.x + after.X - bx, y: vb.y + after.Y - by});
+  if (fn) { KIN.node = KIN.L.first[fn] || KIN.L.root; document.querySelector(`#kin g.kin[data-n="${KIN.node.i}"]`)?.classList.add("focus"); }
+}
+// Arrow keys: left to the parents, right back to the child, up and down between father and mother.
+function kinKeys(ev) {
+  if (current !== "kin" || ev.altKey || ev.ctrlKey || ev.metaKey || /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName) || !KIN.node) return;
+  const n = KIN.node, c = n.child;
+  let to = null;
+  if (ev.key === "ArrowLeft") to = n.fa || n.mo || (n.more || n.dup ? "x" : null);
+  else if (ev.key === "ArrowRight") to = c;
+  else if (ev.key === "ArrowUp") to = c && c.fa && c.fa !== n ? c.fa : null;
+  else if (ev.key === "ArrowDown") to = c && c.mo && c.mo !== n ? c.mo : null;
+  if (!to) return;
+  ev.preventDefault();
+  if (to === "x") return kinStep(n, n.more ? "more" : "dup");
+  kinGo(to.k, {push: true, node: to});
+}
+// The panel's list of a person's brothers and sisters, in the family tree with siblings.
+function kinSibsHTML(k) {
+  const sib = siblingsOf(k).sort((a, b) => (birthYear(a) || 9999) - (birthYear(b) || 9999));
+  if (!sib.length) return "";
+  return `<h3 class="sibh">Brothers and sisters</h3><ul class="sibl">${sib.map(s => `<li><a href="#/p/${s}">${esc(nameOf(s))}</a>${known(s) ? ` <span class="dates">${esc(yearsOf(s))}</span>` : ""}</li>`).join("")}</ul>`;
 }
 
 // ---------- ancestors on a timeline: each life a bar from birth to death, in bands by father's line ----------
