@@ -65,7 +65,7 @@ async function boot() {
   } catch (e) { /* storage not available */ }
   addEventListener("hashchange", route);
   addEventListener("popstate", () => { if (!(history.state && history.state.lightbox)) hideLightbox(); });
-  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); lbFit(); }, 150); });
+  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); if (current === "work") showWork(); lbFit(); }, 150); });
   document.addEventListener("pointerdown", e => { if (!e.target.closest("svg")) tip(); });
   route();
 }
@@ -211,7 +211,7 @@ function closeMenu() { $("#top").classList.remove("open"); const mb = $("#menubt
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", service: "service", records: "records", numbers: "numbers"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -223,6 +223,7 @@ function route() {
   if (current === "journey" && !journey) endJourney();
   if (!journey) window.scrollTo(0, 0);
   if (h[0] === "service") return showService(h[1] && P[h[1]] ? h[1] : null);
+  if (h[0] === "work") return showWork();
   if (h[0] === "stories") return showStories();
   if (h[0] === "numbers") return showNumbers();
   if (h[0] === "story") { const st = (D.stories || []).find(x => x.slug === h[1]); return st ? showStory(st) : showStories(); }
@@ -1818,6 +1819,688 @@ function showNumbers() {
   });
 }
 
+// ---------- work & wealth ----------
+const WORK_SECTORS = [
+  {id: "farming", label: "Farming & land", short: "Farming", color: "var(--w-farming)"},
+  {id: "crafts", label: "Skilled crafts & trades", short: "Crafts", color: "var(--w-crafts)"},
+  {id: "industry", label: "Factories, mills & rail", short: "Industry & rail", color: "var(--w-industry)"},
+  {id: "commerce", label: "Merchants, clerks & service", short: "Commerce", color: "var(--w-commerce)"},
+  {id: "civic", label: "Civic, church & public", short: "Civic & church", color: "var(--w-civic)"},
+  {id: "labor", label: "Labor, tenancy & domestic", short: "Labor", color: "var(--w-labor)"},
+  {id: "gentry", label: "Gentry & town status", short: "Gentry", color: "var(--w-gentry)"},
+  {id: "other", label: "Other", short: "Other", color: "var(--w-other)"},
+];
+const WORK_SECTOR_BY_ID = Object.fromEntries(WORK_SECTORS.map(s => [s.id, s]));
+
+function classifyOccu(raw) {
+  const s = fold(raw || "").replace(/[^a-z0-9&/\s.-]/g, " ").replace(/\s+/g, " ").trim();
+  if (!s) return null;
+  if (/^bachelor\b.*\bmarriage\b/.test(s) || /^juvenis\b/.test(s) || /^retired business$/.test(s)) {
+    return /^retired business$/.test(s) ? "commerce" : null;
+  }
+  if (/(standard sanitary|american radiator|standard plumbing|truscon|republic steel|stanley steel|carnegie|wilkoff|standard slag|carbon limestone|kentucky refining|lindemann|beich manufacturing|peerless manufacturing|schmutz manufacturing|railroad|railroader|\br\.?r\.?\b|joint car|craneman|grinder|polisher|core cleaner|die setter|\bbrass\b|\bsteel\b|brickyard|grain elevator|rubber plant|chemical operator|machine operator|plumbing (?:factory|supplies))/.test(s)) {
+    return "industry";
+  }
+  if (/(minister|pastor|\bcure\b|acolyte|priest|clergy|deacon|sexton|mesner|kirchenaltester|church elder|church steward|oeconomus|ekonom|attorney|lawyer|notary|tabellion|procureur|bailli|sergent|lieutenant general|burgermeister|mayor|vicepraetor|gerichtsscho|gerichtsverwandt|gerichtsschreiber|schoffe|scabinus|zwolfer|judge|magistrate|sheriff|constable|police|security service|physician|doctor|medical|nurse|teacher|professor|schoolmaster|administrator.*estate|concierge du chateau|musketeer|u\.?s\.? army|u\.?s\.? navy|\barmy\b|archer|soldier|boy scouts)/.test(s)) {
+    return "civic";
+  }
+  if (/(merchant|marchand|\bclerk\b|cashier|salesman|dry goods|hardware|kroger|a\s*&\s*p|store|tavern|saloon|bartender|cafe|hotel|innkeeper|contractor|entrepreneur|business|advertising|owner-manager|manager|insurance|banker|grocer|dealer|trader|bookkeeper|accountant|shoe-shining|shoe black|postmaster|self-employed|hoechst|pharmaceutical|livery)/.test(s)) {
+    return "commerce";
+  }
+  if (/(weaver|leinweber|leineweber|zeugmacher|stuff maker|wool comber|wollenkammer|tailor|schneider|cooper|bottcher|tanner|currier|shoemaker|cordwainer|cobbler|saddler|riemer|sattler|blacksmith|hufschmied|schmied|\bsmith\b|gunsmith|locksmith|schlosser|carpenter|zimmermann|joiner|schreiner|window-maker|fenstermacher|mason|stonemason|millwright|miller|muller|baker|becker|backer|butcher|metzger|barber|printer|engraver|clockmaker|uhrmacher|rope-maker|seiler|caner|sawyer|brick manufacturer|molder|solderer|draftsman|gis tech|repair man|mechanic|plumber|electrician|wheelwright|skibsmand|seaman|sailor|master craftsman)/.test(s)) {
+    return "crafts";
+  }
+  if (/(farmer|farming|\bfarm\b|dairyman|dairy|shepherd|herdsman|swineherd|hirte|schafer|schafmeister|schweinhirt|ovilio|colonus|ackermann|\bbauer\b|bauersmann|laboureur|rebmann|vine-dresser|anspanner|anspaenner|jord bruger|planter|rancher|gardener)/.test(s)) {
+    return "farming";
+  }
+  if (/(\blaborer\b|\blabourer\b|day labor|day labour|tagelohner|taglohner|arbeitsmann|laboriosus|semicmeto|heuerling|heuermann|\btenant\b|domestic|home life|keeps house|housekeeper|servant|maid|worker|employee|helper)/.test(s) || (/\binwohner\b/.test(s) && !/(mitnachbar|ortsburger|burger)/.test(s))) {
+    return "labor";
+  }
+  if (/(seigneur|sieur|ecuyer|gentleman|esquire|noble|chevalier|honorable homme|honnete|bourgeois|ortsburger|mitnachbar|burger)/.test(s)) {
+    return "gentry";
+  }
+  return "other";
+}
+
+function stripNegatedClauses(blob) {
+  return String(blob || "")
+    .replace(/\([^)]*(?:not what the image shows|indexed in error|in error|misread|earlier sidecar|older sidecar|crossed out|withdrawn)[^)]*\)/gi, " ")
+    .split(/(?<=[.;])\s+/)
+    .filter(cl => !/(?:not what the image shows|indexed in error|in error|misread|earlier sidecar|older sidecar|crossed out|withdrawn|no real estate|no personal estate|nothing in real estate)/i.test(cl))
+    .join(". ");
+}
+
+function cleanNoteText(s) {
+  return String(s || "")
+    .replace(/\s*(?:Evidence|Identity|Reading from|Checked against|Acknowledgement|Conflict|Source):.*$/is, "")
+    .replace(/\s*\((?:claude-sub-[^)]*|read by [^)]*|worker's reading[^)]*|crop not re-read[^)]*)\)/gi, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[;,\s]+$/, "");
+}
+
+// Rough historical US CPI multipliers to ~2025 dollars, shown only as a caveated hover guide.
+const US_CPI_DECADE = {
+  1790: 35, 1800: 25, 1810: 24, 1820: 29, 1830: 35, 1840: 41, 1850: 40, 1860: 37,
+  1870: 25, 1880: 32, 1890: 35, 1900: 38, 1910: 33, 1920: 16, 1930: 19, 1940: 23,
+  1950: 13, 1960: 11, 1970: 8, 1980: 4, 1990: 2.4, 2000: 1.9,
+};
+function approxModernDollars(amt, yr) {
+  if (!amt || !yr || yr < 1790 || yr > 2010) return null;
+  const dec = Math.min(2000, Math.max(1790, Math.floor(yr / 10) * 10));
+  const mult = US_CPI_DECADE[dec];
+  if (!mult) return null;
+  const est = amt * mult;
+  const roundTo = est >= 10000 ? 1000 : est >= 1000 ? 100 : 10;
+  return Math.round(est / roundTo) * roundTo;
+}
+
+function parseMoneyInt(raw) {
+  if (!raw) return null;
+  const n = parseInt(String(raw).replace(/,/g, ""), 10);
+  return Number.isFinite(n) && n > 0 && n < 5000000 ? n : null;
+}
+
+function extractValuations(k, p) {
+  if (!p || p.lv || !p.n) return [];
+  const byYr = new Map();
+  const put = (yr, patch) => {
+    if (!yr || yr < 1780 || yr > 2010) return;
+    const prev = byYr.get(yr) || {k, yr, real: null, personal: null, farm: null, pk: patch.pk || "", note: ""};
+    if (patch.real && (!prev.real || patch.real > prev.real)) prev.real = patch.real;
+    if (patch.personal && (!prev.personal || patch.personal > prev.personal)) prev.personal = patch.personal;
+    if (patch.farm && (!prev.farm || patch.farm > prev.farm)) prev.farm = patch.farm;
+    if (!prev.pk && patch.pk) prev.pk = patch.pk;
+    if (!prev.note && patch.note) prev.note = patch.note;
+    byYr.set(yr, prev);
+  };
+  for (const e of (p.ev || [])) {
+    const rawBlob = [e.tx, ...(e.nt || [])].filter(Boolean).join(" ");
+    if (!rawBlob) continue;
+    const blob = stripNegatedClauses(rawBlob);
+    const evYr = e.y ? Math.floor(e.y) : null;
+    // Inline multi-year pairs such as "Real estate $1,200 (1850), $1,750 (1860)"
+    const multi = [...blob.matchAll(/\$?([0-9][0-9,]*)\s*\((1[789]\d\d)\)/g)];
+    if (multi.length >= 2 && /real estate/i.test(blob)) {
+      for (const m of multi) {
+        const val = parseMoneyInt(m[1]), yr = parseInt(m[2], 10);
+        if (val) put(yr, {real: val, pk: e.pk || "", note: cleanNoteText(blob)});
+      }
+      continue;
+    }
+    if (!evYr) continue;
+    // Ignore non-US currency records here (livres, ecus, florins, £); they stay in the ledger.
+    if (/\b(?:livres|ecus|écus|sols|deniers|florins|guilder|thaler|gulden)\b|£/i.test(blob) && !/\$/.test(blob)) continue;
+    let real = null, personal = null, farm = null;
+    const mRe = blob.match(/\breal estate[^0-9\n.;,]{0,12}\$?([0-9][0-9,]*)/i);
+    if (mRe) real = parseMoneyInt(mRe[1]);
+    const mPe = blob.match(/\bpersonal(?: estate| property)[^0-9\n.;,]{0,12}\$?([0-9][0-9,]*)/i)
+      || blob.match(/\bpersonal\s+\$([0-9][0-9,]*)/i);
+    if (mPe) personal = parseMoneyInt(mPe[1]);
+    const mFm = blob.match(/\b(?:farm|land|home|house)\b[^0-9\n.;,]{0,20}(?:worth|valued(?:\s+at)?)\s+\$?([0-9][0-9,]*)/i)
+      || blob.match(/\b\d+\s+acres\b[^0-9\n.;,]{0,18}(?:valued(?:\s+at)?|worth)\s+\$?([0-9][0-9,]*)/i);
+    if (mFm) farm = parseMoneyInt(mFm[1]);
+    if (real || personal || farm) {
+      put(evYr, {real, personal, farm, pk: e.pk || "", note: cleanNoteText(blob)});
+    }
+  }
+  return [...byYr.values()].map(v => {
+    const r = v.real || v.farm || 0, pe = v.personal || 0;
+    return {...v, total: r + pe};
+  }).filter(v => v.total > 0).sort((a, b) => a.yr - b.yr);
+}
+
+function extractWagesRents(k, p) {
+  if (!p || p.lv || !p.n) return [];
+  const out = [], seen = new Set();
+  for (const e of (p.ev || [])) {
+    const blob = stripNegatedClauses([e.tx, ...(e.nt || [])].filter(Boolean).join(" "));
+    if (!blob) continue;
+    const evYr = e.y ? Math.floor(e.y) : null;
+    const mw = blob.match(/\$([0-9][0-9,]*)\s+in\s+(19[34]\d)/);
+    if (mw) {
+      const amt = parseMoneyInt(mw[1]), yr = parseInt(mw[2], 10);
+      const wks = blob.match(/(\d+)\s+weeks/i), hrs = blob.match(/(\d+)\s+hours/i);
+      const key = `w:${yr}:${amt}`;
+      if (amt && !seen.has(key)) {
+        seen.add(key);
+        out.push({k, kind: "wage", yr, amt, pk: e.pk || "", detail: cleanNoteText(e.tx || "") + (wks ? "" : ""), extra: wks ? `${wks[1]} weeks` : hrs ? `${hrs[1]} hrs/wk` : ""});
+      }
+    }
+    const mr = blob.match(/\brent(?:ed|ing)?[^0-9\n.;]{0,12}\$([0-9][0-9,]*)(?:\s*(?:a|per|\/)\s*month)?/i);
+    if (mr && evYr && /month|rented,\s*\$/i.test(blob)) {
+      const amt = parseMoneyInt(mr[1]), key = `r:${evYr}:${amt}`;
+      if (amt && !seen.has(key)) {
+        seen.add(key);
+        out.push({k, kind: "rent", yr: evYr, amt, pk: e.pk || "", detail: "Rented home", extra: `$${amt.toLocaleString()}/month`});
+      }
+    }
+  }
+  return out;
+}
+
+function extractPropertyLedger(k, p) {
+  if (!p || p.lv || !p.n) return [];
+  const raw = [];
+  for (const e of (p.ev || [])) {
+    const t = e.t || "", blob = stripNegatedClauses([e.tx, ...(e.nt || [])].filter(Boolean).join(" "));
+    const yr = e.y ? Math.floor(e.y) : (p.by || p.est || null);
+    const estYr = !e.y;
+    const pk = e.pk || "", pl = e.pl || "";
+    const acresM = blob.match(/\b([0-9][0-9,]*(?:\.\d+)?)\s*(?:acres?|-acre)\b/i);
+    const acres = acresM ? acresM[1] : "";
+    let kind = "", badges = [], tenure = "", summary = cleanNoteText(e.tx || (e.nt || [])[0] || "");
+    if (/^(Titl|Title)$/i.test(t)) {
+      kind = "title"; badges.push("Title"); tenure = "Landed title";
+      summary = cleanNoteText(e.tx || summary);
+    } else if (/^Property$/i.test(t) || /^(Land purchase|Land grant|Land sale|Deed|Lease to son)$/i.test(t) || (t === "Event" && /land|deed|patent|lease|lot\b|messuage/i.test(blob))) {
+      kind = "land"; badges.push(/sale/i.test(t) ? "Land sale" : "Property");
+      if (acres) badges.push(`${acres} acres`);
+      tenure = "Owned property";
+      if (!summary) summary = t;
+    } else if (/^(Will|Prob|Probate)$/i.test(t) || /executrix|renunciation of executorship/i.test(t)) {
+      kind = "will"; badges.push(/prob/i.test(t) ? "Probate" : /will/i.test(t) ? "Will" : "Estate");
+      if (acres) badges.push(`${acres} acres`);
+      if (!summary) summary = t;
+    } else if (t === "Occupation" && /heuerling|heuermann/i.test(e.tx || "")) {
+      kind = "tenure"; badges.push("Tenant laborer"); tenure = "Tenant / renter";
+      summary = cleanNoteText(e.tx);
+    } else if (t === "Lived" || t === "Occupation" || t === "Census") {
+      if (/owned\s+(?:farm\s+)?free\s+of\s+mortgage|owned\s+free|freehold/i.test(blob)) {
+        kind = "tenure"; badges.push("Owned free"); tenure = "Owned property";
+      } else if (/mortgaged|owned[^.]{0,25}mortgage/i.test(blob)) {
+        kind = "tenure"; badges.push("Mortgaged"); tenure = "Mortgaged";
+      } else if (/\brented\b|\brent(?:ing)?\s+\$|\btenant\b/i.test(blob)) {
+        kind = "tenure"; badges.push("Rented"); tenure = "Tenant / renter";
+      } else if (/owned\s+(?:farm|home|house|a\s+messuage|\d+\s+acres)/i.test(blob)) {
+        kind = "land"; badges.push("Owned property"); tenure = "Owned property";
+      } else if (acres) {
+        kind = "land"; badges.push(`${acres} acres`); tenure = "Owned property";
+      }
+    }
+    if (!kind) continue;
+    if (summary.length > 210) summary = summary.slice(0, 207) + "...";
+    raw.push({k, yr, estYr, kind, badges, tenure, pk, pl, summary, acres});
+  }
+  // Collapse consecutive tax/land lines for the same person with identical acreage & summary prefix.
+  raw.sort((a, b) => (a.yr || 9999) - (b.yr || 9999));
+  const out = [];
+  for (const item of raw) {
+    const prev = out[out.length - 1];
+    if (prev && item.kind === "land" && prev.kind === "land" && item.acres && prev.acres === item.acres
+        && item.yr && prev.yr && item.yr - (prev.yrEnd || prev.yr) <= 2
+        && /tax/i.test(item.summary) && /tax/i.test(prev.summary)) {
+      prev.yrEnd = item.yr;
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+const EMP_SUFFIX_RE = /\b(?:Co\.?|Company|Corp\.?|Corporation|Mfg\.?|Manufacturing|Railroad|Steel|Agency|Church|Water Company|Printing|Sanitary|Radiator|Refining|Slag|Limestone|Dry Goods|Hardware|Saloon|Livery|Orphans' Home|Kroger|Boy Scouts|Hoechst-Roussel|Lindemann|Plumbing Co\.?)\b/i;
+function extractEmployers(occRecords) {
+  const groups = new Map();
+  const normKey = name => fold(name)
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\b(?:the|mfg|manufacturing|co|company|corp|corporation|inc|llp|llc|and|&)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  for (const r of occRecords) {
+    let raw = String(r.raw || "").trim();
+    if (!raw || !EMP_SUFFIX_RE.test(raw)) continue;
+    // Pick the clause/segment naming the workplace.
+    const parts = raw.split(/;/).map(x => x.trim()).filter(Boolean);
+    const seg = parts.find(x => EMP_SUFFIX_RE.test(x)) || raw;
+    let emp = "";
+    const afterComma = seg.match(/,\s*([^,]+)$/);
+    const atM = seg.match(/\b(?:at|for|from|of)\s+(?:the\s+)?(.+?)(?:\s*\(|$)/i);
+    if (afterComma && EMP_SUFFIX_RE.test(afterComma[1]) && !/^(?:wholesale|retail|plumbing|not at work|\d+ weeks)/i.test(afterComma[1])) {
+      emp = afterComma[1];
+    } else if (atM && EMP_SUFFIX_RE.test(atM[1])) {
+      emp = atM[1];
+    } else if (/^(?:Baltimore|Joint car|Standard|American|Republic|Truscon|Stratton|Schmutz|Peerless|Kroger|Boy Scouts)/i.test(seg)) {
+      emp = seg.split(",")[0];
+    }
+    emp = emp.replace(/\([^)]*\)/g, "").replace(/^(?:the\s+|employee of the\s+|retired from the\s+|retired,\s+|works at\s+|worked for\s+)/i, "").replace(/^[,\s]+|[.,;?\s]+$/g, "").replace(/\b(\d+\s+(?:weeks|hours)|not at work).*$/i, "").trim();
+    if (!emp || emp.length < 4 || /^(?:church|railroad|steel mill|plumbing factory|plumbing supplies|wholesale hardware company)$/i.test(emp)) continue;
+    let key = normKey(emp);
+    if (!key) continue;
+    // Merge closely related canonical names (e.g. "Standard Sanitary" & "American Radiator & Standard Sanitary")
+    let target = groups.get(key);
+    if (!target) {
+      for (const [ek, g] of groups.entries()) {
+        if ((key.includes(ek) || ek.includes(key)) && Math.min(key.length, ek.length) >= 8) {
+          target = g;
+          if (emp.length > g.name.length && /American Radiator/.test(emp)) g.name = emp;
+          break;
+        }
+      }
+    }
+    if (!target) {
+      target = {name: emp, items: []};
+      groups.set(key, target);
+    }
+    target.items.push(r);
+  }
+  return [...groups.values()]
+    .map(g => {
+      const seenP = new Set(), uniq = [];
+      for (const it of g.items.sort((a, b) => (a.yr || 9999) - (b.yr || 9999))) {
+        if (!seenP.has(it.k)) { seenP.add(it.k); uniq.push(it); }
+      }
+      const yrs = uniq.map(x => x.yr).filter(Boolean);
+      return {name: g.name, people: uniq, minY: yrs.length ? Math.min(...yrs) : null, maxY: yrs.length ? Math.max(...yrs) : null};
+    })
+    .filter(g => g.people.length >= 1)
+    .sort((a, b) => b.people.length - a.people.length || (a.minY || 9999) - (b.minY || 9999) || a.name.localeCompare(b.name));
+}
+
+const WORK_GLOSSARY = [
+  {term: "Ackermann / Bauersmann", re: /\b(?:Ackermann|Bauersmann|Bauer)\b/i, def: "A German peasant farmer who held arable land and farmed full time, higher in village standing than a landless day laborer."},
+  {term: "Anspänner", re: /\bAnsp(?:ä|ae)nner\b/i, def: "A farmer who owned a team of draft horses or oxen and owed team-service (carting or plowing) to the manor or community."},
+  {term: "Bailli", re: /\bBailli\b/i, def: "In pre-Revolutionary France, the chief royal judge and administrative officer of a bailiwick (bailliage)."},
+  {term: "Bourgeois", re: /\bBourgeois\b/i, def: "In old French towns, a recognized townsman holding full civic rights and property privileges rather than rural serf or peasant status."},
+  {term: "Bürger / Ortsbürger", re: /\b(?:Ortsb(?:ü|u)rger|B(?:ü|u)rger(?:meister)?)\b/i, def: "A full citizen of a German town or village, carrying voting rights, access to common lands, and guild eligibility."},
+  {term: "Colonus", re: /\bcolonus\b/i, def: "Latin parish-register term in Central and Eastern Europe for a settled tenant farmer holding a farmstead (in contrast to a landless laborer)."},
+  {term: "Curé", re: /\bCur[eé]\b/i, def: "The parish priest of a Catholic parish in France."},
+  {term: "Écuyer", re: /\b[EÉ]cuyer\b/i, def: "French rank of minor nobility ('esquire'), marking gentility and exemption from certain royal taxes."},
+  {term: "Gerichtsschöppe / Schöffe", re: /\b(?:Gerichtssch[oö]pp?e|Gerichtsverwandter|Sch[oö]ffe|scabinus|Zw[oö]lfer)\b/i, def: "A lay juror or assessor on a German village court, chosen from respected local householders to witness deeds and settle disputes."},
+  {term: "Heuerling / Heuermann", re: /\bHeuer(?:ling|mann)\b/i, def: "In northwestern Germany (especially Hanover/Osnabrück), a tenant cottager who rented a small house and plot from a peasant farmstead in exchange for rent and harvest labor."},
+  {term: "Inwohner", re: /\bInwohner\b/i, def: "A village resident in Germany who lived as a lodger or cottager without full citizen rights in the village commons."},
+  {term: "Laboureur", re: /\bLaboureur\b/i, def: "In rural France, a substantial plow-owning farmer—not a mere laborer—able to cultivate his own or leased land with his own team."},
+  {term: "Leinweber / Zeugmacher", re: /\b(?:Leinweber|Leineweber|Zeugmacher)\b/i, def: "A linen weaver or woolen-stuff weaver; in Thuringia, often a cottage master weaver combining loom work with small farming."},
+  {term: "Messuage", re: /\bmessuage\b/i, def: "An English and American legal term in deeds and wills for a dwelling house together with its outbuildings and adjoining yard or land."},
+  {term: "Mitnachbar", re: /\bMitnachbar\b/i, def: "Literally 'fellow neighbor': a full-right householder in a Thuringian village community."},
+  {term: "Ovilio / Schäfer / Schafmeister", re: /\b(?:ovilio|Sch[aä]fer|Schafmeister|Hirte)\b/i, def: "A village shepherd or master herdsman responsible for tending the community or estate flock."},
+  {term: "Rebmann", re: /\bRebmann\b/i, def: "A vineyard worker or vine-dresser in southwestern Germany (Baden)."},
+  {term: "Seigneur / Sieur", re: /\b(?:Seigneur|Sieur)\b/i, def: "In France, the lord of a landed estate or fief (Seigneur), or the holder of a lesser estate or title of courtesy (Sieur)."},
+  {term: "Sergent royal", re: /\bSergent(?:\s+royal)?\b/i, def: "A royal court officer in Ancien Régime France who served summonses, enforced judgments, and conducted seizures or auctions."},
+  {term: "Tabellion", re: /\bTabellion\b/i, def: "A royal or seigneurial notary in Normandy who drew up contracts, marriage settlements, wills, and land deeds."},
+  {term: "Tagelöhner / Laboriosus", re: /\b(?:Tagel[oö]hner|Tagl[oö]hner|laboriosus|semicmeto)\b/i, def: "A day laborer paid by the day on farms or roads without owning sufficient land to live from alone."},
+  {term: "Vicepraetor", re: /\bVicepraetor\b/i, def: "Latin parish-register term for a deputy mayor or assistant village magistrate."},
+];
+
+function workGlossaryHits(records, ledgerItems) {
+  const hits = [];
+  for (const g of WORK_GLOSSARY) {
+    const people = [], seen = new Set();
+    for (const r of records) {
+      if (g.re.test(r.raw) && !seen.has(r.k)) { seen.add(r.k); people.push(r.k); }
+    }
+    for (const l of ledgerItems) {
+      if (g.re.test(l.summary + " " + l.badges.join(" ")) && !seen.has(l.k)) { seen.add(l.k); people.push(l.k); }
+    }
+    if (people.length) hits.push({...g, people});
+  }
+  return hits;
+}
+
+// ---------- work & wealth view ----------
+const WORK = {region: "", line: "", mode: "era", pick: null, sector: "", ledger: "", ledgerN: 20, q: "", empAll: false};
+
+function workEraOf(y) {
+  if (!y) return null;
+  if (y < 1600) return {key: "pre1600", label: "Before 1600", sort: 1550};
+  if (y >= 1950) return {key: "1950+", label: "1950+", sort: 1950};
+  const b = Math.floor(y / 50) * 50;
+  return {key: `${b}-${b + 49}`, label: `${b}–${b + 49}`, sort: b};
+}
+function workGenLabel(g) {
+  if (g === 0) return "Reader / self";
+  if (g === 1) return "Parents";
+  if (g === 2) return "Grandparents";
+  if (g === 3) return "Great-grandparents";
+  if (g <= 7) return `${ord(g - 2)} great-grandparents`;
+  return "8th+ great-grandparents";
+}
+function workGenKey(g) {
+  if (g === 0) return {key: "g0", label: "Reader / self", sort: 0};
+  if (g <= 7) return {key: `g${g}`, label: workGenLabel(g), sort: g};
+  return {key: "g8+", label: "8th+ great-grandparents", sort: 8};
+}
+
+function showWork() {
+  current = "work"; stop();
+  const root = parentsOf(ME.anchor).length ? ME.anchor : D.root;
+  const whose = esc(root === ME.anchor ? yourWord(false) : ROOTNAME + "'s");
+  const gen = upMap(root);
+  const anc = Object.keys(gen).filter(k => k !== root);
+  const fams = Object.keys(F).filter(f => F[f].h in gen || F[f].w in gen);
+  const fullTree = new Set([root, ...anc, ...fams.flatMap(f => [F[f].h, F[f].w, ...(F[f].c || [])]).filter(Boolean)]);
+  const myL = myLines();
+  let branchSet = fullTree;
+  if (WORK.line) {
+    const ln = myL.find(l => l.sn === WORK.line);
+    if (ln) {
+      branchSet = new Set(ln.chain);
+      for (const k of fullTree) if (P[k]?.sn === ln.sn) branchSet.add(k);
+      for (const k of ln.chain) spousesOf(k).forEach(s => fullTree.has(s) && branchSet.add(s));
+    } else {
+      WORK.line = "";
+    }
+  }
+  const tree = [...branchSet].filter(k => P[k]?.n && !P[k]?.lv);
+  const matchRegion = (pk, k) => !WORK.region || (regionKey(pk) || birthCountry(k)) === WORK.region;
+
+  // Gather all occupation records, valuations, wages/rents, and ledger items in the active scope.
+  const occRecords = [], occByPerson = new Map();
+  const valuations = [], wagesRents = [], ledgerAll = [];
+  for (const k of tree) {
+    const p = P[k];
+    const gNum = k in gen ? gen[k] : (() => {
+      const ds = [...parentsOf(k), ...childrenOf(k), ...spousesOf(k)].filter(x => x in gen).map(x => gen[x]);
+      return ds.length ? ds[0] : null;
+    })();
+    for (const e of (p.ev || [])) {
+      if (e.t !== "Occupation" || !e.tx) continue;
+      if (!matchRegion(e.pk, k)) continue;
+      const sector = classifyOccu(e.tx);
+      if (!sector) continue;
+      const yr = e.y ? Math.floor(e.y) : (p.by || p.est) ? Math.min((p.by || p.est) + 30, p.dy ? p.dy - 1 : 9999) : (p.dy ? p.dy - 15 : null);
+      const rec = {k, raw: e.tx, sector, yr, est: !e.y, pk: e.pk || "", pl: e.pl || "", g: gNum};
+      occRecords.push(rec);
+      if (!occByPerson.has(k)) occByPerson.set(k, []);
+      occByPerson.get(k).push(rec);
+    }
+    for (const v of extractValuations(k, p)) {
+      if (matchRegion(v.pk, k)) valuations.push(v);
+    }
+    for (const w of extractWagesRents(k, p)) {
+      if (matchRegion(w.pk, k)) wagesRents.push(w);
+    }
+    for (const l of extractPropertyLedger(k, p)) {
+      if (matchRegion(l.pk, k)) ledgerAll.push(l);
+    }
+  }
+
+  // Country filter chips that actually have records in this branch.
+  const regCounts = {};
+  for (const r of occRecords) { const c = regionKey(r.pk) || birthCountry(r.k); regCounts[c] = (regCounts[c] || 0) + 1; }
+  for (const l of ledgerAll) { const c = regionKey(l.pk) || birthCountry(l.k); regCounts[c] = (regCounts[c] || 0) + 1; }
+  const regChips = COUNTRIES.filter(([v]) => v !== "--c-un" && regCounts[v]);
+
+  // One representative sector per person per bucket so multi-occupation individuals don't double-weight a single era/generation.
+  const bucketMap = new Map();
+  for (const r of occRecords) {
+    const b = WORK.mode === "gen" ? (r.g !== null ? workGenKey(r.g) : null) : workEraOf(r.yr);
+    if (!b) continue;
+    let row = bucketMap.get(b.key);
+    if (!row) { row = {...b, byPerson: new Map(), counts: {}, total: 0}; bucketMap.set(b.key, row); }
+    const cur = row.byPerson.get(r.k);
+    if (!cur || (cur.est && !r.est)) row.byPerson.set(r.k, r);
+  }
+  const buckets = [...bucketMap.values()].sort((a, b) => a.sort - b.sort);
+  for (const b of buckets) {
+    for (const r of b.byPerson.values()) {
+      b.counts[r.sector] = (b.counts[r.sector] || 0) + 1;
+      b.total += 1;
+    }
+  }
+  const activeSectors = WORK_SECTORS.filter(s => buckets.some(b => b.counts[s.id]));
+
+  // Stacked 100% horizontal SVG bar chart
+  const CW = Math.max(280, Math.min(1020, $("#view").clientWidth - 78));
+  const stackNarrow = CW < 540;
+  const labelW = stackNarrow ? 0 : 185, rowH = stackNarrow ? 50 : 34, gap = 6;
+  const barW = Math.max(120, CW - labelW - 58);
+  const chartH = Math.max(40, buckets.length * (rowH + gap));
+  const chartSvg = buckets.length ? `<svg viewBox="0 0 ${CW} ${chartH}" width="${CW}" height="${chartH}" role="img" aria-label="Professions over time">${buckets.map((b, i) => {
+    const y = i * (rowH + gap), by = stackNarrow ? y + 22 : y + 5, bh = stackNarrow ? 20 : rowH - 10;
+    let x = labelW;
+    const segs = activeSectors.map(s => {
+      const n = b.counts[s.id] || 0;
+      if (!n) return "";
+      const w = (n / b.total) * barW, sx = x; x += w;
+      const pct = Math.round((n / b.total) * 100);
+      const samples = [...b.byPerson.values()].filter(r => r.sector === s.id).slice(0, 3).map(r => `${esc(P[r.k].n)} (${esc(r.raw)})`).join("; ");
+      const dim = WORK.sector && WORK.sector !== s.id ? " dim" : "";
+      const tipTxt = `<b>${esc(b.label)} — ${esc(s.label)}</b><br>${n} of ${b.total} (${pct}%)<br>${samples}`;
+      return `<rect class="wbar hov${dim}" data-bucket="${esc(b.key)}" data-sec="${s.id}" data-tip="${esc(tipTxt)}" x="${sx.toFixed(1)}" y="${by}" width="${Math.max(2, w - 1).toFixed(1)}" height="${bh}" rx="2" fill="${s.color}"></rect>`;
+    }).join("");
+    return `<g>
+      ${stackNarrow
+        ? `<text class="wrowlab" data-bucket="${esc(b.key)}" x="0" y="${y + 16}">${esc(b.label)} (${b.total})</text>`
+        : `<text class="wrowlab" data-bucket="${esc(b.key)}" x="${labelW - 10}" y="${y + rowH / 2 + 5}" text-anchor="end">${esc(b.label)}</text>`}
+      ${segs}
+      ${stackNarrow ? "" : `<text class="val" x="${labelW + barW + 8}" y="${by + bh / 2 + 5}">${b.total}</text>`}
+    </g>`;
+  }).join("")}</svg>` : `<p class="sub">No dated occupations match the current filter.</p>`;
+
+  // Drill-down slice if user clicked a bar/row or sector chip
+  let sliceHtml = "";
+  if (WORK.pick || WORK.sector) {
+    const bObj = WORK.pick ? buckets.find(b => b.key === WORK.pick) : null;
+    const pool = bObj ? [...bObj.byPerson.values()] : occRecords;
+    const picked = pool.filter(r => !WORK.sector || r.sector === WORK.sector);
+    const seen = new Set(), cards = [];
+    for (const r of picked.sort((a, b) => (a.yr || 9999) - (b.yr || 9999) || P[a.k].n.localeCompare(P[b.k].n))) {
+      if (!bObj && seen.has(r.k + "|" + r.raw)) continue;
+      seen.add(r.k + "|" + r.raw);
+      const sec = WORK_SECTOR_BY_ID[r.sector];
+      const rel = relLabel(r.k);
+      cards.push(`<a class="wcard" href="#/p/${r.k}"><div class="nm">${esc(P[r.k].n)}</div><div class="meta">${esc(yearsOf(r.k))}${rel ? " · " + esc(rel) : ""}</div><div class="role"><span style="color:${sec.color}">●</span> ${esc(r.raw)}${r.yr && !r.est ? ` (${r.yr})` : ""}${r.pl ? ` — ${esc(r.pl)}` : ""}</div></a>`);
+    }
+    const title = [bObj ? bObj.label : "All eras", WORK.sector ? WORK_SECTOR_BY_ID[WORK.sector].label : ""].filter(Boolean).join(" · ");
+    sliceHtml = `<div class="wslice"><div class="wslicehead"><h3>${esc(title)} (${cards.length})</h3><button type="button" class="btn ghost wclear" id="wclear">Show all</button></div><div class="wcards">${cards.slice(0, 36).join("") || "<p class=\"hint\">No matching entries.</p>"}</div>${cards.length > 36 ? `<p class="hint" style="margin-top:8px">Showing 36 of ${cards.length}. Narrow by era, sector or branch to see the rest.</p>` : ""}</div>`;
+  }
+
+  // Generational chains (same sector) & pivots (parent -> child changing sector)
+  const personPrimary = new Map();
+  for (const [k, list] of occByPerson.entries()) {
+    const sorted = [...list].sort((a, b) => (a.est - b.est) || (a.yr || 9999) - (b.yr || 9999));
+    personPrimary.set(k, sorted[0]);
+  }
+  const treeSet = new Set(tree);
+  const sameChains = [], pivots = new Map();
+  for (const k of tree) {
+    const rec = personPrimary.get(k);
+    if (!rec) continue;
+    const pars = parentsOf(k).filter(x => treeSet.has(x) && personPrimary.has(x));
+    for (const par of pars) {
+      const pRec = personPrimary.get(par);
+      if (pRec.sector !== rec.sector) {
+        const pKey = `${pRec.sector}>${rec.sector}`;
+        if (!pivots.has(pKey)) pivots.set(pKey, {from: pRec.sector, to: rec.sector, pairs: []});
+        pivots.get(pKey).pairs.push({par, child: k, pRec, cRec: rec});
+      }
+    }
+    // Start of a same-sector chain if no parent in tree shares this sector
+    if (pars.some(x => personPrimary.get(x).sector === rec.sector)) continue;
+    const ch = [k];
+    let cur = k;
+    while (true) {
+      const nxt = childrenOf(cur).find(c => treeSet.has(c) && personPrimary.get(c)?.sector === rec.sector && !ch.includes(c));
+      if (!nxt) break;
+      ch.push(nxt); cur = nxt;
+    }
+    if (ch.length >= 2) sameChains.push({sector: rec.sector, ch});
+  }
+  sameChains.sort((a, b) => b.ch.length - a.ch.length || (P[a.ch[0]].by || 0) - (P[b.ch[0]].by || 0));
+  const pivotList = [...pivots.values()].sort((a, b) => b.pairs.length - a.pairs.length);
+
+  // Valuations scatter/trajectory SVG
+  let valHtml = "";
+  if (valuations.length >= 2) {
+    const minY = Math.min(...valuations.map(v => v.yr)), maxY = Math.max(...valuations.map(v => v.yr));
+    const y0 = Math.floor((minY - 5) / 10) * 10, y1 = Math.ceil((maxY + 5) / 10) * 10;
+    const maxVal = Math.max(...valuations.map(v => v.total), 500);
+    const ceilVal = maxVal <= 1000 ? 1000 : Math.ceil(maxVal / 500) * 500;
+    const VW = CW, VH = 270, ml = 62, mr = 20, mt = 18, mb = 32;
+    const sx = y => ml + ((y - y0) / Math.max(1, y1 - y0)) * (VW - ml - mr);
+    const sy = v => VH - mb - (v / ceilVal) * (VH - mt - mb);
+    const yTicks = [0, 0.5, 1].map(f => {
+      const val = Math.round(ceilVal * f), py = sy(val);
+      return `<line class="grid" x1="${ml}" x2="${VW - mr}" y1="${py}" y2="${py}"></line><text x="${ml - 8}" y="${py + 4}" text-anchor="end">$${val.toLocaleString()}</text>`;
+    }).join("");
+    const xStep = y1 - y0 <= 60 ? 10 : 20;
+    const xTicks = [];
+    for (let y = y0; y <= y1; y += xStep) xTicks.push(`<text x="${sx(y)}" y="${VH - 8}" text-anchor="middle">${y}</text>`);
+    const byP = new Map();
+    valuations.forEach(v => { if (!byP.has(v.k)) byP.set(v.k, []); byP.get(v.k).push(v); });
+    const linesSvg = [...byP.values()].filter(arr => arr.length >= 2).map(arr => {
+      const pts = arr.map(v => `${sx(v.yr).toFixed(1)},${sy(v.total).toFixed(1)}`).join(" ");
+      return `<polyline fill="none" stroke="var(--accent)" stroke-width="2" stroke-opacity=".55" points="${pts}"></polyline>`;
+    }).join("");
+    const dotsSvg = valuations.map(v => {
+      const cx = sx(v.yr), cy = sy(v.total);
+      const parts = [];
+      if (v.real) parts.push(`Real estate $${v.real.toLocaleString()}`);
+      if (v.farm && !v.real) parts.push(`Property $${v.farm.toLocaleString()}`);
+      if (v.personal) parts.push(`Personal $${v.personal.toLocaleString()}`);
+      const mod = approxModernDollars(v.total, v.yr);
+      const col = `var(${birthCountry(v.k)})`;
+      const tipStr = `<b>${esc(P[v.k].n)} (${v.yr})</b><br>${parts.join(" · ")}${mod ? `<br><i>Roughly ~$${mod.toLocaleString()} in today's purchasing power</i>` : ""}`;
+      return `<circle class="wdot hov" data-k="${v.k}" data-tip="${esc(tipStr)}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(byP.get(v.k) || []).length >= 2 ? 6 : 5}" fill="${col}" stroke="var(--surface)" stroke-width="1.5"></circle>`;
+    }).join("");
+    const valRows = [...valuations].sort((a, b) => a.yr - b.yr || b.total - a.total).map(v => [
+      v.yr, P[v.k].n,
+      v.real ? "$" + v.real.toLocaleString() : v.farm ? "$" + v.farm.toLocaleString() : "—",
+      v.personal ? "$" + v.personal.toLocaleString() : "—",
+      "$" + v.total.toLocaleString(),
+    ]);
+    valHtml = `<svg viewBox="0 0 ${VW} ${VH}" width="${VW}" height="${VH}" role="img" aria-label="Recorded estate values over time">${yTicks}${xTicks.join("")}${linesSvg}${dotsSvg}</svg>
+      <p class="hint" style="margin:6px 0 0">Points joined by a line show the same person across multiple censuses or tax rolls. Tap any dot to open their page.</p>
+      ${table(["Year", "Person", "Real estate / farm", "Personal estate", "Total"], valRows)}`;
+  }
+
+  // Tenure counts and filtered ledger
+  const tenureCounts = {};
+  for (const l of ledgerAll) if (l.tenure) tenureCounts[l.tenure] = (tenureCounts[l.tenure] || 0) + 1;
+  const ledgerFiltered = ledgerAll
+    .filter(l => !WORK.ledger || l.kind === WORK.ledger)
+    .sort((a, b) => (a.yr || 9999) - (b.yr || 9999));
+
+  // Employers & glossary
+  const employers = extractEmployers(occRecords);
+  const empShown = WORK.empAll ? employers : employers.slice(0, 12);
+  const glossHits = workGlossaryHits(occRecords, ledgerAll);
+
+  // Browse list
+  const browsePool = [...occByPerson.entries()].map(([k, list]) => ({
+    k,
+    yr: Math.min(...list.map(x => x.yr || 9999)),
+    roles: [...new Set(list.map(x => x.raw))].join("; "),
+    pl: list.find(x => x.pl)?.pl || "",
+  })).sort((a, b) => a.yr - b.yr || P[a.k].n.localeCompare(P[b.k].n));
+
+  const sec = (title, cap, body, right = "") => `<section class="chart"><div class="workhead"><div><h2>${title}</h2><p class="cap">${cap}</p></div>${right}</div>${body}</section>`;
+
+  $("#view").innerHTML = `<div class="work">
+    <h1>Work &amp; wealth</h1>
+    <p class="sub">Professions, trades, landholdings, and recorded property across ${whose} tree (${tree.length} non-living relatives). Historical records rarely wrote down women's unpaid farm and household work, and landowners left more paper than laborers, so these numbers reflect what survived in the archives.</p>
+    <div class="tiles">
+      <div class="tile"><b>${occByPerson.size}</b><span>relatives with a recorded job or status</span></div>
+      <div class="tile"><b>${valuations.length}</b><span>US estate &amp; farm valuations</span></div>
+      <div class="tile"><b>${ledgerAll.length}</b><span>land, will, tenure &amp; title records</span></div>
+      <div class="tile"><b>${employers.length}</b><span>named workplaces &amp; employers</span></div>
+    </div>
+    <div class="workctl">
+      ${regChips.length ? `<div class="chips" role="group" aria-label="Filter by country or region"><button type="button" data-reg="" aria-pressed="${!WORK.region}">All places</button>${regChips.map(([v, t]) => `<button type="button" data-reg="${v}" aria-pressed="${WORK.region === v}">${esc(t)}</button>`).join("")}</div>` : ""}
+      ${myL.length ? `<label class="kindepth">Branch <select id="wbranch"><option value="">All branches</option>${myL.map(l => `<option value="${esc(l.sn)}"${WORK.line === l.sn ? " selected" : ""}>${esc(l.sn)} (${l.gens} gen.)</option>`).join("")}</select></label>` : ""}
+    </div>
+
+    ${sec("How the family's work changed over time",
+      "Each bar divides a generation or 50-year era into broad kinds of work. Tap any bar or sector below to see the relatives inside it.",
+      chartSvg +
+      `<div class="wlegend" role="group" aria-label="Filter by sector">${activeSectors.map(s => `<button type="button" data-sec="${s.id}" aria-pressed="${WORK.sector === s.id}"><i style="background:${s.color}"></i>${esc(s.label)}</button>`).join("")}</div>` +
+      sliceHtml +
+      (buckets.length ? table(["Period", ...activeSectors.map(s => s.short), "Total"], buckets.map(b => [b.label, ...activeSectors.map(s => b.counts[s.id] || 0), b.total])) : ""),
+      `<div class="treeswitch" role="group" aria-label="Group by"><button type="button" class="btn ${WORK.mode === "era" ? "" : "ghost"}" data-mode="era" style="border-radius:8px;min-height:var(--tap)">By era</button><button type="button" class="btn ${WORK.mode === "gen" ? "" : "ghost"}" data-mode="gen" style="border-radius:8px;min-height:var(--tap)">By generation</button></div>`)}
+
+    <div class="cols2">
+      ${sec("Trades handed down",
+        "Parents and children in the same line who worked in the same sector.",
+        `<ul class="chains">${sameChains.slice(0, 10).map(c => {
+          const s = WORK_SECTOR_BY_ID[c.sector];
+          return `<li><span class="nm" style="color:${s.color}">${esc(s.short)}, ${c.ch.length} generations:</span> ${c.ch.map(k => {
+            const r = personPrimary.get(k);
+            return `<a href="#/p/${k}">${esc(P[k].n)}</a> <span class="hint">(${esc(r.raw)}${r.yr && !r.est ? ", " + r.yr : ""})</span>`;
+          }).join(" &rarr; ")}</li>`;
+        }).join("") || "<li>No multi-generation trade chains found in this view.</li>"}</ul>`)}
+      ${sec("Turning points",
+        "Where a child moved into a different kind of work than their parent—often across emigration or industrialization.",
+        `<ul class="chains">${pivotList.slice(0, 8).map(pv => {
+          const f = WORK_SECTOR_BY_ID[pv.from], t = WORK_SECTOR_BY_ID[pv.to];
+          const ex = pv.pairs.slice(0, 2).map(x => `<a href="#/p/${x.par}">${esc(P[x.par].n)}</a> (${esc(x.pRec.raw)}) &rarr; <a href="#/p/${x.child}">${esc(P[x.child].n)}</a> (${esc(x.cRec.raw)})`).join("; ");
+          return `<li><span class="nm">${esc(f.short)} &rarr; ${esc(t.short)} (${pv.pairs.length}):</span> <span class="hint">${ex}</span></li>`;
+        }).join("") || "<li>No cross-sector transitions found in this view.</li>"}</ul>`)}
+    </div>
+
+    ${valuations.length >= 2 || wagesRents.length ? sec("Recorded estates, farms & wages",
+      "Real estate, personal property, and farm values recorded in US censuses (1850–1870, 1940) and tax rolls, shown in original historical dollars.",
+      (valHtml || `<p class="sub">Fewer than two estate valuations match this filter.</p>`) +
+      (wagesRents.length ? `<div class="wwages">${wagesRents.map(w => `<div class="wwage"><b>$${w.amt.toLocaleString()}</b> <span class="hint">${w.kind === "rent" ? "/ mo rent" : "annual wages"} (${w.yr})</span><br><a href="#/p/${w.k}">${esc(P[w.k].n)}</a>${w.extra ? ` <span class="hint">· ${esc(w.extra)}</span>` : ""}</div>`).join("")}</div>` : "")) : ""}
+
+    ${ledgerAll.length ? sec("Land, wills, tenure & titles",
+      "Deeds, land patents, probate records, home ownership or tenancy, and European titles recorded in the tree.",
+      (Object.keys(tenureCounts).length ? `<div class="legendrow" style="margin:0 0 12px">${Object.entries(tenureCounts).map(([t, n]) => `<span class="wtag">${esc(t)}: ${n}</span>`).join("")}</div>` : "") +
+      `<div class="chips" role="group" aria-label="Kind of property record">
+        <button type="button" data-led="" aria-pressed="${!WORK.ledger}">All (${ledgerAll.length})</button>
+        ${[["land", "Land & property"], ["will", "Wills & probate"], ["tenure", "Home tenure"], ["title", "Titles & status"]].filter(([id]) => ledgerAll.some(l => l.kind === id)).map(([id, lab]) => `<button type="button" data-led="${id}" aria-pressed="${WORK.ledger === id}">${lab}</button>`).join("")}
+      </div>
+      <ul class="wledger">${ledgerFiltered.slice(0, WORK.ledgerN).map(l => {
+        const ytxt = l.yr ? (l.yrEnd ? `${l.yr}–${l.yrEnd}` : l.estYr ? `~${l.yr}` : String(l.yr)) : "?";
+        return `<li><div class="wrow"><span class="yr">${esc(ytxt)}</span><a href="#/p/${l.k}">${esc(P[l.k].n)}</a>${l.badges.map(b => `<span class="wtag">${esc(b)}</span>`).join("")}${l.pl ? `<span class="hint">${esc(l.pl)}</span>` : ""}</div>${l.summary ? `<div class="sum">${esc(l.summary)}</div>` : ""}</li>`;
+      }).join("")}</ul>
+      ${ledgerFiltered.length > WORK.ledgerN ? `<div class="morerow"><button type="button" class="btn ghost" id="wmoreled">Show more (${ledgerFiltered.length - WORK.ledgerN} left)</button></div>` : ""}`) : ""}
+
+    ${employers.length ? sec("Where they worked",
+      "Named companies, railroads, churches, and workshops where relatives worked.",
+      `<div class="wemp">${empShown.map(g => `<div class="wempcard"><h3>${esc(g.name)}</h3><div class="meta">${g.people.length} ${g.people.length === 1 ? "relative" : "relatives"}${g.minY ? ` · ${g.minY}${g.maxY && g.maxY !== g.minY ? "–" + g.maxY : ""}` : ""}</div><ul>${g.people.map(it => `<li><a href="#/p/${it.k}">${esc(P[it.k].n)}</a> <span class="hint">(${esc(it.raw)}${it.yr && !it.est ? ", " + it.yr : ""})</span></li>`).join("")}</ul></div>`).join("")}</div>` +
+      (employers.length > 12 ? `<div class="morerow"><button type="button" class="btn ghost" id="wallemp">${WORK.empAll ? "Show fewer workplaces" : `Show all ${employers.length} workplaces`}</button></div>` : "")) : ""}
+
+    ${glossHits.length ? sec("What old titles & trades meant",
+      "Plain-English meanings for the historical German, French, Latin, and legal terms that appear in this branch.",
+      `<dl class="wgloss">${glossHits.map(g => `<div class="wgitem"><dt>${esc(g.term)}</dt><dd>${esc(g.def)}</dd><div class="wgex">In the tree: ${g.people.slice(0, 4).map(k => `<a href="#/p/${k}">${esc(P[k].n)}</a>`).join(", ")}${g.people.length > 4 ? ` and ${g.people.length - 4} more` : ""}</div></div>`).join("")}</dl>`) : ""}
+
+    ${browsePool.length ? sec("Browse all recorded occupations",
+      `Search all ${browsePool.length} relatives with a recorded occupation by name, trade, place, or year.`,
+      `<details class="wbrowse"${WORK.q ? " open" : ""}><summary>Open searchable occupation list</summary>
+        <input id="wq" type="search" placeholder="Filter by name, job, or place" aria-label="Filter occupations" value="${esc(WORK.q)}">
+        <p class="hint" id="wqcount"></p>
+        <div class="wcards" id="wqlist"></div>
+      </details>`) : ""}
+  </div>`;
+
+  // Wire interactions cleanly
+  document.querySelectorAll(".work .hov").forEach(g => {
+    g.addEventListener("pointerenter", ev => g.dataset.tip && tip(ev, g.dataset.tip));
+    g.addEventListener("pointermove", ev => g.dataset.tip && tip(ev, g.dataset.tip));
+    g.addEventListener("pointerleave", () => tip());
+  });
+  document.querySelectorAll(".work [data-reg]").forEach(b => b.addEventListener("click", () => { WORK.region = b.dataset.reg; WORK.pick = null; showWork(); }));
+  $("#wbranch")?.addEventListener("change", e => { WORK.line = e.target.value; WORK.pick = null; WORK.ledgerN = 20; showWork(); });
+  document.querySelectorAll(".work [data-mode]").forEach(b => b.addEventListener("click", () => { WORK.mode = b.dataset.mode; WORK.pick = null; showWork(); }));
+  document.querySelectorAll(".work [data-bucket]").forEach(el => el.addEventListener("click", () => {
+    WORK.pick = WORK.pick === el.dataset.bucket && (!el.dataset.sec || WORK.sector === el.dataset.sec) ? null : el.dataset.bucket;
+    if (el.dataset.sec) WORK.sector = el.dataset.sec;
+    showWork();
+  }));
+  document.querySelectorAll(".work [data-sec]").forEach(b => b.addEventListener("click", () => {
+    WORK.sector = WORK.sector === b.dataset.sec ? "" : b.dataset.sec;
+    showWork();
+  }));
+  $("#wclear")?.addEventListener("click", () => { WORK.pick = null; WORK.sector = ""; showWork(); });
+  document.querySelectorAll(".work .wdot").forEach(c => c.addEventListener("click", () => { location.hash = "#/p/" + c.dataset.k; }));
+  document.querySelectorAll(".work [data-led]").forEach(b => b.addEventListener("click", () => { WORK.ledger = b.dataset.led; WORK.ledgerN = 20; showWork(); }));
+  $("#wmoreled")?.addEventListener("click", () => { WORK.ledgerN += 30; showWork(); });
+  $("#wallemp")?.addEventListener("click", () => { WORK.empAll = !WORK.empAll; showWork(); });
+
+  const drawBrowse = () => {
+    const el = $("#wqlist"), cnt = $("#wqcount");
+    if (!el) return;
+    const words = fold(WORK.q).split(/\s+/).filter(Boolean);
+    const hits = words.length
+      ? browsePool.filter(x => words.every(w => fold(`${P[x.k].n} ${x.roles} ${x.pl} ${x.yr === 9999 ? "" : x.yr}`).includes(w)))
+      : browsePool;
+    cnt.textContent = words.length ? `${hits.length} matching ${hits.length === 1 ? "person" : "people"}.` : `Showing ${Math.min(hits.length, 48)} of ${hits.length}. Type to filter.`;
+    el.innerHTML = hits.slice(0, 48).map(x => `<a class="wcard" href="#/p/${x.k}"><div class="nm">${esc(P[x.k].n)}</div><div class="meta">${esc(yearsOf(x.k))}${x.pl ? " · " + esc(x.pl) : ""}</div><div class="role">${esc(x.roles)}</div></a>`).join("");
+  };
+  drawBrowse();
+  $("#wq")?.addEventListener("input", e => { WORK.q = e.target.value; drawBrowse(); });
+}
+
 // ---------- records ----------
 const REC = {group: "", q: "", n: 24};
 const REC_GROUPS = ["Births and baptisms", "Marriages", "Deaths and burials", "Censuses", "Arrivals and citizenship", "Military", "Other records"];
@@ -1951,6 +2634,7 @@ function showHome() {
       <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
       <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people and see the link between them.</span></a>
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>
+      <a class="tile2" href="#/work"><b>Work &amp; wealth</b><span>How the family made a living, and what they owned, across the centuries.</span></a>
       <a class="tile2" href="#/records"><b>Records</b><span>${Object.keys(IMG).length} original documents you can look at closely.</span></a>
       <a class="tile2" href="#/numbers"><b>Numbers</b><span>How long they lived, the names handed down, and more.</span></a>
     </div>

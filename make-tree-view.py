@@ -22,6 +22,7 @@ TAGS = {
     "RELI": "Religion", "DSCR": "Description", "EVEN": "Event", "PROP": "Property",
     "ORDN": "Ordained", "NOTE": "Note", "SOUR": "Source", "OBJE": "Media",
     "NATU": "Naturalized", "CENS": "Census", "EMIG": "Emigrated",
+    "TITL": "Title", "WILL": "Will", "PROB": "Probate",
 }
 
 
