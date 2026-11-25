@@ -503,7 +503,17 @@ def dispatch(brief_path, role, backends=None, agent=None, timeout_min=45, budget
             continue
         report = os.path.splitext(brief_path)[0] + '.report.md'
         head = f'Worker report for `{os.path.basename(brief_path)}`: {backend}, agent {name}, {datetime.date.today()}, {r.get("turns")} turns, {r.get("tokens_in", 0):,} tokens in.\n\n'
-        open(report, 'w').write(head + (r['text'] or f'## Report\n- Outcome: failed\n- Failed retrievals: the worker itself failed: {r["error"]}\n'))
+        summary = r['text'] or f'## Report\n- Outcome: failed\n- Failed retrievals: the worker itself failed: {r["error"]}\n'
+        # A worker told to write its report to this same path (as review briefs
+        # do) must not have it overwritten by the dispatcher's summary: keep the
+        # worker's file and put the summary after it.
+        written = ''
+        if os.path.exists(report) and os.path.getmtime(report) >= started:
+            written = open(report).read()
+        if written.strip():
+            open(report, 'w').write(head + written.rstrip() + '\n\n## Dispatcher summary\n\n' + summary)
+        else:
+            open(report, 'w').write(head + summary)
         print(f'{backend}: {outcome}; report at {report}')
         return 0 if not r['error'] else 1
     print('no backend available: every one in the chain is out of quota or has no key. This is not a result; run the brief again later.')
