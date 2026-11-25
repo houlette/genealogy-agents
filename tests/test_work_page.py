@@ -110,6 +110,12 @@ class WorkHelpersTests(unittest.TestCase):
                     {"t": "Lived", "y": 1880, "pk": "Ohio, USA", "tx": "", "nt": ["No real estate, no personal estate."]},
                 ],
             },
+            "I3": {
+                "n": "Evidence Note Ancestor",
+                "ev": [
+                    {"t": "Lived", "y": 1860, "pk": "North Carolina, USA", "tx": "", "nt": [], "ev": "Evidence: direct, informant. 'Green Morgan', 27, farmer, real estate $400, personal $320. Identity: matches."},
+                ],
+            },
             "I2": {
                 "n": "Living Relative",
                 "lv": 1,
@@ -118,7 +124,7 @@ class WorkHelpersTests(unittest.TestCase):
         }
         res = self.eval_helpers(
             f"const people = {json.dumps(people)};\n"
-            "const out = {I1: extractValuations('I1', people.I1), I2: extractValuations('I2', people.I2)};\n"
+            "const out = {I1: extractValuations('I1', people.I1), I2: extractValuations('I2', people.I2), I3: extractValuations('I3', people.I3)};\n"
             "console.log(JSON.stringify(out));"
         )
         self.assertEqual(res["I2"], [])
@@ -129,6 +135,22 @@ class WorkHelpersTests(unittest.TestCase):
         self.assertEqual(by_y[1870]["personal"], 200)
         self.assertEqual(by_y[1870]["total"], 800)
         self.assertNotIn(1880, by_y)
+        self.assertEqual(len(res["I3"]), 1)
+        self.assertEqual((res["I3"][0]["real"], res["I3"][0]["personal"]), (400, 320))
+
+    def test_evidence_note_fallback_strips_evidence_prefix_in_ledger(self):
+        person = {
+            "n": "Taxed Settler",
+            "ev": [{"t": "Lived", "y": 1812, "pl": "Rowan, NC", "tx": "", "nt": [], "ev": "Evidence: direct, original. 'Trexlar Larance', 200 acres, no white poll (claude-sub-519)."}],
+        }
+        res = self.eval_helpers(
+            f"const p = {json.dumps(person)};\n"
+            "console.log(JSON.stringify(extractPropertyLedger('I9', p)));"
+        )
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["acres"], "200")
+        self.assertFalse(res[0]["summary"].startswith("Evidence:"))
+        self.assertIn("200 acres", res[0]["summary"])
 
     def test_wages_rents_and_ledger_collapsing(self):
         people = {

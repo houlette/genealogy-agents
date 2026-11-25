@@ -1872,6 +1872,7 @@ function stripNegatedClauses(blob) {
 
 function cleanNoteText(s) {
   return String(s || "")
+    .replace(/^Evidence:\s*[^.]+\.\s*/i, "")
     .replace(/\s*(?:Evidence|Identity|Reading from|Checked against|Acknowledgement|Conflict|Source):.*$/is, "")
     .replace(/\s*\((?:claude-sub-[^)]*|read by [^)]*|worker's reading[^)]*|crop not re-read[^)]*)\)/gi, "")
     .replace(/\s+/g, " ")
@@ -1915,7 +1916,7 @@ function extractValuations(k, p) {
     byYr.set(yr, prev);
   };
   for (const e of (p.ev || [])) {
-    const rawBlob = [e.tx, ...(e.nt || [])].filter(Boolean).join(" ");
+    const rawBlob = [e.tx, ...(e.nt || []), e.ev || ""].filter(Boolean).join(" ");
     if (!rawBlob) continue;
     const blob = stripNegatedClauses(rawBlob);
     const evYr = e.y ? Math.floor(e.y) : null;
@@ -1954,7 +1955,7 @@ function extractWagesRents(k, p) {
   if (!p || p.lv || !p.n) return [];
   const out = [], seen = new Set();
   for (const e of (p.ev || [])) {
-    const blob = stripNegatedClauses([e.tx, ...(e.nt || [])].filter(Boolean).join(" "));
+    const blob = stripNegatedClauses([e.tx, ...(e.nt || []), e.ev || ""].filter(Boolean).join(" "));
     if (!blob) continue;
     const evYr = e.y ? Math.floor(e.y) : null;
     const mw = blob.match(/\$([0-9][0-9,]*)\s+in\s+(19[34]\d)/);
@@ -1983,13 +1984,13 @@ function extractPropertyLedger(k, p) {
   if (!p || p.lv || !p.n) return [];
   const raw = [];
   for (const e of (p.ev || [])) {
-    const t = e.t || "", blob = stripNegatedClauses([e.tx, ...(e.nt || [])].filter(Boolean).join(" "));
+    const t = e.t || "", blob = stripNegatedClauses([e.tx, ...(e.nt || []), e.ev || ""].filter(Boolean).join(" "));
     const yr = e.y ? Math.floor(e.y) : (p.by || p.est || null);
     const estYr = !e.y;
     const pk = e.pk || "", pl = e.pl || "";
     const acresM = blob.match(/\b([0-9][0-9,]*(?:\.\d+)?)\s*(?:acres?|-acre)\b/i);
     const acres = acresM ? acresM[1] : "";
-    let kind = "", badges = [], tenure = "", summary = cleanNoteText(e.tx || (e.nt || [])[0] || "");
+    let kind = "", badges = [], tenure = "", summary = cleanNoteText(e.tx || (e.nt || [])[0] || e.ev || "");
     if (/^(Titl|Title)$/i.test(t)) {
       kind = "title"; badges.push("Title"); tenure = "Landed title";
       summary = cleanNoteText(e.tx || summary);
@@ -2029,7 +2030,7 @@ function extractPropertyLedger(k, p) {
     const prev = out[out.length - 1];
     if (prev && item.kind === "land" && prev.kind === "land" && item.acres && prev.acres === item.acres
         && item.yr && prev.yr && item.yr - (prev.yrEnd || prev.yr) <= 2
-        && /tax/i.test(item.summary) && /tax/i.test(prev.summary)) {
+        && ((/tax/i.test(item.summary) && /tax/i.test(prev.summary)) || (/\bpoll\b/i.test(item.summary) && /\bpoll\b/i.test(prev.summary)))) {
       prev.yrEnd = item.yr;
       continue;
     }
