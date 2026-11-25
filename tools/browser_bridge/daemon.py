@@ -55,7 +55,21 @@ CLAIMS = None
 # One attempt, then wait for the owner.
 CONNECT_BACKOFF = int(os.environ.get('BRIDGE_CONNECT_BACKOFF', 120))
 BACKOFF_UNTIL = 0.0
+# Why browser calls are refused: 'approval' (Chrome refused or never answered
+# the connection) or 'busy' (the connection is up but a call timed out, most
+# often because a page is hanging). Until 25 November 2026 both gave the
+# approval message, and the owner was sent to look for a prompt that was not
+# there while a dead catalogue site stalled every agent's calls.
+BACKOFF_REASON = 'approval'
 CHROME_STATE = 'not yet connected'
+# A site is checked outside the browser before a tab is opened or sent to it;
+# a host that does not answer at all is refused, since a page that never loads
+# blocks the one connection all agents share. Any HTTP status counts as an
+# answer (many genealogy sites refuse scripts with 403). Results are kept for
+# REACH_TTL seconds.
+REACH_TIMEOUT = float(os.environ.get('BRIDGE_REACH_TIMEOUT', 10))
+REACH_TTL = 300
+REACH_CACHE = {}
 CAFFEINATE = None  # keeps the Mac awake while any site is claimed
 MCP_VERSION = os.environ.get('BRIDGE_MCP_VERSION', '1.13.0')
 MCP_STDERR = deque(maxlen=20)
@@ -155,12 +169,57 @@ class ChromeNotConnected(RuntimeError):
     pass
 
 
+class SiteUnreachable(RuntimeError):
+    pass
+
+
+def site_answers(url):
+    """(True, None) if the url's host answers an HTTP request outside the
+    browser within REACH_TIMEOUT seconds, with any status; else (False, why)."""
+    import urllib.error
+    import urllib.request
+    host = urlparse(url).netloc
+    hit = REACH_CACHE.get(host)
+    if hit and time.time() - hit[0] < REACH_TTL:
+        return hit[1], hit[2]
+    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (bridge reachability check)'})
+    try:
+        with urllib.request.urlopen(req, timeout=REACH_TIMEOUT):
+            ok, why = True, None
+    except urllib.error.HTTPError:
+        ok, why = True, None  # the server answered, if only to refuse
+    except Exception as e:
+        ok, why = False, f'{type(e).__name__}: {getattr(e, "reason", e)}'
+    REACH_CACHE[host] = (time.time(), ok, why)
+    return ok, why
+
+
+def check_reachable(url, payload):
+    if payload.get('skipReachCheck') or not url or urlparse(url).scheme not in ('http', 'https'):
+        return
+    ok, why = site_answers(url)
+    if not ok:
+        log(f'refused {url}: site did not answer outside the browser ({why})')
+        raise SiteUnreachable(
+            f'{urlparse(url).netloc} did not answer outside the browser within {REACH_TIMEOUT:g} s ({why}), '
+            'so the bridge did not open it: a page that never loads stalls every agent\'s browser calls. '
+            'The site is probably down. This is a failed retrieval, not a search result; try again later, '
+            'or pass skipReachCheck if the site only answers browsers.')
+
+
 CONNECT_FAILURE_MARKS = ('waiting for the browser connection', 'Could not connect to Chrome')
 
 
 def call_tool(name, args, timeout=30):
-    global BACKOFF_UNTIL, CHROME_STATE
+    global BACKOFF_UNTIL, BACKOFF_REASON, CHROME_STATE
     wait = BACKOFF_UNTIL - time.time()
+    if wait > 0 and BACKOFF_REASON == 'busy':
+        raise ChromeNotConnected(
+            'Chrome did not answer in time: the connection is probably up, but a call timed out, '
+            'most often because a page is hanging (a site that is down) or the computer slept. '
+            f'If Chrome shows a remote-debugging prompt, {OWNER} should click Allow; otherwise there is '
+            f'nothing to click. The bridge will try again in {int(wait)} s; '
+            'do not retry in a loop. This is a failed retrieval, not a search result.')
     if wait > 0:
         raise ChromeNotConnected(
             'Chrome is not connected: its last connection attempt was not approved. '
@@ -171,10 +230,16 @@ def call_tool(name, args, timeout=30):
         result = _call_tool(name, args, timeout)
     except (TimeoutError, RuntimeError) as e:
         if isinstance(e, TimeoutError) or any(m in str(e) for m in CONNECT_FAILURE_MARKS):
-            if name == 'list_pages' or any(m in str(e) for m in CONNECT_FAILURE_MARKS):
+            refused = any(m in str(e) for m in CONNECT_FAILURE_MARKS)
+            if name == 'list_pages' or refused:
                 BACKOFF_UNTIL = time.time() + CONNECT_BACKOFF
-                CHROME_STATE = 'connection failed at ' + time.strftime('%H:%M:%S') + '; waiting for approval'
-                log(f'Chrome connection failed; refusing browser calls for {CONNECT_BACKOFF} s')
+                BACKOFF_REASON = 'approval' if refused else 'busy'
+                if refused:
+                    CHROME_STATE = 'connection failed at ' + time.strftime('%H:%M:%S') + '; waiting for approval'
+                else:
+                    CHROME_STATE = 'no answer at ' + time.strftime('%H:%M:%S') + '; a page may be hanging'
+                log(f'Chrome {"connection failed" if refused else "did not answer"}; '
+                    f'refusing browser calls for {CONNECT_BACKOFF} s')
         raise
     CHROME_STATE = 'connected'
     return result
@@ -609,6 +674,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(CLAIMS.snapshot())
             elif parsed.path == '/ping':
                 self._send_json({'status': 'ok', 'version': 2, 'chrome': CHROME_STATE,
+                                 'backoff_reason': BACKOFF_REASON if BACKOFF_UNTIL > time.time() else None,
                                  'retry_in_s': max(0, int(BACKOFF_UNTIL - time.time())),
                                  'keeping_mac_awake': CAFFEINATE is not None and CAFFEINATE.poll() is None})
             else:
@@ -652,6 +718,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     url = HOME_URLS.get(site, 'https://' + site + '/')
                 if site_of(url) != site:
                     raise ValueError(f'url {url} is not on site {site}')
+                check_reachable(url, payload)
                 already_held = CLAIMS.holder(site) == agent
                 CLAIMS.claim_site(agent, site)
                 try:
@@ -671,6 +738,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     raise ClaimError('/open needs an agent name')
                 url = payload.get('url')
                 site = site_of(url)
+                check_reachable(url, payload)
                 if site:
                     CLAIMS.claim_site(agent, site)
                 page_id = open_page(agent, url, payload.get('background', True))
@@ -728,6 +796,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             elif self.path == '/navigate':
                 url = payload.get('url')
                 page_id = self._page_for(payload, agent, target_url=url)
+                check_reachable(url, payload)
                 evaluate_script(page_id, f"() => {{ window.location.href = {json.dumps(url)}; return true; }}")
                 self._send_json({'status': 'navigated', 'url': url})
 
@@ -864,6 +933,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         except ClaimError as e:
             log(f'409 {self.path} agent={agent}: {e}')
             self._send_json({'error': f'Claim refused: {e}'}, 409)
+        except SiteUnreachable as e:
+            self._send_json({'error': str(e)}, 503)
         except Exception as e:
             log(f'500 {self.path} agent={agent}: {type(e).__name__}: {e}')
             self._send_json({'error': str(e)}, 500)

@@ -514,7 +514,8 @@ class ChromeBackoffTest(HttpCase):
     def test_http_reply_carries_the_message(self):
         self.pages = None  # list_pages is not reached
         with patch.object(daemon, 'list_pages', wraps=lambda: daemon.call_tool('list_pages', {}, timeout=65)), \
-                patch.object(daemon, 'BACKOFF_UNTIL', time.time() + 90):
+                patch.object(daemon, 'BACKOFF_UNTIL', time.time() + 90), \
+                patch.object(daemon, 'BACKOFF_REASON', 'approval'):
             code, body, _ = self.get('/pages')
         self.assertEqual(code, 500)
         self.assertIn('Ask Pat Example to click Allow', body['error'])
@@ -531,7 +532,8 @@ class ChromeBackoffTest(HttpCase):
             with self.assertRaises(TimeoutError):
                 daemon.call_tool('list_pages', {})
             self.assertTrue(40 < daemon.BACKOFF_UNTIL - time.time() <= 50)
-            self.assertIn('waiting for approval', daemon.CHROME_STATE)
+            self.assertIn('a page may be hanging', daemon.CHROME_STATE)
+            self.assertEqual(daemon.BACKOFF_REASON, 'busy')
 
     def test_timeout_on_other_tool_does_not_start_backoff(self):
         with patch.object(daemon, '_call_tool', side_effect=TimeoutError('slow')):

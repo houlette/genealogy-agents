@@ -43,6 +43,29 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(cancellation['params']['requestId'], request['id'])
         self.assertFalse(daemon.PENDING_RESPONSES)
 
+    def test_list_pages_timeout_is_reported_as_busy_not_approval(self):
+        # 25 November 2026: a hanging catalogue page made list_pages time out,
+        # and agents were told to click a prompt that did not exist.
+        daemon.BACKOFF_UNTIL = 0.0
+        with patch.object(daemon, 'MCP_PROC', Mock(poll=Mock(return_value=None))), \
+                patch.object(daemon, '_send'):
+            with self.assertRaises(TimeoutError):
+                daemon.call_tool('list_pages', {}, timeout=0)
+            self.assertEqual(daemon.BACKOFF_REASON, 'busy')
+            with self.assertRaisesRegex(daemon.ChromeNotConnected, 'did not answer in time'):
+                daemon.call_tool('list_pages', {}, timeout=0)
+        daemon.BACKOFF_UNTIL = 0.0
+
+    def test_connection_refusal_is_reported_as_approval(self):
+        daemon.BACKOFF_UNTIL = 0.0
+        with patch.object(daemon, '_call_tool', side_effect=RuntimeError('Could not connect to Chrome')):
+            with self.assertRaises(RuntimeError):
+                daemon.call_tool('list_pages', {})
+        self.assertEqual(daemon.BACKOFF_REASON, 'approval')
+        with self.assertRaisesRegex(daemon.ChromeNotConnected, 'not approved'):
+            daemon.call_tool('list_pages', {})
+        daemon.BACKOFF_UNTIL = 0.0
+
     def test_stderr_is_preserved_and_logged(self):
         with patch.object(daemon, 'MCP_PROC', Mock(stderr=io.StringIO('connection detail\n'))), \
                 patch.object(daemon, 'log') as log:
@@ -160,6 +183,38 @@ class AnchorTest(unittest.TestCase):
         self.assertEqual(daemon.ANCHOR['id'], 8)
         self.assertIn(daemon.ANCHOR_TAG, state['pages'][0]['url'])
 
+
+
+class ReachabilityTest(unittest.TestCase):
+    def setUp(self):
+        daemon.REACH_CACHE.clear()
+
+    def test_any_http_status_counts_as_an_answer(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Refuse(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(403)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        srv = HTTPServer(('127.0.0.1', 0), Refuse)
+        threading.Thread(target=srv.handle_request, daemon=True).start()
+        ok, why = daemon.site_answers(f'http://127.0.0.1:{srv.server_port}/')
+        srv.server_close()
+        self.assertTrue(ok, why)
+
+    def test_host_that_does_not_answer_is_refused(self):
+        import socket
+        s = socket.socket()
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        s.close()  # nothing listens on this port now
+        with self.assertRaisesRegex(daemon.SiteUnreachable, 'did not answer outside the browser'):
+            daemon.check_reachable(f'http://127.0.0.1:{port}/', {})
+        daemon.check_reachable(f'http://127.0.0.1:{port}/', {'skipReachCheck': True})
 
 if __name__ == '__main__':
     unittest.main()

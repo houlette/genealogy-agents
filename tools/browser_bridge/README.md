@@ -18,7 +18,8 @@ Chrome asks for approval once per connection, not once per daemon. A new connect
 
 - Agents must never restart the running daemon, or start a test daemon against the owner's Chrome, without asking the owner first.
 - On macOS the daemon runs `caffeinate -dims` while any site is claimed, and for an hour after the last release (`BRIDGE_AWAKE_GRACE`, in seconds), so the computer does not sleep in the middle of a run. On other systems, keep the computer awake by other means.
-- After one failed connection the daemon refuses browser requests for two minutes (`BRIDGE_CONNECT_BACKOFF`) with the message "Chrome is not connected", so agents retrying in a loop do not pile up prompts. An agent that sees this message stops, records a failed retrieval, and asks the owner to click Allow or unlock the computer. `/ping` reports `chrome` (the connection state), `retry_in_s` and `keeping_mac_awake`.
+- The daemon checks that a site answers an ordinary HTTP request before it opens or navigates a tab to it, and refuses a host that does not answer (25 November 2026: a Perth catalogue that was down hung its tab, every agent's calls timed out, and the bridge told the owner to click a prompt that did not exist).
+- After one failed connection the daemon refuses browser requests for two minutes (`BRIDGE_CONNECT_BACKOFF`) with the message "Chrome is not connected", so agents retrying in a loop do not pile up prompts. An agent that sees this message stops, records a failed retrieval, and asks the owner to click Allow or unlock the computer. A timeout while the connection is up gives a different message, "Chrome did not answer in time", since there is then usually nothing to click. `/ping` reports `chrome` (the connection state), `retry_in_s`, `backoff_reason` (`approval` or `busy`) and `keeping_mac_awake`.
 
 ## How it works
 
@@ -107,6 +108,8 @@ client.release()                        # at the end of the session
 |---|---|---|
 | `Connection refused` on port 9333 | The daemon is not running | Start `daemon.py`, or ask the owner to. |
 | "Chrome is not connected" | The approval prompt was not answered, or the computer locked | Stop, record a failed retrieval, and ask the owner to click Allow or unlock the computer. Retrying in a loop brings more prompts. |
+| "Chrome did not answer in time" | A call timed out while the connection was up, most often because a page is hanging on a site that is down; every agent shares the one connection, so all of them fail together | Stop and record a failed retrieval. There is usually no prompt to click. Check the site outside the browser (`curl -m 10 -o /dev/null -w '%{http_code}' <url>`) before trying it again. |
+| "did not answer outside the browser" (HTTP 503) | Before opening a tab on a site, or sending a tab to a new URL, the daemon fetches the URL itself; a host that gives no HTTP answer within 10 s (`BRIDGE_REACH_TIMEOUT`) is refused, so a dead site cannot stall every agent | Record a failed retrieval and try another day. Any HTTP status, even 403, counts as an answer. For a site that answers only browsers, pass `skipReachCheck: true`. |
 | `list_pages timed out after 60000ms` | chrome-devtools-mcp could not reach Chrome | Check that Chrome is open, remote debugging is allowed, and the computer is unlocked. |
 | "did not open in Chrome's ... profile" | Another profile's window was in front and there was no anchor tab | Bring a window of the agents' profile to the front and try once more. |
 | HTTP 500 on evaluate | A JavaScript error or a timeout; the message gives the cause | For syntax errors, wrap the code as `() => { ... }`. |
