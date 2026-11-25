@@ -658,6 +658,16 @@ class HelperFunctionsTest(unittest.TestCase):
             {'id': 5, 'title': '', 'url': 'about:blank', 'selected': False},
         ])
 
+    def test_parse_pages_untitled(self):
+        text = ('1910: https://appx.archives.ncdcr.gov/solrDetailPages/series/NCA/Series_detail.html?fq=seriesRid:925788\n'
+                '1911: https://a.org/x [selected]\n')
+        self.assertEqual(daemon.parse_pages(text), [
+            {'id': 1910, 'title': '',
+             'url': 'https://appx.archives.ncdcr.gov/solrDetailPages/series/NCA/Series_detail.html?fq=seriesRid:925788',
+             'selected': False},
+            {'id': 1911, 'title': '', 'url': 'https://a.org/x', 'selected': True},
+        ])
+
     def test_parse_pages_empty(self):
         self.assertEqual(daemon.parse_pages(''), [])
 

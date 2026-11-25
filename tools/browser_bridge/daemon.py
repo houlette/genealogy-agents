@@ -233,6 +233,12 @@ def parse_pages(text):
             if m:
                 pages.append({'id': int(parts[0]), 'title': m.group(1).strip(),
                               'url': m.group(2), 'selected': selected})
+            elif re.match(r'^[a-z][a-z0-9+.-]*:\S+$', rest.strip()):
+                # A page with no title (some script-built catalog pages) is
+                # listed as the bare URL; without this the bridge reported the
+                # tab as gone ('No open tab with pageId').
+                pages.append({'id': int(parts[0]), 'title': '',
+                              'url': rest.strip(), 'selected': selected})
     return pages
 
 
