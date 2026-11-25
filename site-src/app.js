@@ -2063,16 +2063,22 @@ function extractEmployers(occRecords) {
       emp = seg.split(",")[0];
     }
     emp = emp.replace(/\([^)]*\)/g, "").replace(/^(?:the\s+|employee of the\s+|retired from the\s+|retired,\s+|works at\s+|worked for\s+)/i, "").replace(/^[,\s]+|[.,;?\s]+$/g, "").replace(/\b(\d+\s+(?:weeks|hours)|not at work).*$/i, "").trim();
-    if (!emp || emp.length < 4 || /^(?:church|railroad|steel mill|plumbing factory|plumbing supplies|wholesale hardware company)$/i.test(emp)) continue;
+    if (!emp || emp.length < 4 || /^(?:church|railroad|steel mill|plumbing factory|plumbing supplies|wholesale hardware company|livery barn|automobile agency|office building)$/i.test(emp)) continue;
     let key = normKey(emp);
     if (!key) continue;
-    // Merge closely related canonical names (e.g. "Standard Sanitary" & "American Radiator & Standard Sanitary")
+    if (/standard sanitary|american radiator|standard plumbing/.test(key)) {
+      key = "american radiator standard sanitary";
+      emp = "American Radiator & Standard Sanitary Corp.";
+    } else if (/joint car/.test(key)) {
+      key = "joint car record agency";
+      emp = "Youngstown Joint Car Record & Demurrage Agency";
+    }
     let target = groups.get(key);
     if (!target) {
       for (const [ek, g] of groups.entries()) {
         if ((key.includes(ek) || ek.includes(key)) && Math.min(key.length, ek.length) >= 8) {
           target = g;
-          if (emp.length > g.name.length && /American Radiator/.test(emp)) g.name = emp;
+          if (emp.length > g.name.length) g.name = emp;
           break;
         }
       }
