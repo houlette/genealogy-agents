@@ -192,15 +192,43 @@ def verify(s):
     strip = len(s["prefix"]) + 1 if s["prefix"] else 0      # keys become "sources/..."
     remote = {k[strip:]: n for k, n in (json.loads(r.stdout) or [])}
     rows = read_manifest(os.path.join(PROJECT_DIR, s["manifest"]))
-    absent = [p for p in rows if p not in remote]
+    renamed, absent = split_absent(rows, remote)
     wrong = [p for p in rows if p in remote and remote[p] != rows[p][0]]
+    for old, new in renamed[:20]:
+        print(f"RENAMED      {old} -> {new}")
     for p in absent[:20]:
         print("NOT IN BUCKET", p)
     for p in wrong[:20]:
         print("SIZE DIFFERS ", p)
+    if renamed:
+        print(f"sources_archive: {len(renamed)} rows name an image the bucket holds under another name "
+              "(same SHA-256), most likely renamed before upload; drop those rows from the manifest "
+              "if nothing cites the old name")
     print(f"sources_archive: {len(rows)} in manifest, {len(remote)} in bucket, "
           f"{len(absent)} missing from the bucket, {len(wrong)} with a different size")
     return 1 if absent or wrong else 0
+
+
+def split_absent(rows, remote):
+    """Manifest rows the bucket lacks, split into renames and real gaps.
+
+    A row counts as renamed when another manifest row with the same SHA-256 is in
+    the bucket: the image is archived, only under a different name (an image
+    renamed after a correction, before it was pushed). Returns
+    ([(old path, archived path)], [paths missing outright])."""
+    archived = {}
+    for p, (_, digest) in rows.items():
+        if p in remote:
+            archived.setdefault(digest, p)
+    renamed, absent = [], []
+    for p, (_, digest) in rows.items():
+        if p in remote:
+            continue
+        if digest in archived:
+            renamed.append((p, archived[digest]))
+        else:
+            absent.append(p)
+    return renamed, absent
 
 
 def main():

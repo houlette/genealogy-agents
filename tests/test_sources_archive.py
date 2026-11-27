@@ -54,6 +54,19 @@ class Manifest(unittest.TestCase):
         self.assertIn("*.JPG", args)
 
 
+class SplitAbsentTest(unittest.TestCase):
+    def test_tells_a_rename_from_a_real_gap(self):
+        rows = {"sources/old-name.jpg": (10, "h1"), "sources/new-name.jpg": (10, "h1"),
+                "sources/lost.jpg": (5, "h2"), "sources/kept.jpg": (7, "h3")}
+        remote = {"sources/new-name.jpg": 10, "sources/kept.jpg": 7}
+        renamed, absent = sources_archive.split_absent(rows, remote)
+        self.assertEqual(renamed, [("sources/old-name.jpg", "sources/new-name.jpg")])
+        self.assertEqual(absent, ["sources/lost.jpg"])
+
+    def test_same_hash_not_in_bucket_is_still_missing(self):
+        rows = {"sources/a.jpg": (10, "h1"), "sources/b.jpg": (10, "h1")}
+        self.assertEqual(sources_archive.split_absent(rows, {}), ([], ["sources/a.jpg", "sources/b.jpg"]))
+
 
 class NewDuplicatesTest(unittest.TestCase):
     def test_reports_only_new_identical_images(self):
