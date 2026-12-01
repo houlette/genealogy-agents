@@ -1077,10 +1077,12 @@ def check_plan(path, corpus, image_list):
 
 
 def plan_files():
-    """Plan files written in the last two weeks: Markdown under the plan globs with 'plan' as a word in the name."""
+    """Plan files written in the last two weeks: Markdown under the plan globs with 'plan' as a word in the name.
+    project.json may set plan_globs, plan_days, and plans_checked_since (a date; older plans are left alone,
+    for a project that had plans before it had this check)."""
     pats = cfg.CONFIG.get("plan_globs") or ["sources/*.md", "scratch/*/*.md"]
     days = int(cfg.CONFIG.get("plan_days", 14))
-    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    cutoff = max((date.today() - timedelta(days=days)).isoformat(), str(cfg.CONFIG.get("plans_checked_since") or ""))
     out = []
     for pat in pats:
         for f in sorted(glob.glob(os.path.join(PROJECT, pat))):
@@ -1096,8 +1098,9 @@ def check_plans():
             text = open(f, encoding="utf-8").read()
         except OSError:
             continue
-        for p in check_plan_stamp(text):
-            notes.append(f"{rel(f)}: {p}")
+        if check_plan_stamp(text):
+            notes.append(f"{rel(f)} has no 'Prior work checked' line that covers the people it names; run "
+                         f"python3 tools/prior_work.py --check-plan {rel(f)}")
     return notes
 
 

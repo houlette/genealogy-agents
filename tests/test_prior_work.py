@@ -393,6 +393,17 @@ class CheckPlanTest(unittest.TestCase):
         self.assertIn(f"NOTE plan: sources/{today}-seyler-second-plan.md", r.stdout)
         self.assertNotIn("old-plan.md", r.stdout)
 
+    def test_check_plans_leaves_plans_older_than_the_project_cutoff(self):
+        today = date.today()
+        with open(os.path.join(self.tmp, f"sources/{today.isoformat()}-seyler-second-plan.md"), "w", encoding="utf-8") as f:
+            f.write(PLAN)
+        cfg_path = os.path.join(self.tmp, "project.json")
+        conf = json.load(open(cfg_path, encoding="utf-8"))
+        conf["plans_checked_since"] = (today + timedelta(days=1)).isoformat()
+        json.dump(conf, open(cfg_path, "w", encoding="utf-8"))
+        r = run(self.tmp, "--check-plans")
+        self.assertNotIn("NOTE plan", r.stdout)
+
 
 PLAN_HOOK = os.path.join(support.FRAMEWORK, ".claude", "hooks", "plan_guard.py")
 
