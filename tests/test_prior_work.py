@@ -250,5 +250,180 @@ class HookTest(unittest.TestCase):
         self.assertEqual(out["permissionDecision"], "deny")
 
 
+REPORT = """Compiled by: claude-sub-61, 21 Nov 2026. People: @I1@.
+
+Seyler heirs, Musterkreis.
+Coverage: DGS007654321 img 700-720 | Musterkreis court minutes 1796 | Seyler guardians | none found | claude-sub-61, 2026-11-21
+- Coverage: Ancestry9061 search | name Georg Seyler, no date | estate file | found: 1820 bond only | claude-sub-61, 2026-11-21
+Coverage: Beispiel newspaper archive | name search 1815-1825 | the heirs' sale notice | none found | claude-sub-61, 2026-11-21
+"""
+
+BRIEF = """Brief for worker 2, Georg Seyler (@I1@).
+Prior work (tools/prior_work.py, 2026-11-21, 9 hits): --person @I1@
+    Coverage: DGS007654321 img 700-720 | Musterkreis court minutes 1796 | Seyler guardians | none found | claude-sub-61, 2026-11-21
+  sources/1825-deed-Musterkreis-heirs-of-Georg-Seyler-DGS001112223-img028.jpg
+End of prior work.
+Fetch the deed of Georg Seyler's heirs.
+"""
+
+PLAN = """Search plan for Georg Seyler (@I1@), written from memory.
+
+1. The Musterkreis court minutes of 1796 (DGS 007654321, images 700-720) have not been read for a guardian.
+2. The heirs' deed of 1825 in Book 12 p. 44 is unopened (DGS 001112223, image 28).
+3. The estate file in Ancestry collection 9061 was never searched.
+4. The town chronicle of 1640 is said to name the family.
+"""
+
+
+def make_more(tmp):
+    os.makedirs(os.path.join(tmp, "scratch", "main"), exist_ok=True)
+    for rel, text in {"sources/2026-11-21-Musterkreis-heirs-61.md": REPORT,
+                      "scratch/main/2026-11-21-brief-2-heirs.md": BRIEF,
+                      "sources/1825-deed-Musterkreis-heirs-of-Georg-Seyler-Bk12-p44.md": "Deed of the heirs of Georg Seyler, Book 12 p. 44.\n",
+                      "sources/2026-11-30-seyler-search-plan.md": PLAN}.items():
+        with open(os.path.join(tmp, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+    for rel in ("sources/1825-deed-Musterkreis-heirs-of-Georg-Seyler-Bk12-p44.jpg",):
+        with open(os.path.join(tmp, rel), "wb") as f:
+            f.write(b"x")
+
+
+class CoverageTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        make(self.tmp)
+        make_more(self.tmp)
+
+    def test_person_query_lists_coverage_lines(self):
+        r = run(self.tmp, "--person", "@I1@")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cov = r.stdout.split("Coverage (")[1].split("Registers (")[0]
+        self.assertIn("Musterkreis court minutes 1796", cov)
+        self.assertIn("DGS 007654321 (", cov)
+
+    def test_bulleted_and_unnumbered_coverage_lines(self):
+        r = run(self.tmp, "--person", "@I1@", "--coverage")
+        self.assertIn("found: 1820 bond only", r.stdout)                # '- Coverage:' with a bullet
+        self.assertIn("Ancestry collection 9061 (1)", r.stdout)
+        self.assertIn("Beispiel newspaper archive (1)", r.stdout)        # a search with no register behind it
+        self.assertNotIn("Tree: files already cited", r.stdout)
+
+    def test_lines_in_a_dossier_about_the_person_count_without_the_name(self):
+        with open(os.path.join(self.tmp, "sources/2026-11-21-Musterkreis-heirs-61.md"), "a", encoding="utf-8") as f:
+            f.write("Coverage: film 1234567 img 1-40 | tax list 1799 | same names | none found | claude-sub-61, 2026-11-21\n")
+        r = run(self.tmp, "--person", "@I1@", "--coverage")
+        self.assertIn("Other Coverage: lines in dossiers about these people", r.stdout)
+        self.assertIn("tax list 1799", r.stdout)
+
+    def test_quoted_prior_work_blocks_are_not_counted_again(self):
+        r = run(self.tmp, "--person", "@I1@", "--full")
+        # once in the Coverage part and once as a text line of the report; the brief's quoted copy adds none
+        self.assertEqual(r.stdout.count("Seyler guardians | none found"), 2, r.stdout)
+        self.assertNotIn("2026-11-21-brief-2-heirs.md:3", r.stdout)
+        self.assertIn("Fetch the deed of Georg Seyler's heirs", r.stdout)   # the brief's own lines still count
+
+    def test_same_coverage_line_in_two_files_listed_once(self):
+        with open(os.path.join(self.tmp, "research-log.md"), "a", encoding="utf-8") as f:
+            f.write("Coverage: Beispiel newspaper archive | name search 1815-1825 | the heirs' sale notice | none found | claude-sub-61, 2026-11-21\n")
+        r = run(self.tmp, "--person", "@I1@", "--coverage")
+        self.assertEqual(r.stdout.count("the heirs' sale notice"), 1)
+
+
+class CheckPlanTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        make(self.tmp)
+        make_more(self.tmp)
+        self.plan = "sources/2026-11-30-seyler-search-plan.md"
+
+    def test_reports_what_the_plan_would_repeat(self):
+        r = run(self.tmp, "--check-plan", self.plan)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        out = r.stdout
+        ids = out.split("1. Identifiers")[1].split("2. Books")[0]
+        self.assertIn("DGS 007654321 (plan line 3; the plan asks for images 700-720)", ids)
+        self.assertIn("Seyler guardians | none found", ids)
+        self.assertIn("ALREADY SAVED in the range the plan asks for: images 28", ids)
+        books = out.split("2. Books")[1].split("3. Years")[0]
+        self.assertIn("Book 12 p. 44", books)
+        self.assertIn("Bk12-p44.jpg", books)
+        years = out.split("3. Years")[1].split("4. Lines")[0]
+        self.assertIn("1825 (", years)
+        self.assertNotIn("1640 (", years)
+        claims = out.split("4. Lines")[1].split("5. Coverage")[0]
+        for n in ("3:", "4:", "5:"):
+            self.assertIn("  " + n, claims)
+        self.assertIn("found: 1820 bond only", out.split("5. Coverage")[1])
+        self.assertIn(f"Prior work checked (tools/prior_work.py --check-plan, {date.today().isoformat()}): @I1@", out)
+        self.assertNotIn("seyler-search-plan.md:", out.split("5. Coverage")[0])    # the plan is not evidence against itself
+
+    def test_passes_once_stamped(self):
+        with open(os.path.join(self.tmp, self.plan), "a", encoding="utf-8") as f:
+            f.write("\nPrior work checked (tools/prior_work.py --check-plan, 2026-11-30): @I1@\n")
+        r = run(self.tmp, "--check-plan", self.plan)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("carries a 'Prior work checked' line", r.stdout)
+
+    def test_person_added_after_the_stamp(self):
+        import prior_work
+        text = PLAN + "\nPrior work checked (tools/prior_work.py --check-plan, 2026-11-30): @I1@\nAlso Kaspar Weidel (@I2@).\n"
+        self.assertTrue(any("@I2@" in p for p in prior_work.check_plan_stamp(text)))
+
+    def test_plan_without_ids_or_identifiers(self):
+        with open(os.path.join(self.tmp, "sources/2026-11-30-vague-plan.md"), "w", encoding="utf-8") as f:
+            f.write("Look in the archives.\n")
+        r = run(self.tmp, "--check-plan", "sources/2026-11-30-vague-plan.md")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("names no person by ID", r.stdout)
+
+    def test_plan_names(self):
+        import prior_work
+        self.assertTrue(prior_work.is_plan_name("sources/2026-11-30-seyler-search-plan.md"))
+        self.assertTrue(prior_work.is_plan_name("sources/2026-11-26-plan-nearest-generations.md"))
+        self.assertFalse(prior_work.is_plan_name("sources/1837-deed-father-Peter-Riblin-plantation-img450-full.md"))
+        self.assertFalse(prior_work.is_plan_name("sources/2026-11-30-seyler-search-plan.jpg"))
+
+    def test_check_plans_notes_recent_unstamped_plans(self):
+        today = date.today().isoformat()
+        old = (date.today() - timedelta(days=40)).isoformat()
+        for name in (f"sources/{today}-seyler-second-plan.md", f"sources/{old}-old-plan.md"):
+            with open(os.path.join(self.tmp, name), "w", encoding="utf-8") as f:
+                f.write(PLAN)
+        r = run(self.tmp, "--check-plans")
+        self.assertIn(f"NOTE plan: sources/{today}-seyler-second-plan.md", r.stdout)
+        self.assertNotIn("old-plan.md", r.stdout)
+
+
+PLAN_HOOK = os.path.join(support.FRAMEWORK, ".claude", "hooks", "plan_guard.py")
+
+
+class PlanHookTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        make(self.tmp)
+        make_more(self.tmp)
+        support.install_framework(self.tmp)
+
+    def hook(self, path, tool="Write"):
+        data = {"tool_name": tool, "tool_input": {"file_path": os.path.join(self.tmp, path)}, "cwd": self.tmp}
+        return subprocess.run([sys.executable, PLAN_HOOK], input=json.dumps(data), capture_output=True, text=True,
+                              env=dict(os.environ, CLAUDE_PROJECT_DIR=self.tmp), timeout=60)
+
+    def test_unstamped_plan_is_pointed_out(self):
+        r = self.hook("sources/2026-11-30-seyler-search-plan.md")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--check-plan sources/2026-11-30-seyler-search-plan.md", r.stderr)
+
+    def test_stamped_plan_is_silent(self):
+        with open(os.path.join(self.tmp, "sources/2026-11-30-seyler-search-plan.md"), "a", encoding="utf-8") as f:
+            f.write("\nPrior work checked (tools/prior_work.py --check-plan, 2026-11-30): @I1@\n")
+        r = self.hook("sources/2026-11-30-seyler-search-plan.md", tool="Edit")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_other_files_are_ignored(self):
+        self.assertEqual(self.hook("sources/2026-11-21-Musterkreis-heirs-61.md").returncode, 0)
+        self.assertEqual(self.hook("research-log.md").returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,10 +7,23 @@
     python3 tools/prior_work.py --key 123457:46                # Archion viewer, Bild 46
     python3 tools/prior_work.py --person @I565@ --brief-block  # the block a brief must carry
     python3 tools/prior_work.py --stale                        # open lists naming saved images
+    python3 tools/prior_work.py --person @I565@ --coverage     # only the searches already recorded
+    python3 tools/prior_work.py --check-plan sources/2026-11-30-seiler-search-plan.md
 
 Run it before writing any retrieval brief, and paste the --brief-block output
 into the brief. The hook .claude/hooks/prior_work_guard.py and tools/dispatch.py
 refuse a retrieval brief without that block (see check_brief below).
+
+Run --check-plan on a search plan, or on any list of sources "not yet
+searched", before anyone acts on it. A plan is written from what its author
+remembers, and that is how finished work gets planned a second time. The check
+names the people from the @I...@ IDs in the plan and prints what the project
+already holds for each thing the plan mentions: the identifiers (films,
+viewers, collections), the books and volumes, the years, and the plan's own
+statements that something is "not opened" or "never searched", then every
+Coverage: line for those people. Correct the plan, then add the line the check
+prints ("Prior work checked ..."); tools/verify.py and the hook
+.claude/hooks/plan_guard.py point out a plan without it.
 
 The search is the same every time, so it does not depend on the terms the
 person tasking the worker happens to choose. It widens the query first:
@@ -29,6 +42,8 @@ project.json), the image paths on disk and in the archive manifest, and the
 citations on each --person in tree.ged. The output, newest first in each part:
 
   saved     images already in sources/ (or in the manifest), by identifier and image
+  coverage  the Coverage: lines about these people: each search already recorded,
+            with its scope and result, grouped by the source searched
   registers each identifier: how often it is mentioned, the image ranges written
             next to it, and the Coverage: lines of the dossiers
   text      the lines that mention the names or IDs, grouped by file, best first
@@ -39,7 +54,9 @@ Nothing is cut off silently: every capped list says how many it left out, and
 
   Coverage: DGS007654321 img 671-683 | Musterkreis court minutes Nov 1794-May 1795 | Seiler will probate | none found | claude-sub-58, 2026-11-22
 
-so that this tool can report it exactly.
+so that this tool can report it exactly. A search with no register behind it
+(a website's name search, a newspaper search, a match list) is recorded the
+same way, with the site and collection in the first field.
 """
 import argparse
 import glob
@@ -58,6 +75,16 @@ PROJECT = cfg.PROJECT_DIR
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".gif", ".webp", ".pdf")
 BLOCK_RE = re.compile(r"Prior work \(tools/prior_work\.py, (\d{4}-\d{2}-\d{2})[^)]*\): *(.*)")
 BRIEF_ID_RE = re.compile(r"@I\d+@")
+COVERAGE_RE = re.compile(r"^\s*(?:[-*]\s*)?Coverage:\s*")
+PLAN_NAME_RE = re.compile(r"(?i)(?:^|[-_. ])plan(?:[-_. ]|$)")
+PLAN_STAMP_RE = re.compile(r"Prior work checked \(tools/prior_work\.py --check-plan, (\d{4}-\d{2}-\d{2})\): *(.*)")
+BOOK_RE = re.compile(r"\b(?:[Bb]ook|Bk\.?|[Vv]ol\.?|[Vv]olume|[Bb]and|[Ll]iber)\s+([A-Z]{1,2}|\d{1,3})\b"
+                     r"(?:,?\s*(?:pp?\.|pages?|S\.|fol\.)\s*(\d{1,4}))?")
+OPEN_CLAIM_RE = re.compile(
+    r"(?i)\b(?:not (?:yet |been |yet been )?(?:opened|read|searched|saved|checked|seen|consulted|used|done|started|tried)"
+    r"|unopened|unread|unsearched|untouched|unexamined|never (?:been )?(?:opened|read|searched|consulted|used|checked)"
+    r"|nothing (?:in|has)\b[^.]{0,60}\b(?:used|searched|touched)|none (?:has|have) been (?:searched|read|opened)"
+    r"|index only|still to (?:read|search|open|fetch)|to be (?:read|searched|opened|fetched))\b")
 
 
 # ---------------------------------------------------------------- phonetics
@@ -466,7 +493,7 @@ def years_in(line):
 
 def search(q, corpus, image_list):
     res = {"saved": [], "registers": defaultdict(lambda: {"mentions": 0, "ranges": [], "coverage": []}),
-           "text": defaultdict(list), "sounds": {}, "saved_sound": []}
+           "text": defaultdict(list), "sounds": {}, "saved_sound": [], "coverage": []}
     nre = name_regex(q["names"], q.get("wordlike", ()))
     sre = name_regex(q["sounds"])
     idre = re.compile("|".join(re.escape(i) for i in q["ids"])) if q["ids"] else None
@@ -498,7 +525,23 @@ def search(q, corpus, image_list):
     # text
     for path, lines, cased, folded in corpus:
         fdate = file_date(path)
+        # A dossier is "about" the people when its name or its first lines name them; its
+        # Coverage: lines then count even where the line itself gives only the record set.
+        head = "\n".join(cased[:15])
+        about = bool((nre and (nre.search(fold_case(os.path.basename(path))) or nre.search(head)))
+                     or (idre and idre.search("\n".join(lines[:15]))))
+        quoted = False
         for n, (line, fc, fl) in enumerate(zip(lines, cased, folded), 1):
+            # A brief quotes earlier output of this tool between its 'Prior work (' line and
+            # 'End of prior work.'; those lines are copies, not work, and briefs that quote
+            # briefs would otherwise multiply every hit.
+            if quoted:
+                if line.startswith("End of prior work."):
+                    quoted = False
+                continue
+            if BLOCK_RE.match(line):
+                quoted = True
+                continue
             score, pos, why = 0, None, []
             m = nre.search(fc) if nre else None
             if m:
@@ -531,7 +574,7 @@ def search(q, corpus, image_list):
                 key_hit = True
                 reg = res["registers"][k]
                 reg["mentions"] += 1
-                if line.lstrip().startswith("Coverage:"):
+                if COVERAGE_RE.match(line):
                     reg["coverage"].append((path, n, line.strip(), fdate))
                 tail = line[km.end():km.end() + 200]
                 for r in RANGE_RE.finditer(tail):
@@ -543,6 +586,9 @@ def search(q, corpus, image_list):
                     score += 3
                     pos = km.start() if pos is None else pos
                     why.append("key")
+            if COVERAGE_RE.match(line) and (score or about):
+                res["coverage"].append((path, n, COVERAGE_RE.sub("", line, 1).strip(), line_date(line, fdate),
+                                        bool(score and why != ["sound-alike"])))
             if score == 0:
                 continue
             if key_hit and "key" not in why:
@@ -569,6 +615,58 @@ def fmt_ranges(ranges, cap):
         out.append((f"{a}-{b}" if a != b else f"{a}") + f" ({path}:{n}, {d})")
     if cap and len(out) > cap:
         return out[:cap] + [f"... and {len(out) - cap} more"]
+    return out
+
+
+def coverage_group(text):
+    """The source a Coverage: line is about: its identifier, or the first words of its first field."""
+    first = text.split("|")[0]
+    ids = ids_in_text(first)
+    if ids:
+        return key_label(min(ids, key=lambda x: x[1])[0])
+    words = re.findall(r"[A-Za-z][A-Za-z0-9.'-]*", first)
+    if words:
+        return " ".join(words[:3])
+    fields = text.split("|")
+    if len(fields) > 1 and re.fullmatch(r"\s*\d{7,}\b.*", first):      # a page or image number: name the title after it
+        words = re.findall(r"[A-Za-z][A-Za-z.'-]*", fields[1])
+        if words:
+            return " ".join(words[:2])
+    return first.strip()[:30] or "(no source named)"
+
+
+def coverage_lines(res, cap, width=320):
+    """The Coverage section: lines naming the people first, then the rest of their dossiers' lines."""
+    seen, cov = {}, []
+    for c in sorted(res["coverage"], key=lambda c: (not c[4], c[3]), reverse=False):
+        norm = re.sub(r"[\s`*]+", " ", c[2]).strip().lower()
+        if norm not in seen:                       # the same line copied into a second dossier or the log
+            seen[norm] = True
+            cov.append(c)
+    named = [c for c in cov if c[4]]
+    other = [c for c in cov if not c[4]]
+    out = [f"Coverage ({len(named)} lines that name these people or records, {len(other)} more in dossiers about them): "
+           "each is a search already made, with its scope and result. Do not repeat one unless the brief says why."]
+    shown = 0
+    for title, rows in (("", named), ("  Other Coverage: lines in dossiers about these people", other)):
+        if not rows:
+            continue
+        if title:
+            out.append(title)
+        groups = defaultdict(list)
+        for c in rows:
+            groups[coverage_group(c[2])].append(c)
+        for g in sorted(groups, key=str.lower):
+            if cap and shown >= cap:
+                break
+            out.append(f"  {g} ({len(groups[g])})")
+            for path, n, text, d, _ in sorted(groups[g], key=lambda c: c[3], reverse=True):
+                if cap and shown >= cap:
+                    break
+                out.append(f"    {text if len(text) <= width else text[:width] + '...'}  ({path}:{n})")
+                shown += 1
+    if cap and len(cov) > shown:
+        out.append(f"  ... and {len(cov) - shown} more Coverage: lines (--coverage prints them all)")
     return out
 
 
@@ -631,6 +729,9 @@ def report(q, res, people, caps):
         if cap and len(ss) > cap:
             say(f"  ... and {len(ss) - cap} more (--full)")
 
+    say("")
+    out.extend(coverage_lines(res, caps["coverage"]))
+
     regs = {k: v for k, v in res["registers"].items() if v["mentions"]}
     say("")
     say(f"Registers ({len(regs)}): each --key, and each register named on a line about these people, "
@@ -680,11 +781,11 @@ def report(q, res, people, caps):
 
 
 CAPS = {"default": dict(keys=15, saved=60, files_per_key=4, registers=12, ranges=6, text_files=25, lines_per_file=3,
-                        rest_names=40, cited=25),
+                        rest_names=40, cited=25, coverage=60),
         "brief": dict(keys=10, saved=40, files_per_key=3, registers=8, ranges=5, text_files=15, lines_per_file=2,
-                      rest_names=25, cited=15),
+                      rest_names=25, cited=15, coverage=30),
         "full": dict(keys=0, saved=0, files_per_key=0, registers=0, ranges=0, text_files=0, lines_per_file=0,
-                     rest_names=0, cited=0)}
+                     rest_names=0, cited=0, coverage=0)}
 
 
 # ---------------------------------------------------------------- stale lists
@@ -763,6 +864,242 @@ def _block_end(text, m):
     return end if end != -1 else len(text)
 
 
+# ---------------------------------------------------------------- plan check
+
+def is_plan_name(path):
+    base = os.path.basename(path)
+    return base.lower().endswith(".md") and bool(PLAN_NAME_RE.search(os.path.splitext(base)[0]))
+
+
+def check_plan_stamp(text):
+    """Problems with a plan's 'Prior work checked' line; [] when the plan carries a good one."""
+    named = set(BRIEF_ID_RE.findall(text))
+    stamps = PLAN_STAMP_RE.findall(text)
+    if not stamps:
+        return ["the plan has no 'Prior work checked (tools/prior_work.py --check-plan, <date>): <IDs>' line. Run "
+                "python3 tools/prior_work.py --check-plan <file>, correct the plan against what it prints, "
+                "then add the line it gives."]
+    covered = set()
+    for _, ids in stamps:
+        covered |= set(BRIEF_ID_RE.findall(ids))
+    missing = sorted(named - covered)
+    if missing:
+        return ["the plan names " + ", ".join(missing) + ", added since its 'Prior work checked' line was written; "
+                "run --check-plan again and replace the line."]
+    return []
+
+
+def plan_keys(text):
+    """Identifiers a plan names, each with the plan lines and any image range written after it."""
+    found = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if PLAN_STAMP_RE.search(line):
+            continue
+        hits = sorted(ids_in_text(line), key=lambda x: x[1])
+        for i, (k, pos) in enumerate(hits):
+            if k[0] not in ("dgs", "film", "archion", "ancestry"):
+                continue
+            end = hits[i + 1][1] if i + 1 < len(hits) else pos + 120
+            rng = None
+            m = RANGE_RE.search(line[pos:min(end, pos + 120)])
+            if m:
+                a = int(m.group(1))
+                rng = (a, int(m.group(2)) if m.group(2) else a)
+            e = found.setdefault(k, {"lines": [], "ranges": []})
+            if n not in e["lines"]:
+                e["lines"].append(n)
+            if rng and rng not in e["ranges"]:
+                e["ranges"].append(rng)
+    return found
+
+
+def check_plan(path, corpus, image_list):
+    """What the project already holds for each thing a plan mentions. Returns (lines to print, problems)."""
+    if not os.path.isabs(path) and not os.path.exists(path) and os.path.exists(os.path.join(PROJECT, path)):
+        path = os.path.join(PROJECT, path)
+    text = open(path, encoding="utf-8").read()
+    relpath = os.path.relpath(os.path.realpath(path), os.path.realpath(PROJECT))
+    corpus = [c for c in corpus if c[0] != relpath]      # the plan is not earlier work on itself
+    plan_lines = text.splitlines()
+    out = []
+    say = out.append
+
+    import person
+    known = person.load()
+    ids = sorted(set(BRIEF_ID_RE.findall(text)), key=lambda i: int(i[2:-1]))
+    unknown = [i for i in ids if i not in known]
+    ids = [i for i in ids if i in known]
+    keys = plan_keys(text)
+
+    say(f"Plan check: {relpath}")
+    if unknown:
+        say("  not in the tree, so not searched: " + ", ".join(unknown))
+    problems = []
+    if not ids and not keys:
+        problems.append("the plan names no person by ID (@I...@) and no record identifier, so there is nothing to check "
+                        "it against; name the people the plan is about by ID in its first lines.")
+        return out, problems
+
+    a = argparse.Namespace(person=ids, surname=[], place=[], key=[key_label(k).replace(" ", "").replace("collection", "")
+                                                                  for k in keys], year=None, no_sound=False)
+    q, people = build_query(a, corpus, image_list)
+    res = search(q, corpus, image_list)
+    nre = name_regex(q["names"], q.get("wordlike", ()))
+    for pid, rec in people.items():
+        say(f"  {pid} {(rec['lines'][1][1][7:] if len(rec['lines']) > 1 else '').strip()}")
+    if q["names"]:
+        say("  names searched: " + ", ".join(q["names"]))
+    if q["sounds"]:
+        say("  sound-alikes in the corpus (not searched below; check each): " + ", ".join(q["sounds"]))
+
+    # 1. identifiers
+    say("")
+    say(f"1. Identifiers the plan names ({len(keys)}): what is already saved or recorded as read")
+    by_key = defaultdict(list)
+    for p in image_list:
+        base = os.path.basename(p)
+        if re.search(r"(?i)-crop\b|-crop-", base):
+            continue
+        for k, img in keys_in_filename(base):
+            by_key[k].append((img, p))
+    for k, e in keys.items():
+        reg = res["registers"].get(k, {"mentions": 0, "ranges": [], "coverage": []})
+        saved = sorted(by_key.get(k, []), key=lambda x: (x[0] is None, x[0] or 0))
+        imgs = sorted({i for i, _ in saved if i is not None})
+        asked = ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in e["ranges"])
+        say(f"  {key_label(k)} (plan line{'s' if len(e['lines']) > 1 else ''} {', '.join(map(str, e['lines'][:6]))}"
+            + (f"; the plan asks for images {asked}" if asked else "") + f"): {len(saved)} saved images"
+            + (f" ({', '.join(map(str, imgs[:20]))}{' ...' if len(imgs) > 20 else ''})" if imgs else "")
+            + f", {len(reg['coverage'])} Coverage: lines, {reg['mentions']} lines in all")
+        for a_, b_ in e["ranges"]:
+            have = [i for i in imgs if a_ <= i <= b_]
+            if have:
+                say(f"    ALREADY SAVED in the range the plan asks for: images {', '.join(map(str, have[:20]))}")
+        ours = lambda c: bool(nre and nre.search(fold_case(c[2])))      # lines naming these people first
+        for c in sorted(reg["coverage"], key=lambda c: (ours(c), c[3]), reverse=True)[:8]:
+            say(f"    {c[2][:320]}  ({c[0]}:{c[1]})")
+        if len(reg["coverage"]) > 8:
+            say(f"    ... and {len(reg['coverage']) - 8} more Coverage: lines (--key {key_label(k).replace(' ', '')})")
+        for r in fmt_ranges(reg["ranges"], 5):
+            say("    range " + r)
+    if not keys:
+        say("  none")
+
+    # 2. books and volumes
+    people_saved = [p for p, *_ in res["saved"]]
+    text_hits = [(f, n, snip, d) for f, hits in res["text"].items() for _, n, snip, d, _ in hits]
+    books = {}
+    for n, line in enumerate(plan_lines, 1):
+        for m in BOOK_RE.finditer(line):
+            books.setdefault((m.group(1), m.group(2)), []).append(n)
+    say("")
+    say(f"2. Books and volumes the plan names ({len(books)}): saved files and logged lines about these people that name the same one")
+    quiet = 0
+    for (vol, page), lns in books.items():
+        fre = re.compile(rf"(?i)(?:Bk|Book|Vol|Band|Liber)[-_. ]?0*{re.escape(vol)}(?![A-Za-z0-9])")
+        tre = re.compile(rf"(?:[Bb]ook|Bk\.?|[Vv]ol\.?|[Vv]olume|[Bb]and|[Ll]iber)\s+0*{re.escape(vol)}(?![A-Za-z0-9])"
+                         + (rf"|(?<![\d/]){re.escape(vol)}/{page}(?!\d)" if page and vol.isdigit() else ""))
+        files = [p for p in people_saved if fre.search(os.path.basename(p))]
+        if page:
+            exact = [p for p in files if re.search(rf"(?i)(?:p|pp|page)[-_. ]?0*{page}(?!\d)", os.path.basename(p))]
+            files = exact + [p for p in files if p not in exact]
+        hits = sorted((h for h in text_hits if tre.search(h[2])), key=lambda h: h[3], reverse=True)
+        if not files and not hits:
+            quiet += 1
+            continue
+        say(f"  Book {vol}" + (f" p. {page}" if page else "") + f" (plan line{'s' if len(lns) > 1 else ''} "
+            f"{', '.join(map(str, lns[:6]))}): {len(files)} saved files, {len(hits)} logged lines")
+        for p in files[:4]:
+            say(f"    saved: {p}")
+        if len(files) > 4:
+            say(f"    ... and {len(files) - 4} more saved files")
+        for f, n, snip, d in hits[:3]:
+            say(f"    {f}:{n}: {snip}")
+        if len(hits) > 3:
+            say(f"    ... and {len(hits) - 3} more lines")
+    if quiet:
+        say(f"  {quiet} other book references: nothing saved or logged for these people under that book")
+
+    # 3. years
+    prose = re.sub(r"(?:sources|scratch)/\S+", " ", text)          # years inside file names are not the plan's own
+    years = sorted({int(y) for y in re.findall(r"(?<!\d)(1[5-9]\d\d)(?!\d)", prose)})
+    by_year = defaultdict(list)
+    for p in people_saved:
+        m = re.match(r"(1[5-9]\d\d)", os.path.basename(p))
+        if m:
+            by_year[int(m.group(1))].append(p)
+    hit_years = [y for y in years if by_year.get(y)]
+    say("")
+    say(f"3. Years the plan names ({len(years)}): files already saved for these people under {len(hit_years)} of them. "
+        "A record the plan asks for may be among them.")
+    for y in hit_years:
+        fs = sorted(by_year[y])
+        say(f"  {y} ({len(fs)} files)")
+        for p in fs[:5]:
+            say(f"    {p}")
+        if len(fs) > 5:
+            say(f"    ... and {len(fs) - 5} more")
+
+    # 4. the plan's own claims
+    claims = [(n, l.strip()) for n, l in enumerate(plan_lines, 1) if OPEN_CLAIM_RE.search(l) and not PLAN_STAMP_RE.search(l)]
+    say("")
+    say(f"4. Lines of the plan that say something is not yet done ({len(claims)}): check each against parts 1 to 3 and 5; "
+        "a statement of this kind made from memory is the usual way finished work is planned again")
+    for n, l in claims:
+        m = OPEN_CLAIM_RE.search(l)
+        say(f"  {n}: {snippet(l, m.start(), 240)}")
+
+    # 5. every Coverage line
+    say("")
+    say("5. " + "\n".join(coverage_lines(res, 0)))
+
+    # 6. dossiers and logs that hold the most lines about these people
+    files = res["text"]
+    ranked = sorted(files, key=lambda f: (len(files[f]), max(h[3] for h in files[f])), reverse=True)
+    say("")
+    say(f"6. Files with the most lines about these people ({sum(len(v) for v in files.values())} lines in {len(ranked)} files): "
+        "a worker report with no Coverage: lines is found only here, so open the ones that bear on the plan")
+    for f in ranked[:40]:
+        say(f"  {f} ({len(files[f])} lines, newest {max(h[3] for h in files[f])})")
+    if len(ranked) > 40:
+        say(f"  ... and {len(ranked) - 40} more files (--person ... --full lists every line)")
+
+    stamp = f"Prior work checked (tools/prior_work.py --check-plan, {date.today().isoformat()}): " + " ".join(ids or [key_label(k) for k in keys])
+    problems = check_plan_stamp(text)
+    say("")
+    if problems:
+        say("When the plan has been corrected against the lists above, add this line to it, with a sentence on what the check changed:")
+        say("  " + stamp)
+    else:
+        say("The plan carries a 'Prior work checked' line that covers the people it names.")
+    return out, problems
+
+
+def plan_files():
+    """Plan files written in the last two weeks: Markdown under the plan globs with 'plan' as a word in the name."""
+    pats = cfg.CONFIG.get("plan_globs") or ["sources/*.md", "scratch/*/*.md"]
+    days = int(cfg.CONFIG.get("plan_days", 14))
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    out = []
+    for pat in pats:
+        for f in sorted(glob.glob(os.path.join(PROJECT, pat))):
+            if is_plan_name(f) and file_date(rel(f)) >= cutoff and f not in out:
+                out.append(f)
+    return out
+
+
+def check_plans():
+    notes = []
+    for f in plan_files():
+        try:
+            text = open(f, encoding="utf-8").read()
+        except OSError:
+            continue
+        for p in check_plan_stamp(text):
+            notes.append(f"{rel(f)}: {p}")
+    return notes
+
+
 # ---------------------------------------------------------------- main
 
 def build_query(a, corpus, image_list):
@@ -803,6 +1140,10 @@ def main(argv=None):
     ap.add_argument("--no-sound", action="store_true", help="skip the sound-alike search")
     ap.add_argument("--stale", action="store_true", help="list open items naming an image already saved")
     ap.add_argument("--check-brief", metavar="FILE", help="check a brief file as the hook does; exit 1 if it may not go")
+    ap.add_argument("--coverage", action="store_true", help="print only the Coverage: lines, all of them")
+    ap.add_argument("--check-plan", metavar="FILE", help="check a search plan against the earlier work; exit 1 until it "
+                                                         "carries the 'Prior work checked' line")
+    ap.add_argument("--check-plans", action="store_true", help="note recent plan files without a 'Prior work checked' line")
     a = ap.parse_args(argv)
 
     if a.check_brief:
@@ -811,8 +1152,22 @@ def main(argv=None):
             print("prior_work: " + p)
         return 1 if problems else 0
 
+    if a.check_plans:
+        notes = check_plans()
+        for n in notes:
+            print("NOTE plan: " + n)
+        if not notes:
+            print("prior_work --check-plans: every recent plan carries a 'Prior work checked' line.")
+        return 0
+
     corpus = load_corpus()
     image_list = image_paths()
+    if a.check_plan:
+        lines, problems = check_plan(a.check_plan, corpus, image_list)
+        print("\n".join(lines))
+        for p in problems:
+            print("prior_work: " + p)
+        return 1 if problems else 0
     if a.stale:
         notes = stale(corpus, image_list)
         for n in notes:
@@ -826,6 +1181,10 @@ def main(argv=None):
     q, people = build_query(a, corpus, image_list)
     res = search(q, corpus, image_list)
     caps = CAPS["full" if a.full else "brief" if a.brief_block else "default"]
+    if a.coverage:
+        print("Query: " + q["label"])
+        print("\n".join(coverage_lines(res, 0, width=2000)))
+        return 0
     lines = report(q, res, people, caps)
     if a.brief_block:
         hits = len(res["saved"]) + sum(len(v) for v in res["text"].values())

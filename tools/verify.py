@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified verification tool: check_tree, make-tree-view, lint_prose, check_tasks and prior_work --stale in one call.
+"""Unified verification tool: check_tree, make-tree-view, lint_prose, check_tasks, prior_work --stale and prior_work --check-plans in one call.
 
 Usage:
     python3 tools/verify.py            # runs all 4 checks with standard options
@@ -73,6 +73,11 @@ def main():
     code_stale, out_stale = run_step("prior_work", ["python3", "tools/prior_work.py", "--stale"])
     if out_stale and "NOTE stale" in out_stale:
         print(out_stale)
+
+    # Step 6: prior_work.py --check-plans (recent search plans not yet checked against the earlier work); notes only
+    code_plans, out_plans = run_step("prior_work", ["python3", "tools/prior_work.py", "--check-plans"])
+    if out_plans and "NOTE plan" in out_plans:
+        print(out_plans)
 
     if failed:
         sys.exit(1)
