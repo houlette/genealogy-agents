@@ -993,7 +993,8 @@ def check_plan(path, corpus, image_list):
         for m in BOOK_RE.finditer(line):
             books.setdefault((m.group(1), m.group(2)), []).append(n)
     say("")
-    say(f"2. Books and volumes the plan names ({len(books)}): saved files and logged lines about these people that name the same one")
+    say(f"2. Books and volumes the plan names ({len(books)}): saved files and logged lines about these people "
+        "that name a book of the same number. The same number in another county or series is another book, so read the file names.")
     quiet = 0
     for (vol, page), lns in books.items():
         fre = re.compile(rf"(?i)(?:Bk|Book|Vol|Band|Liber)[-_. ]?0*{re.escape(vol)}(?![A-Za-z0-9])")
