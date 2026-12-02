@@ -34,6 +34,7 @@ These are working notes on particular genealogy sites, viewers and bridge behavi
 - Sign-out: FamilySearch signs the automation profile out about once a day (as of November 2026), so expect it on a morning run. If the sign-in page still shows after the check below, stop, report a failed retrieval and ask the owner to sign in.
 - A fresh FamilySearch tab can briefly redirect to `ident.familysearch.org` while the account is signed in, even when another tab is signed in. Wait 10 seconds, read `location.href` again and reload the target once before reporting a sign-out.
 - US county probate collections can be one image per page, and a catalog item can be a different volume from the one a similar-looking DGS number suggests; check the item title before citing.
+- `download_fs` can save the same earlier image again under new names after a worker has paged through many images of one film, because the viewer's resource-timing buffer is full and the image URL is taken from an old entry. Run `performance.clearResourceTimings()` in the tab before each download, and compare each saved file's size and SHA-256 with the one before; a run of identical files is this fault, not a result (claude-on-194, 2 December 2026).
 
 ## Archion viewer
 
