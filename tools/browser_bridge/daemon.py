@@ -48,6 +48,40 @@ PENDING_RESPONSES = {}
 LOCK = threading.Lock()          # guards REQ_ID and PENDING_RESPONSES
 WRITE_LOCK = threading.Lock()    # one JSON-RPC message on stdin at a time
 DOWNLOADS_LOCK = threading.Lock()  # the downloads folder is shared; one download at a time
+
+# One JSON line per browser request, with its timing and outcome, so that a
+# site's bot check or rate limit can be measured afterwards
+# (tools/browser_bridge/fetch_stats.py). Set BRIDGE_FETCH_LOG to '' to turn it off.
+FETCH_LOG = os.environ.get('BRIDGE_FETCH_LOG',
+                           os.path.join(str(WORKSPACE), 'scratch', 'bridge', 'fetch-log.jsonl'))
+FETCH_LOG_LOCK = threading.Lock()
+# Text that marks a site's bot check or rate limit in place of the page or image asked for.
+BLOCK_MARKERS = ('pardon our interruption', 'too many requests', 'access denied',
+                 'captcha', 'request unsuccessful', 'unusual traffic', 'rate limit')
+_REQ = threading.local()
+
+
+def note_request(text):
+    """Attach a note to the fetch-log record of the request being handled."""
+    notes = getattr(_REQ, 'notes', None)
+    if notes is not None:
+        notes.append(str(text)[:300])
+
+
+def is_block_text(text):
+    t = str(text).lower()
+    return any(m in t for m in BLOCK_MARKERS)
+
+
+def write_fetch_record(rec):
+    if not FETCH_LOG:
+        return
+    try:
+        os.makedirs(os.path.dirname(FETCH_LOG), exist_ok=True)
+        with FETCH_LOG_LOCK, open(FETCH_LOG, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception as e:
+        log(f'fetch log not written: {e}')
 CLAIMS = None
 # After a failed Chrome connection, browser calls are refused for a while.
 # Every new connection attempt makes Chrome show its "Allow remote
@@ -424,6 +458,7 @@ def fetch_fs_image(page_id, img_num, dest_path):
         f.write(raw)
     if res.get('retried'):
         log(f"download_fs: dist.jpg for {res['ark']} gave HTML ({res.get('note', '')!r}); saved via {res.get('used')}")
+        note_request(f"dist.jpg gave HTML ({res.get('note', '')}); saved via {res.get('used')}")
     return len(raw), res['ark']
 
 
@@ -650,6 +685,7 @@ def plant_anchor(page_id):
 
 class BridgeHandler(BaseHTTPRequestHandler):
     def _send_json(self, data, code=200):
+        self._resp = (code, data)
         body = json.dumps(data).encode('utf-8')
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
@@ -694,6 +730,67 @@ class BridgeHandler(BaseHTTPRequestHandler):
         return page_id
 
     def do_POST(self):
+        _REQ.notes = []
+        self._resp = (None, None)
+        self._req_payload = {}
+        t0 = time.time()
+        try:
+            self._handle_post()
+        finally:
+            try:
+                self._record_request(t0)
+            except Exception as e:
+                log(f'fetch log record failed: {e}')
+            _REQ.notes = None
+
+    def _site_for(self, payload, agent):
+        for key in ('site', 'page'):
+            v = payload.get(key)
+            if isinstance(v, str) and v:
+                return v
+        snap = CLAIMS.snapshot()
+        pid = payload.get('pageId')
+        owner = snap['pages'].get(str(pid), {}).get('agent') if pid is not None else None
+        owner = owner or agent
+        held = sorted(s for s, c in snap['sites'].items() if c.get('agent') == owner)
+        return ','.join(held) or None
+
+    def _record_request(self, t0):
+        code, data = self._resp
+        payload = self._req_payload or {}
+        agent = payload.get('agent') or None
+        notes = list(getattr(_REQ, 'notes', None) or [])
+        data = data if isinstance(data, dict) else {}
+        error = data.get('error')
+        url = payload.get('url')
+        blocked = is_block_text(error or '') or any(is_block_text(n) for n in notes)
+        if code is None:
+            outcome = 'no reply'
+        elif blocked and code >= 400:
+            outcome = 'blocked'
+        elif code < 400:
+            outcome = 'ok'
+        elif code == 409:
+            outcome = 'refused'
+        else:
+            outcome = 'error'
+        rec = {'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(t0)), 't': round(t0, 3),
+               'ms': int((time.time() - t0) * 1000), 'agent': agent, 'path': self.path,
+               'site': self._site_for(payload, agent), 'host': urlparse(url).netloc if url else None,
+               'code': code, 'outcome': outcome, 'blocked': blocked}
+        for k_out, k_in in (('image', 'imageNumber'), ('page_id', 'pageId')):
+            if payload.get(k_in) is not None:
+                rec[k_out] = payload.get(k_in)
+        for k in ('method', 'size'):
+            if data.get(k) is not None:
+                rec[k] = data[k]
+        if notes:
+            rec['notes'] = notes
+        if error:
+            rec['error'] = str(error)[:300]
+        write_fetch_record(rec)
+
+    def _handle_post(self):
         length = int(self.headers.get('Content-Length', 0))
         post_data = self.rfile.read(length).decode('utf-8', errors='replace')
         try:
@@ -704,6 +801,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._send_json({'error': f'Bad request: {e}'}, 400)
             return
         agent = payload.get('agent') or None
+        self._req_payload = payload
 
         try:
             if self.path == '/claim':
@@ -861,6 +959,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     if os.path.exists(dest_path):
                         os.remove(dest_path)
+                    note_request(f'fetch failed: {e}')
                     if not payload.get('allowButton'):
                         # The Download button raises the Chrome window, which the
                         # owner may have forbidden; use it only when asked.
@@ -934,6 +1033,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     raise RuntimeError(f"Expected data URL, got: {str(data_url)[:100]}")
                 header, b64_data = str(data_url).split(',', 1)
                 raw_bytes = base64.b64decode(b64_data)
+                if 'text/html' in header:
+                    head = raw_bytes[:2000].decode('utf-8', 'replace')
+                    note_request(f'html reply ({len(raw_bytes)} bytes)' + (': block page' if is_block_text(head) else ''))
                 os.makedirs(os.path.dirname(dest_path) or '.', exist_ok=True)
                 with open(dest_path, 'wb') as f:
                     f.write(raw_bytes)

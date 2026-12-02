@@ -54,6 +54,7 @@ class HttpCase(unittest.TestCase):
             patch.object(daemon, 'CHROME_STATE', 'not yet connected'),
             patch.object(daemon, 'SOURCES', os.path.join(self.tmp.name, 'sources')),
             patch.object(daemon, 'DOWNLOADS', os.path.join(self.tmp.name, 'downloads')),
+            patch.object(daemon, 'FETCH_LOG', os.path.join(self.tmp.name, 'fetch-log.jsonl')),
         ]
         for p in patches:
             p.start()
@@ -840,7 +841,7 @@ class DownloadFsEndpointTest(HttpCase):
 
         with patch.object(daemon, 'evaluate_script', return_value=True), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=fetch) as fetch_mock:
-            code, body, _ = self.post('/download_fs', self.payload(allowButton=True))
+            code, body, _ = self.post('/download_fs', self.payload())
         self.assertEqual(code, 200)
         self.assertEqual(body, {'status': 'saved', 'path': self.dest, 'size': len(JPEG),
                                 'method': 'fetch', 'ark': '3:1:ABC'})
@@ -910,6 +911,35 @@ class DownloadFsEndpointTest(HttpCase):
             code, body, _ = self.post('/download_fs', self.payload())
         self.assertEqual(code, 500)
         self.assertIn('control not found', body['error'])
+
+    def fetch_log(self):
+        with open(daemon.FETCH_LOG, encoding='utf-8') as f:
+            return [json.loads(line) for line in f]
+
+    def test_fetch_log_records_a_blocked_fetch(self):
+        evaluate = self.button_script(files=['download (1).jpg'])
+        with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
+                patch.object(daemon, 'fetch_fs_image',
+                             side_effect=RuntimeError('image service returned 200 text/html [<title>Pardon Our Interruption</title>]')):
+            self.post('/download_fs', self.payload(page='familysearch'))
+        rec = self.fetch_log()[-1]
+        self.assertEqual((rec['path'], rec['agent'], rec['site'], rec['code'], rec['outcome'], rec['blocked'], rec['image']),
+                         ('/download_fs', 'a', 'familysearch', 502, 'blocked', True, '5'))
+        self.assertTrue(rec['notes'][0].startswith('fetch failed'))
+        self.assertIn('ts', rec)
+        self.assertGreaterEqual(rec['ms'], 0)
+
+    def test_fetch_log_records_a_successful_fetch(self):
+        def fetch(page_id, num, dest):
+            with open(dest, 'xb') as f:
+                f.write(JPEG)
+            return len(JPEG), '3:1:ABC'
+
+        with patch.object(daemon, 'evaluate_script', return_value=True), \
+                patch.object(daemon, 'fetch_fs_image', side_effect=fetch):
+            self.post('/download_fs', self.payload())
+        rec = self.fetch_log()[-1]
+        self.assertEqual((rec['outcome'], rec['blocked'], rec['method'], rec['size']), ('ok', False, 'fetch', len(JPEG)))
 
     def test_failed_fetch_without_allow_button_saves_nothing(self):
         evaluate = self.button_script(files=['download (1).jpg'])
