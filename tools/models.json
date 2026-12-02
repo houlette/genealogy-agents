@@ -3,7 +3,7 @@
   "opus":   {"provider": "anthropic", "id": "claude-opus-5-5", "openrouter": "anthropic/claude-opus-5.5",   "in": 4.0,  "out": 20.0, "cached": 0.2,  "weights": "closed"},
   "sonnet": {"provider": "anthropic", "id": "claude-sonnet-5-5", "openrouter": "anthropic/claude-sonnet-5.5", "in": 2.0,  "out": 10.0, "cached": 0.1,  "weights": "closed"},
   "haiku":  {"provider": "anthropic", "id": "claude-haiku-5-5", "openrouter": "anthropic/claude-haiku-5.5",  "in": 0.1,  "out": 0.5,  "cached": 0.01, "weights": "closed"},
-  "argon":  {"provider": "gemini", "id": "gemini-4-argon",   "agy": "gemini-4-argon-high", "openrouter": "google/gemini-4-argon",   "in": 2.0,  "out": 10.0, "cached": 0.1,   "weights": "closed"},
+  "argon":  {"retired": "2026-12-02: Gemini 4 Argon withdrawn; the plan route no longer offers it. Use neon.", "provider": "gemini", "id": "gemini-4-argon",   "agy": "gemini-4-argon-high", "openrouter": "google/gemini-4-argon",   "in": 2.0,  "out": 10.0, "cached": 0.1,   "weights": "closed"},
   "neon":   {"provider": "gemini", "id": "gemini-4-neon",    "agy": "gemini-4-neon-medium", "openrouter": "google/gemini-4-neon",    "in": 3.0,  "out": 15.0, "cached": 0.15,  "weights": "closed", "max_tokens": 32000, "thinking": {"thinkingLevel": "medium"}},
   "neonlow": {"provider": "gemini", "id": "gemini-4-neon",    "agy": "gemini-4-neon-low", "openrouter": "google/gemini-4-neon",    "in": 3.0,  "out": 15.0, "cached": 0.15,  "weights": "closed", "max_tokens": 32000, "thinking": {"thinkingLevel": "low"}},
   "hydrogen": {"provider": "gemini", "id": "gemini-4-hydrogen", "agy": "gemini-4-hydrogen-high", "openrouter": "google/gemini-4-hydrogen", "in": 1.5, "out": 7.5, "cached": 0.075, "weights": "closed", "max_tokens": 32000},

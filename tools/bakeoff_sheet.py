@@ -8,7 +8,7 @@
 The page shows, for each entry, the crop the models are given, the key fields
 with the number of models that found each, and a box around each key field.
 
-The boxes are a model's guess (default: argon), made with the key in hand, so
+The boxes are a model's guess (default: neon), made with the key in hand, so
 they are an aid for a person checking the key against the image and nothing
 more: a box does not show that the key is right, and "not located" does not
 show that it is wrong. Boxes are kept in tools/bakeoff/boxes.json and drawn as
@@ -107,7 +107,7 @@ def build(entries):
            '<h1 style="font-size:21px">Handwriting test: crops and keys</h1>',
            '<p>One block per test entry: the crop each model is shown, the key fields the scores rest on, and how many '
            'of the models with a saved reading found each field (red background: none did). Each numbered box marks where '
-           'a model (argon), given the key, says that field is written. The boxes are that model\'s guess, an aid for '
+           'a model (neon), given the key, says that field is written. The boxes are that model\'s guess, an aid for '
            'checking and nothing more; "not located" means it could not find the words in the crop.</p>',
            '<div class="bar"><label><input type="checkbox" checked onchange="document.body.classList.toggle(\'hide\',!this.checked)"> show boxes</label></div>',
            '<nav>' + ' '.join(f'<a href="#{e["id"]}">{e["id"]}</a>' for e in entries) + '</nav>']
@@ -148,7 +148,7 @@ def build(entries):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--locate', action='store_true', help='ask a model for the boxes of entries that have none')
-    ap.add_argument('--model', default='argon')
+    ap.add_argument('--model', default='neon')
     ap.add_argument('--redo', default='', help='comma-separated entry ids to locate again')
     a = ap.parse_args()
     entries = json.load(open(os.path.join(DIR, 'entries.json')))

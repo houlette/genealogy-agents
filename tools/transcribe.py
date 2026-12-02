@@ -6,7 +6,7 @@
         --register "Kirchenbuch, marriages" --place Musterdorf \
         --year 1730 --language German \
         --expect "groom Johann Georg Schmidt; groom's father Peter Schmidt" \
-        --models opus,argon --out sources/1730-...-readings.json
+        --models opus,neon --out sources/1730-...-readings.json
 
 Pass 1 (blind): each model sees the crop, the page and only neutral facts
 (register, place, year, language), and reads the key fields. Pass 2 (informed):
@@ -126,7 +126,7 @@ def main():
     ap.add_argument('--language', default='')
     ap.add_argument('--focus', default='', help='which entry on the crop, if it shows more than one')
     ap.add_argument('--expect', default='', help='names and facts the tree expects, separated by semicolons')
-    ap.add_argument('--models', default='opus,argon')
+    ap.add_argument('--models', default='opus,neon')
     ap.add_argument('--effort', default='high')
     ap.add_argument('--out', help='write the full readings here as JSON')
     a = ap.parse_args()

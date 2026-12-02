@@ -17,7 +17,7 @@ Backends, tried in the order the role lists them:
                       allowed that for this repository.
 - loop:<model>        A small agent loop in this file, the same for every model,
                       with a spending cap. <model> is
-                      any key of tools/models.json (haiku, sonnet, flash, argon,
+                      any key of tools/models.json (haiku, sonnet, flash, neon,
                       sol, terra, kimi, ...), billed to that model's own key:
                       Anthropic, Gemini or OpenRouter. The worker has a shell
                       and an image viewer and no permission prompts, like agy.
