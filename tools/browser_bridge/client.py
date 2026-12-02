@@ -144,11 +144,15 @@ def screenshot(page, file_path, full_page=False):
                                  'fullPage': full_page})
 
 
-def download_fs(img_num, dest_filename, page='familysearch'):
+def download_fs(img_num, dest_filename, page='familysearch', allow_button=False):
     """Download a FamilySearch viewer image into sources/<dest_filename>.
-    Refuses to overwrite an existing file."""
-    return _post('/download_fs', {'pageId': _page_id(page), 'imageNumber': str(img_num),
-                                  'destFilename': dest_filename})
+    Refuses to overwrite an existing file. Uses an in-page fetch; if that
+    fails it returns an error, unless allow_button=True, which lets it press
+    the viewer's Download button (this brings Chrome to the front)."""
+    body = {'pageId': _page_id(page), 'imageNumber': str(img_num), 'destFilename': dest_filename}
+    if allow_button:
+        body['allowButton'] = True
+    return _post('/download_fs', body)
 
 
 def download_file(page, file_url, dest_path):

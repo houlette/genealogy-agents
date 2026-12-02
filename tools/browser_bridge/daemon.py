@@ -851,7 +851,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
                 # First choice: fetch the image in the page, with no Chrome
                 # download (see FS_FETCH_JS). Fall back to the button only if
-                # that fails, and say so in the log and the reply.
+                # that fails and the caller passed allowButton, and say so.
                 try:
                     size, ark = fetch_fs_image(page_id, payload.get('imageNumber'), dest_path)
                     log(f"download_fs: {agent} saved image {payload.get('imageNumber')} ({ark}) by fetch, {size} bytes")
@@ -861,8 +861,19 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     if os.path.exists(dest_path):
                         os.remove(dest_path)
+                    if not payload.get('allowButton'):
+                        # The Download button raises the Chrome window, which the
+                        # owner may have forbidden; use it only when asked.
+                        log(f"download_fs: fetch failed for {agent} image {payload.get('imageNumber')}: {e}; "
+                            "button fallback not requested, so nothing saved")
+                        self._send_json({'status': 'error', 'method': 'fetch',
+                                         'error': f'in-page fetch failed: {e}. Nothing saved. Try '
+                                                  'performance.clearResourceTimings() in the tab and retry, or '
+                                                  'take a screenshot; pass allow_button=True only if the '
+                                                  'project allows Chrome to come to the front.'}, 502)
+                        return
                     log(f"download_fs: fetch failed for {agent} image {payload.get('imageNumber')}: {e}; "
-                        "using the download button (Chrome may come to the front)")
+                        "using the download button as asked (Chrome may come to the front)")
 
                 # The browser saves to the downloads folder, which every tab shares, so
                 # only one download may be in flight; otherwise one agent could

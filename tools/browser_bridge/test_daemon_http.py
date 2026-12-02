@@ -840,7 +840,7 @@ class DownloadFsEndpointTest(HttpCase):
 
         with patch.object(daemon, 'evaluate_script', return_value=True), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=fetch) as fetch_mock:
-            code, body, _ = self.post('/download_fs', self.payload())
+            code, body, _ = self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual(code, 200)
         self.assertEqual(body, {'status': 'saved', 'path': self.dest, 'size': len(JPEG),
                                 'method': 'fetch', 'ark': '3:1:ABC'})
@@ -911,11 +911,22 @@ class DownloadFsEndpointTest(HttpCase):
         self.assertEqual(code, 500)
         self.assertIn('control not found', body['error'])
 
+    def test_failed_fetch_without_allow_button_saves_nothing(self):
+        evaluate = self.button_script(files=['download (1).jpg'])
+        with patch.object(daemon, 'evaluate_script', side_effect=evaluate) as ev, \
+                patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('Pardon Our Interruption')):
+            code, body, _ = self.post('/download_fs', self.payload())
+        self.assertEqual((code, body['status']), (502, 'error'))
+        self.assertIn('Nothing saved', body['error'])
+        self.assertFalse(os.path.exists(self.dest))
+        # Only the image-number script ran; the button script did not.
+        self.assertEqual(ev.call_count, 1)
+
     def test_button_fallback_copies_the_single_new_file(self):
         evaluate = self.button_script(files=['download (1).jpg'])
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('no token')):
-            code, body, _ = self.post('/download_fs', self.payload())
+            code, body, _ = self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual(code, 200)
         self.assertEqual((body['status'], body['method'], body['size']), ('saved', 'button', len(JPEG)))
         with open(self.dest, 'rb') as f:
@@ -929,7 +940,7 @@ class DownloadFsEndpointTest(HttpCase):
         evaluate = self.button_script(files=['new.jpg'])
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('x')):
-            code, _, _ = self.post('/download_fs', self.payload())
+            code, _, _ = self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual(code, 200)
         with open(self.dest, 'rb') as f:
             self.assertEqual(f.read(), JPEG)
@@ -938,14 +949,14 @@ class DownloadFsEndpointTest(HttpCase):
         evaluate = self.button_script(files=['page.pdf', 'real.jpg'])
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('x')):
-            code, _, _ = self.post('/download_fs', self.payload())
+            code, _, _ = self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual(code, 200)
 
     def test_more_than_one_new_file_is_refused_and_nothing_saved(self):
         evaluate = self.button_script(files=['a.jpg', 'b.jpg'])
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('x')):
-            code, body, _ = self.post('/download_fs', self.payload())
+            code, body, _ = self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual(code, 500)
         self.assertIn('More than one new file', body['error'])
         self.assertFalse(os.path.exists(self.dest))
@@ -954,7 +965,7 @@ class DownloadFsEndpointTest(HttpCase):
         evaluate = self.button_script(files=[])
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('x')):
-            code, body, _ = self.post('/download_fs', self.payload())
+            code, body, _ = self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual(code, 500)
         self.assertIn('timed out', body['error'])
         self.assertFalse(os.path.exists(self.dest))
@@ -965,14 +976,14 @@ class DownloadFsEndpointTest(HttpCase):
         evaluate = self.button_script(files=[], format_ok=True)
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('x')):
-            self.post('/download_fs', self.payload())
+            self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual(sum('JPG Only' in s for s in evaluate.calls), 1)
 
     def test_missing_button_is_an_error(self):
         evaluate = self.button_script(button_found=False)
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('x')):
-            code, body, _ = self.post('/download_fs', self.payload())
+            code, body, _ = self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual(code, 500)
         self.assertIn('download button not found', body['error'])
 
@@ -985,7 +996,7 @@ class DownloadFsEndpointTest(HttpCase):
         evaluate = self.button_script(files=['new.jpg'])
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=fetch):
-            code, body, _ = self.post('/download_fs', self.payload())
+            code, body, _ = self.post('/download_fs', self.payload(allowButton=True))
         self.assertEqual((code, body['method']), (200, 'button'))
         with open(self.dest, 'rb') as f:
             self.assertEqual(f.read(), JPEG)
@@ -994,7 +1005,7 @@ class DownloadFsEndpointTest(HttpCase):
         evaluate = self.button_script(files=['a.jpg', 'b.jpg'])
         with patch.object(daemon, 'evaluate_script', side_effect=evaluate), \
                 patch.object(daemon, 'fetch_fs_image', side_effect=RuntimeError('x')):
-            self.post('/download_fs', self.payload())
+            self.post('/download_fs', self.payload(allowButton=True))
         self.assertTrue(daemon.DOWNLOADS_LOCK.acquire(blocking=False))
         daemon.DOWNLOADS_LOCK.release()
 
