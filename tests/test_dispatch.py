@@ -167,6 +167,15 @@ class RunAgyTests(Base):
         self.assertFalse(r['quota'])
         self.assertEqual(r['error'], 'segfault')
 
+    def test_known_agy_model_populates_list_cost(self):
+        agy_name = llm.MODELS['argon']['agy']
+        out = json.dumps({'response': 'done', 'usage': {'input_tokens': 1000, 'cache_read_tokens': 500,
+                                                          'output_tokens': 200, 'thinking_tokens': 100}, 'num_turns': 2})
+        with mock.patch('subprocess.run', return_value=completed(out)):
+            r = dispatch.run_agy(agy_name, 'p', 'a', 5, 1)
+        self.assertEqual(r['cost'], 0.0)
+        self.assertGreater(r['list_cost'], 0.0)
+
 
 class RunClaudeTests(Base):
     def ok(self, **kw):
@@ -318,6 +327,15 @@ class GeminiChatTests(Base):
         self.assertEqual(parts[2], {'inline_data': {'mime_type': 'image/jpeg', 'data': 'ZZ'}})
         chat.nudge('go')
         self.assertEqual(chat.contents[-1], {'role': 'user', 'parts': [{'text': 'go'}]})
+
+    def test_step_honors_thinking_and_max_tokens_floor(self):
+        chat = dispatch._GeminiChat(llm.MODELS['neon'], 'P')
+        with mock.patch.dict(os.environ, {'GEMINI_API_KEY': 'g'}), \
+                mock.patch.object(llm, '_post', return_value={}) as post:
+            chat.step()
+        cfg = post.call_args.args[2]['generationConfig']
+        self.assertEqual(cfg['maxOutputTokens'], llm.MODELS['neon']['max_tokens'])
+        self.assertEqual(cfg['thinkingConfig'], llm.MODELS['neon']['thinking'])
 
 
 class OpenRouterChatTests(Base):

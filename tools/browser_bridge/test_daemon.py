@@ -216,5 +216,14 @@ class ReachabilityTest(unittest.TestCase):
             daemon.check_reachable(f'http://127.0.0.1:{port}/', {})
         daemon.check_reachable(f'http://127.0.0.1:{port}/', {'skipReachCheck': True})
 
+    def test_ascii_request_url_encodes_non_ascii_paths_and_domains(self):
+        encoded = daemon._ascii_request_url('https://www.archion.de/de/alle-archive/mecklenburg/döbbersen?ort=müller')
+        self.assertTrue(encoded.isascii())
+        self.assertIn('d%C3%B6bbersen', encoded)
+        self.assertIn('m%C3%BCller', encoded)
+        idna = daemon._ascii_request_url('https://müller.de/kirchenbücher')
+        self.assertTrue(idna.isascii())
+        self.assertIn('xn--mller-kva.de', idna)
+
 if __name__ == '__main__':
     unittest.main()

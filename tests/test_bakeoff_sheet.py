@@ -252,7 +252,7 @@ class MainTests(Base):
 
     def test_locate_default_model_and_empty_redo(self):
         rl = self.run_main(['--locate'])
-        self.assertEqual(rl.call_args.args[1:], ('argon', set()))
+        self.assertEqual(rl.call_args.args[1:], ('neon', set()))
 
     def test_models_constant_matches_bakeoff(self):
         self.assertEqual(bakeoff_sheet.MODELS, bakeoff.DEFAULT_MODELS.split(','))

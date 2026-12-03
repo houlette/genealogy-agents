@@ -602,5 +602,33 @@ class PlanRouteTests(TempBase):
             self.assertFalse(llm.use_plan(llm.MODELS['opus']))
             self.assertTrue(llm.use_plan(llm.MODELS['neon']))
 
+    def test_bulk_screen_on_heavy_plan_model_is_refused(self):
+        with mock.patch.dict(os.environ, {'LLM_GEMINI_ROUTE': 'plan'}), self.fake_run(self.OK):
+            for i in range(llm.BULK_PLAN_LIMIT):
+                llm.call('argon', 's', 't', task=f'screen:{i}')
+            with self.assertRaisesRegex(llm.LLMError, 'bulk screening'):
+                llm.call('argon', 's', 't', task='screen:overflow')
+            # Flash stays allowed for bulk screening.
+            r = llm.call('flash', 's', 't', task='screen:flash_ok')
+            self.assertEqual(r['text'], 'Juni 5. Dietrich')
+
+    def test_credit_402_circuit_breaker_and_clear_quota(self):
+        with mock.patch.dict(os.environ, {'OPENROUTER_API_KEY': 'depleted-key'}), \
+                mock.patch.object(llm, '_openrouter', side_effect=llm.LLMError('HTTP 402: Insufficient credits')) as fn:
+            with self.assertRaisesRegex(llm.LLMError, 'HTTP 402'):
+                llm.call('sol', 's', 't')
+            self.assertEqual(fn.call_count, 1)
+            # Second call with same key fails fast before calling network.
+            with self.assertRaisesRegex(llm.LLMError, 'credits were depleted'):
+                llm.call('sol', 's', 't')
+            self.assertEqual(fn.call_count, 1)
+            # Changing key unblocks immediately.
+            with mock.patch.dict(os.environ, {'OPENROUTER_API_KEY': 'fresh-key'}):
+                self.assertIsNone(llm.credit_blocked('openrouter'))
+            # --clear-quota clears persisted credit & plan blocks.
+            llm.clear_quota()
+            self.assertIsNone(llm.credit_blocked('openrouter'))
+
+
 if __name__ == '__main__':
     unittest.main()

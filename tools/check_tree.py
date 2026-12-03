@@ -44,7 +44,9 @@ import collections
 import functools
 import os
 import re
+import subprocess
 import sys
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import project_config as cfg  # noqa: E402
@@ -52,10 +54,176 @@ import project_config as cfg  # noqa: E402
 ROOT = cfg.ROOT
 EVENTS = {"BIRT", "CHR", "BAPM", "DEAT", "BURI", "CREM", "MARR", "DIV", "RESI", "CENS", "IMMI",
           "EMIG", "NATU", "PROB", "WILL", "EDUC", "GRAD", "MILI", "OCCU", "EVEN", "RELI"}
+SINGLETON_VITALS = ("BIRT", "CHR", "BAPM", "DEAT", "BURI")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff", ".webp")
 KIND_LABELS = ("with image", "with images", "image not saved", "index only", "compiled secondary source",
                "online tree, lead only", "family knowledge")
 EXACT_DATE = re.compile(r"^\d{1,2} [A-Z]{3} \d{3,4}$")
+NOTE_STOP_WORDS = {
+    "father", "mother", "brother", "sister", "son", "daughter", "husband", "wife", "widow", "widower",
+    "child", "children", "godfather", "godmother", "sponsor", "witness", "informant", "uncle", "aunt",
+    "nephew", "niece", "cousin", "grandfather", "grandmother", "grandson", "granddaughter", "ancestor",
+    "relatives", "candidate", "probably", "possibly", "see", "compare", "born", "baptized", "married",
+    "died", "buried", "deceased", "deceasd", "late", "elder", "younger", "senior", "junior",
+    "rev", "mrs", "mr", "dr", "capt", "sgt",
+}
+NOTE_PARTICLES = {"de", "du", "von", "van", "der", "la", "le", "dit", "dite"}
+NOTE_REF_RE = re.compile(
+    r"(?<![\'\"\w])([A-ZÄÖÜÉÈÊÀÂÇŚŁŻŹĆŃ][A-Za-zÄÖÜäöüßéèêëàâçîïôûùśłżźćńąęó.-]+"
+    r"(?:\s+(?:de|du|von|van|der|la|le|dit|dite|"
+    r"[A-ZÄÖÜÉÈÊÀÂÇŚŁŻŹĆŃ][A-Za-zÄÖÜäöüßéèêëàâçîïôûùśłżźćńąęó.-]+)){1,4})\s+\((@I\d+@)\)"
+)
+
+
+def _fold_token(s):
+    s = s.lower().replace("ß", "ss")
+    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+
+
+def _squeeze_token(s):
+    return re.sub(r"(.)\1+", r"\1", _fold_token(s))
+
+
+def _tokens_match(a, b):
+    sa, sb = _squeeze_token(a), _squeeze_token(b)
+    if sa == sb:
+        return True
+    return min(len(sa), len(sb)) >= 3 and (sa.startswith(sb) or sb.startswith(sa))
+
+
+def _git_head_max_ids(path):
+    """Highest @I@ and @F@ numbers in git HEAD for path, so next free IDs never move backward."""
+    out = {"I": 0, "F": 0}
+    abs_path = os.path.abspath(path)
+    repo_dir = os.path.dirname(abs_path)
+    try:
+        top = subprocess.run(
+            ["git", "-C", repo_dir, "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+        if top.returncode != 0:
+            return out
+        root_dir = top.stdout.strip()
+        rel = os.path.relpath(abs_path, root_dir).replace(os.sep, "/")
+        shown = subprocess.run(
+            ["git", "-C", root_dir, "show", f"HEAD:{rel}"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+        if shown.returncode != 0:
+            return out
+        for prefix, num in re.findall(r"^0 @([IF])(\d+)@ ", shown.stdout, re.M):
+            n = int(num)
+            if n > out[prefix]:
+                out[prefix] = n
+    except Exception:
+        return out
+    return out
+
+
+def duplicate_vital_warnings(people, name_fn):
+    """Warn when a person has multiple BIRT/CHR/BAPM/DEAT/BURI blocks with no 'conflict' note."""
+    warnings = []
+    for pid, rec in people.items():
+        lines = rec["lines"]
+        blocks = collections.defaultdict(list)
+        for i, (level, tag, _) in enumerate(lines):
+            if level == 1 and tag in SINGLETON_VITALS:
+                notes = []
+                for level2, tag2, value2 in lines[i + 1:]:
+                    if level2 <= 1:
+                        break
+                    if tag2 in ("NOTE", "CONT", "CONC"):
+                        notes.append(value2)
+                blocks[tag].append(" ".join(notes))
+        for tag in SINGLETON_VITALS:
+            if len(blocks[tag]) > 1 and not any("conflict" in n.lower() for n in blocks[tag]):
+                warnings.append(
+                    f"{pid} {name_fn(pid)}: {len(blocks[tag])} {tag} blocks without 'conflict' noted; "
+                    "merge them or mark Evidence: conflict"
+                )
+    return warnings
+
+
+def note_reference_warnings(records, people, families, retired):
+    """Warn on NOTE @I@/@F@ references to missing records or clear name-to-ID mismatches."""
+    warnings = []
+    variants = {}
+    for grp in cfg.CONFIG.get("surname_variants", []):
+        folded = {_fold_token(s) for s in grp if s}
+        for tok in folded:
+            variants[tok] = variants.get(tok, set()) | folded
+
+    info = {}
+    for pid, rec in people.items():
+        givn, surn, sex, fams_ids = set(), set(), "", []
+        for level, tag, val in rec["lines"]:
+            if level == 1 and tag == "NAME":
+                m = re.search(r"/([^/]*)/", val)
+                if m:
+                    for t in re.split(r"[\s().,'\"-]+", m.group(1)):
+                        if len(t) >= 2:
+                            surn.add(_fold_token(t))
+                    before = val[:m.start()]
+                else:
+                    before = val
+                for t in re.split(r"[\s().,/'\"-]+", before):
+                    if len(t) >= 2:
+                        givn.add(_fold_token(t))
+            elif level == 1 and tag == "SEX":
+                sex = val.strip()
+            elif level == 1 and tag == "FAMS":
+                fams_ids.append(val.strip())
+        info[pid] = {"givn": givn, "surn": surn, "sex": sex, "fams": fams_ids}
+
+    for pid, d in info.items():
+        extra = set()
+        for s in list(d["surn"]):
+            extra |= variants.get(s, set())
+        if d["sex"] == "F":
+            for fid in d["fams"]:
+                if fid in families:
+                    for level, tag, hid in families[fid]["lines"]:
+                        if level == 1 and tag == "HUSB" and hid in info:
+                            for hs in info[hid]["surn"]:
+                                extra.add(hs)
+                                extra |= variants.get(hs, set())
+        d["surn"] |= extra
+
+    def label_name(pid):
+        for _, t, v in people[pid]["lines"]:
+            if t == "NAME":
+                return v
+        return "?"
+
+    for rid, rec in records.items():
+        if rec["type"] not in ("INDI", "FAM"):
+            continue
+        for idx, (level, tag, val) in enumerate(rec["lines"]):
+            if tag not in ("NOTE", "CONT", "CONC"):
+                continue
+            lineno = rec["linenos"][idx]
+            for ref in re.findall(r"@[IF]\d+@", val):
+                if ref not in records and ref not in retired:
+                    warnings.append(
+                        f"line {lineno} {rid} NOTE mentions {ref}, which is not in tree.ged (nor in retired_ids)"
+                    )
+            for m in NOTE_REF_RE.finditer(val):
+                phrase, ref = m.group(1), m.group(2)
+                if ref not in info:
+                    continue
+                raw_toks = [_fold_token(t.strip(".'\"")) for t in re.split(r"[\s/-]+", phrase) if t.strip(".'\"")]
+                while raw_toks and raw_toks[0] in NOTE_STOP_WORDS:
+                    raw_toks.pop(0)
+                toks = [t for t in raw_toks if len(t) >= 2 and t not in NOTE_PARTICLES]
+                if len(toks) < 2:
+                    continue
+                known = info[ref]["givn"] | info[ref]["surn"]
+                if known and not any(_tokens_match(pt, kt) for pt in toks for kt in known):
+                    warnings.append(
+                        f"line {lineno} {rid} NOTE names '{phrase} ({ref})', "
+                        f"but {ref} is {label_name(ref)}"
+                    )
+    return warnings
 
 
 @functools.lru_cache(maxsize=None)
@@ -323,6 +491,14 @@ def main():
                     warnings.append(f"{fid} child {name(c)} born {cb}, after parent {name(p)} died {pd}")
 
     errors += source_errors
+    retired = set(cfg.CONFIG.get("retired_ids", []))
+    for rid in list(people) + list(families):
+        if rid in retired:
+            warnings.append(
+                f"{rid} is listed in retired_ids in project.json; pick a fresh ID from next free IDs instead of reusing it"
+            )
+    warnings += duplicate_vital_warnings(people, name)
+    warnings += note_reference_warnings(records, people, families, retired)
     link_summary, link_detail, grade_conflicts = link_grades(people, families)
     warnings += grade_conflicts
     source_summary += "; " + link_summary
@@ -337,9 +513,20 @@ def main():
         print("ERROR", e)
     print(source_summary)
 
+    head_max = _git_head_max_ids(path)
+    high_water = cfg.CONFIG.get("high_water_ids", {})
+
     def next_id(prefix, keys):
         nums = [int(k[2:-1]) for k in keys if re.fullmatch(rf"@{prefix}\d+@", k)]
-        return f"@{prefix}{max(nums) + 1}@" if nums else f"@{prefix}1@"
+        nums += [int(k[2:-1]) for k in retired if re.fullmatch(rf"@{prefix}\d+@", k)]
+        if head_max.get(prefix):
+            nums.append(int(head_max[prefix]))
+        if high_water.get(prefix):
+            nums.append(int(high_water[prefix]))
+        candidate = max(nums) + 1 if nums else 1
+        while f"@{prefix}{candidate}@" in retired:
+            candidate += 1
+        return f"@{prefix}{candidate}@"
 
     print(
         f"{len(people)} people, {len(families)} families; "

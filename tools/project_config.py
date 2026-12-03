@@ -48,6 +48,9 @@ DEFAULTS = {
         "downloads": "~/Downloads",
     },
     "surname_variants": [],
+    "crosswalk": [],
+    "retired_ids": [],
+    "high_water_ids": {},
     "briefs_glob": ["scratch/*/*brief*.md"],
     "gemini_route": "api",
 }

@@ -428,7 +428,7 @@ def mark_perspective(sections, chapters, people, graph, names, writer):
 
     def mark(html, subjects, where, extra=()):
         whole = words(html)
-        near = {y for x in subjects for y in graph[x]["p"] + graph[x]["c"] + graph[x]["s"]}
+        near = {y for x in subjects if x in graph for y in graph[x]["p"] + graph[x]["c"] + graph[x]["s"]}
 
         def one(m):
             if m.group("anc"):

@@ -57,13 +57,57 @@ Return JSON with these keys:
 - "revisions": list of {{"field": ..., "was": ..., "now": ..., "why": ...}} for any blind reading you change after the second look (empty if none)"""
 
 
+_ROLE_STOPWORDS = {
+    'groom', 'bride', 'child', 'infant', 'son', 'daughter', 'father', 'mother', 'parents', 'parent',
+    'husband', 'wife', 'spouse', 'widow', 'widower', 'witness', 'witnesses', 'sponsor', 'sponsors',
+    'godfather', 'godmother', 'godparents', 'deceased', 'born', 'baptized', 'christened', 'married',
+    'died', 'buried', 'date', 'year', 'place', 'age', 'of', 'the', 'and', 'in', 'at', 'on', 's',
+}
+
+
 def norm(s):
     s = unicodedata.normalize('NFKD', str(s).lower().replace('ß', 'ss'))
     return ' '.join(re.sub(r'[^a-z0-9 ]+', ' ', ''.join(c for c in s if not unicodedata.combining(c))).split())
 
 
+def blind_covers_expected(blind, items):
+    """True when every expected item's non-role words already appear in the blind
+    reading with no uncertainty markers, so a second paid API call is redundant."""
+    if not isinstance(blind, dict) or not items:
+        return False
+    parts = [blind.get('transcription') or '']
+    low_words = set()
+    for p in blind.get('persons') or []:
+        if not isinstance(p, dict):
+            continue
+        p_txt = ' '.join(str(p.get(k) or '') for k in ('name_as_written', 'name_normalized', 'occupation_or_status', 'residence', 'age'))
+        parts.append(p_txt)
+        if p.get('confidence') == 'low':
+            low_words.update(norm(p_txt).split())
+    for d in blind.get('dates') or []:
+        if isinstance(d, dict):
+            parts.append(' '.join(str(d.get(k) or '') for k in ('as_written', 'normalized')))
+    for rel in blind.get('relationships') or []:
+        parts.append(str(rel))
+    if '?' in ' '.join(parts):
+        # Collect words adjacent to '[?]' as uncertain
+        for m in re.finditer(r'([A-Za-zÄÖÜäöüß0-9-]+)\s*\[\?\]', ' '.join(parts)):
+            low_words.update(norm(m.group(1)).split())
+    for u in blind.get('uncertain') or []:
+        low_words.update(norm(json.dumps(u, ensure_ascii=False)).split())
+    hay_words = set(norm(' '.join(parts)).split())
+    for item in items:
+        body = item.split(':', 1)[-1] if ':' in item else item
+        toks = [w for w in norm(body).split() if w not in _ROLE_STOPWORDS]
+        if not toks:
+            return False
+        if not all(w in hay_words and w not in low_words for w in toks):
+            return False
+    return True
+
+
 def read(model, crop, page=None, register='', place='', year='', language='', expect=None,
-         focus='', effort='high', task=''):
+         focus='', effort='high', task='', always_informed=False):
     """Return {'model', 'blind', 'informed', 'cost', 'errors'} for one model."""
     images = [crop] + ([page] if page else [])
     page_note = ' The second image is the whole page, reduced, for context such as headings and neighbouring entries.' if page else ''
@@ -81,6 +125,15 @@ def read(model, crop, page=None, register='', place='', year='', language='', ex
         return result
     if expect:
         items = expect if isinstance(expect, list) else [x.strip() for x in expect.split(';') if x.strip()]
+        if items and not always_informed and blind_covers_expected(result['blind'], items):
+            result['informed'] = {
+                'expected': [{'item': x, 'found': 'yes', 'as_written': '(matched blind reading)',
+                              'note': 'all expected terms already read blind without uncertainty; skipped second API call'}
+                             for x in items],
+                'revisions': [],
+                'skipped_api': True,
+            }
+            return result
         try:
             r = llm.call(model, SYSTEM, INFORMED.format(blind=json.dumps(result['blind'], ensure_ascii=False, indent=1),
                                                         expect='\n'.join(f'- {x}' for x in items)),
@@ -128,10 +181,13 @@ def main():
     ap.add_argument('--expect', default='', help='names and facts the tree expects, separated by semicolons')
     ap.add_argument('--models', default='opus,neon')
     ap.add_argument('--effort', default='high')
+    ap.add_argument('--always-informed', action='store_true',
+                    help='run the second informed API pass even when the blind reading already matches every expected term')
     ap.add_argument('--out', help='write the full readings here as JSON')
     a = ap.parse_args()
     readings = [read(m, a.crop, a.page, a.register, a.place, a.year, a.language, a.expect, a.focus, a.effort,
-                     task=f'transcribe:{os.path.basename(a.crop)}') for m in a.models.split(',')]
+                     task=f'transcribe:{os.path.basename(a.crop)}', always_informed=a.always_informed)
+                for m in a.models.split(',')]
     for r in readings:
         print(f'\n== {r["model"]} (${r["cost"]:.4f}) ==')
         for e in r['errors']:

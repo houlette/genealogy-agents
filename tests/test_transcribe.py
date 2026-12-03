@@ -82,6 +82,25 @@ class ReadTests(unittest.TestCase):
             transcribe.read('opus', 'c.jpg', expect=['a', 'b'])
         self.assertIn('- a\n- b', c.call_args.args[2])
 
+    def test_skips_informed_when_blind_already_covers_expected(self):
+        with mock.patch.object(llm, 'call', return_value=reply(BLIND, 0.05)) as c:
+            r = transcribe.read('opus', 'crop.jpg', expect='groom Johann Georg Schmidt; 1730')
+        self.assertEqual(c.call_count, 1)
+        self.assertTrue(r['informed']['skipped_api'])
+        # Force Pass 2 with always_informed=True.
+        seq = [reply(BLIND, 0.05), reply({'expected': []}, 0.02)]
+        with mock.patch.object(llm, 'call', side_effect=seq) as c2:
+            r2 = transcribe.read('opus', 'crop.jpg', expect='groom Johann Georg Schmidt; 1730', always_informed=True)
+        self.assertEqual(c2.call_count, 2)
+        self.assertFalse(r2['informed'].get('skipped_api', False))
+
+    def test_runs_informed_when_blind_has_question_mark(self):
+        uncertain = dict(BLIND, transcription='Johann [?] Georg Schmidt 1730')
+        seq = [reply(uncertain, 0.05), reply({'expected': []}, 0.02)]
+        with mock.patch.object(llm, 'call', side_effect=seq) as c:
+            transcribe.read('opus', 'crop.jpg', expect='Johann Georg Schmidt')
+        self.assertEqual(c.call_count, 2)
+
     def test_blind_failure_returns_early(self):
         with mock.patch.object(llm, 'call', side_effect=llm.LLMError('boom')) as c:
             r = transcribe.read('opus', 'c.jpg', expect='x')

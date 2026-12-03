@@ -51,6 +51,9 @@ import project_config as cfg  # noqa: E402
 KEYFILE = cfg.KEYFILE
 STATE = os.path.join(ROOT, 'scratch', 'dispatch', 'quota.json')  # shared with tools/dispatch.py
 AGY_TIMEOUT_MIN = 15
+BULK_PLAN_LIMIT = 20
+_BULK_PLAN_CALLS = 0
+CREDITS_EXHAUSTED_RE = None
 MODELS = {k: v for k, v in json.load(open(os.path.join(ROOT, 'tools', 'models.json'))).items()
           if not k.startswith('_')}
 
@@ -211,6 +214,54 @@ def note_plan_quota(message):
     json.dump(state, open(STATE, 'w'), indent=1)
 
 
+def _key_sig(provider):
+    import hashlib
+    needed = {'anthropic': 'ANTHROPIC_API_KEY', 'gemini': 'GEMINI_API_KEY', 'openrouter': 'OPENROUTER_API_KEY'}.get(provider, '')
+    val = key(needed) or ''
+    mtime = os.path.getmtime(KEYFILE) if os.path.exists(KEYFILE) else 0
+    return hashlib.sha256(f'{val}:{mtime}'.encode('utf-8')).hexdigest()[:16]
+
+
+def credit_blocked(provider):
+    """Return the ISO time until which a depleted API key is circuit-broken, or None."""
+    entry = _plan_state().get(f'credit:{provider}')
+    if not isinstance(entry, dict):
+        return None
+    until = entry.get('until')
+    if not until or until <= datetime.datetime.now().isoformat():
+        return None
+    if entry.get('key_sig') != _key_sig(provider):
+        return None
+    return until
+
+
+def note_credit_exhausted(provider, message):
+    state = _plan_state()
+    state[f'credit:{provider}'] = {
+        'until': (datetime.datetime.now() + datetime.timedelta(hours=2)).isoformat(timespec='minutes'),
+        'key_sig': _key_sig(provider),
+        'reason': str(message or '')[:200],
+    }
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    json.dump(state, open(STATE, 'w'), indent=1)
+
+
+def _is_credit_exhausted(message):
+    import re
+    return bool(re.search(r'HTTP 402\b|prepayment credits are depleted|credit balance is too low|insufficient credits',
+                          str(message or ''), re.I))
+
+
+def clear_quota():
+    """Remove cached plan/credit blocks in STATE and return what was cleared."""
+    state = _plan_state()
+    if os.path.exists(STATE):
+        os.remove(STATE)
+    global _BULK_PLAN_CALLS
+    _BULK_PLAN_CALLS = 0
+    return state
+
+
 def use_plan(spec):
     """True when this gemini model should go through the owner's Google plan first."""
     route_setting = (os.environ.get('LLM_GEMINI_ROUTE') or getattr(cfg, 'GEMINI_ROUTE', 'api') or 'api').lower()
@@ -271,10 +322,19 @@ def route(name):
     return provider, spec
 
 
-def call(name, system, text, images=(), effort='high', max_tokens=16000, task='', max_side=2000):
+def call(name, system, text, images=(), effort='high', max_tokens=16000, task='', max_side=2000, allow_bulk_plan=False):
     """Run one request. Returns {'text', 'usage', 'cost', 'model', 'stop'}; raises LLMError on failure."""
+    global _BULK_PLAN_CALLS
     if use_plan(MODELS[name]):
         spec = MODELS[name]
+        import re
+        if (not allow_bulk_plan and os.environ.get('LLM_ALLOW_BULK_PLAN') != '1'
+                and 'flash' not in (spec.get('agy') or '').lower()
+                and re.match(r'^(?:screen|halves)\b', task or '')):
+            _BULK_PLAN_CALLS += 1
+            if _BULK_PLAN_CALLS > BULK_PLAN_LIMIT:
+                raise LLMError(f'bulk screening (>{BULK_PLAN_LIMIT} calls) on {spec["agy"]} is blocked to preserve '
+                               'plan quota; use flash or pass allow_bulk_plan=True / LLM_ALLOW_BULK_PLAN=1')
         started = time.time()
         try:
             out, usage, stop = _agy(spec, system, text, images, max_side)
@@ -295,6 +355,10 @@ def call(name, system, text, images=(), effort='high', max_tokens=16000, task=''
     needed = {'anthropic': 'ANTHROPIC_API_KEY', 'gemini': 'GEMINI_API_KEY', 'openrouter': 'OPENROUTER_API_KEY'}[provider]
     if not key(needed):
         raise LLMError(f'{needed} is not set (environment or {KEYFILE})')
+    blocked = credit_blocked(provider)
+    if blocked:
+        raise LLMError(f'{provider} API credits were depleted earlier (circuit-broken until {blocked}; '
+                       'top up credits or run python3 tools/llm.py --clear-quota)')
     # A model whose reasoning counts against the output limit can set a higher
     # floor in models.json (carbon stopped at MAX_TOKENS with no text at 16,000).
     max_tokens = max(max_tokens, spec.get('max_tokens', 0))
@@ -304,6 +368,8 @@ def call(name, system, text, images=(), effort='high', max_tokens=16000, task=''
     try:
         out, usage, stop = fn(spec, system, text, imgs, effort, max_tokens)
     except LLMError as e:
+        if _is_credit_exhausted(e):
+            note_credit_exhausted(provider, e)
         log(dict(kind='call', task=task, backend=provider, model=spec['id'], outcome=f'error: {e}'[:300],
                  seconds=round(time.time() - started, 1)))
         raise
@@ -339,7 +405,10 @@ def check():
 
 
 if __name__ == '__main__':
-    if '--check' in sys.argv:
+    if '--clear-quota' in sys.argv:
+        cleared = clear_quota()
+        print('cleared quota state:', json.dumps(cleared) if cleared else 'already empty')
+    elif '--check' in sys.argv:
         check()
     else:
         print(__doc__)

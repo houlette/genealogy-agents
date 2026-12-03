@@ -126,6 +126,15 @@ class FrontierTool(Project):
     def test_summary(self):
         self.assertIn("6 shown of 6 frontier ancestors (9 direct ancestors in all)", self.run_tool("tools/frontier.py"))
 
+    def test_weights_ranks_weak_bridge_links(self):
+        out = self.run_tool("tools/frontier.py", "--weights")
+        self.assertIn("weight    3 | gen  1 | @I3@ Clara Brandt", out)
+        self.assertIn("grade: ungraded", out)
+        self.assertIn("weight    2 | gen  2 | @I5@ Ernst Adler", out)
+        self.assertIn("grade: probable", out)
+        self.assertIn("weight    1 | gen  2 | @I7@ Georg Brandt", out)
+        self.assertIn("grade: hypothesis", out)
+
 
 class FrontierWeakLine(Project):
     # Mark Ernst (gen 2) for review; his parents (gen 3) then sit on a weak line.

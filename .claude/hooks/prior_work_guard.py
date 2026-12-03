@@ -58,15 +58,20 @@ except Exception as e:  # a broken tool should not stop all work
     emit("allow", f"Prior-work guard: could not load tools/prior_work.py ({e}); the brief was not checked.")
 
 text, where = prompt, "the prompt"
-m = re.search(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]*brief[\w.-]*\.md)", prompt)
+m = re.search(r"(?<![\w.-])(/?(?:[\w.-]+/)*[\w.-]*brief[\w.-]*\.md)", prompt)
 if m:
-    path = m.group(1) if os.path.isabs(m.group(1)) else os.path.join(project, m.group(1))
+    raw_path = m.group(1)
+    path = raw_path if os.path.isabs(raw_path) else os.path.join(project, raw_path)
+    if not os.path.exists(path) and raw_path.startswith("/"):
+        alt = os.path.join(project, raw_path.lstrip("/"))
+        if os.path.exists(alt):
+            path = alt
     try:
         with open(path, encoding="utf-8") as f:
-            text, where = f.read(), m.group(1)
+            text, where = f.read(), raw_path
     except OSError:
-        emit("deny", f"Prior-work guard: the prompt names the brief {m.group(1)}, but it cannot be read. "
-                     "Write and commit the brief before launching the worker.")
+        emit("deny", f"Prior-work guard: the prompt names the brief {raw_path}, but it cannot be read. "
+                     "Write the brief before launching the worker.")
 
 problems = mod.check_brief(text)
 if problems:

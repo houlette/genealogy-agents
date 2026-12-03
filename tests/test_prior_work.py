@@ -436,5 +436,71 @@ class PlanHookTest(unittest.TestCase):
         self.assertEqual(self.hook("research-log.md").returncode, 0)
 
 
+class CacheCrosswalkAndStampTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        make(self.tmp)
+        make_more(self.tmp)
+
+    def test_sqlite_cache_updates_on_file_edit(self):
+        r1 = support.run(self.tmp, "tools/prior_work.py", "--person", "@I1@", PRIOR_WORK_CACHE="1")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "scratch", "prior_work.sqlite")))
+        with open(os.path.join(self.tmp, "research-log.md"), "a", encoding="utf-8") as f:
+            f.write("- 2026-12-03 (Gemini) Georg Seyler (@I1@) tax list 1811 checked.\n")
+        r2 = support.run(self.tmp, "tools/prior_work.py", "--person", "@I1@", PRIOR_WORK_CACHE="1")
+        self.assertIn("tax list 1811 checked", r2.stdout)
+
+    def test_expanded_keys_and_crosswalk_and_snippets(self):
+        cfg_path = os.path.join(self.tmp, "project.json")
+        conf = json.load(open(cfg_path, encoding="utf-8"))
+        conf["crosswalk"] = [["Ancestry8802", "DGS005544758"]]
+        json.dump(conf, open(cfg_path, "w", encoding="utf-8"))
+        with open(os.path.join(self.tmp, "sources/1850-Ancestry8802-img005544758-00451.jpg"), "wb") as f:
+            f.write(b"x")
+        with open(os.path.join(self.tmp, "sources/2026-12-01-gallica-note.md"), "w", encoding="utf-8") as f:
+            f.write("Read Gallica bpt6k5408259x p. 31 and NLI vtls000634789 img 12; also DGS 008249017 has no index.\n")
+        r = run(self.tmp, "--key", "DGS005544758:451")
+        self.assertIn("crosswalk equivalents also searched", r.stdout)
+        self.assertIn("img005544758-00451.jpg", r.stdout)
+        r_gal = run(self.tmp, "--key", "bpt6k5408259x")
+        self.assertIn("Gallica bpt6k5408259x", r_gal.stdout)
+        r_snip = run(self.tmp, "--key", "DGS008249017")
+        self.assertIn("DGS 008249017 has no index", r_snip.stdout)
+
+    def test_stamp_brief_writes_person_card_and_passes_guard_on_abs_path(self):
+        # Add a contemporary namesake and a Withdrawn note to tree.ged
+        with open(os.path.join(self.tmp, "tree.ged"), "w", encoding="utf-8") as f:
+            f.write(TREE.replace(
+                "0 TRLR",
+                "0 @I4@ INDI\n1 NAME Peter /Seyler/\n1 SEX M\n1 BIRT\n2 DATE 1815\n0 TRLR",
+            ).replace(
+                "0 @I2@ INDI",
+                "1 NOTE Withdrawn: earlier link to Hans Seyler was disproved.\n0 @I2@ INDI",
+            ))
+        brief_path = os.path.join(self.tmp, "scratch", "main", "2026-12-03-brief-test.md")
+        with open(brief_path, "w", encoding="utf-8") as f:
+            f.write("Target: Georg Seyler (@I1@).\nCheck DGS 007654321 images 721-730.\n")
+        r = run(self.tmp, "--stamp-brief", brief_path)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        stamped = open(brief_path, encoding="utf-8").read()
+        self.assertIn("Person & disambiguation card", stamped)
+        self.assertIn("CAUTION: Withdrawn:", stamped)
+        self.assertIn("@I4@ Peter /Seyler/", stamped)
+        rc = run(self.tmp, "--check-brief", brief_path)
+        self.assertEqual(rc.returncode, 0, rc.stdout)
+        # Also verify prior_work_guard.py resolves an absolute brief path
+        support.install_framework(self.tmp)
+        data = {
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "retriever", "prompt": f"Read {brief_path} and execute.", "description": "x"},
+            "cwd": self.tmp,
+        }
+        hr = subprocess.run([sys.executable, HOOK], input=json.dumps(data), capture_output=True, text=True,
+                            env=dict(os.environ, CLAUDE_PROJECT_DIR=self.tmp), timeout=60)
+        self.assertEqual(hr.returncode, 0)
+        self.assertEqual(hr.stdout.strip(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

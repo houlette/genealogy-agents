@@ -291,3 +291,38 @@ class CurrentGrade(unittest.TestCase):
         self.assertIn("1 probable", s)
         self.assertEqual(len(conflicts), 1)
         self.assertIn("@I1@ has 2 notes", conflicts[0])
+
+
+class ProvenanceAndIdHygieneTests(unittest.TestCase):
+    def check(self, tree, config=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            support.make_project(tmp, tree=tree, config=config, images=())
+            return support.run(tmp, "tools/check_tree.py")
+
+    def test_retired_and_high_water_ids_prevent_reuse(self):
+        r = self.check(
+            support.fixture_text(),
+            config={"retired_ids": ["@I11@", "@I20@", "@F8@"], "high_water_ids": {"I": 25, "F": 10}},
+        )
+        self.assertIn("WARNING @I11@ is listed in retired_ids", r.stdout)
+        self.assertIn("next free IDs @I26@ @F11@", r.stdout)
+
+    def test_duplicate_vital_blocks_warn_unless_conflict_noted(self):
+        dup = support.fixture_text().replace(
+            "1 CHR\n2 DATE 1 MAR 1900\n",
+            "1 CHR\n2 DATE 1 MAR 1900\n1 CHR\n2 DATE 2 MAR 1900\n",
+        )
+        r = self.check(dup)
+        self.assertIn("WARNING @I9@ Johann /Adler/: 2 CHR blocks without 'conflict' noted", r.stdout)
+        dup_ok = dup.replace("2 DATE 2 MAR 1900\n", "2 DATE 2 MAR 1900\n2 NOTE Evidence: conflict. Two registers.\n")
+        r2 = self.check(dup_ok)
+        self.assertNotIn("2 CHR blocks", r2.stdout)
+
+    def test_note_wrong_id_and_missing_id_warnings(self):
+        bad = support.fixture_text().replace(
+            "1 NOTE Unverified: secondary source only.",
+            "1 NOTE Witnessed by Anna Maria Seyler (@I7@) and cousin (@I999@).",
+        )
+        r = self.check(bad)
+        self.assertIn("NOTE mentions @I999@, which is not in tree.ged", r.stdout)
+        self.assertIn("NOTE names 'Anna Maria Seyler (@I7@)', but @I7@ is Georg /Brandt/", r.stdout)

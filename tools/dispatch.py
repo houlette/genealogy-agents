@@ -62,7 +62,8 @@ ROLES = {
 PREAMBLE = """You are a worker agent for this genealogy repository, started by tools/dispatch.py. Your agent name is {agent}.
 Do only the task in the brief below, then stop. The rules in AGENTS.md apply, above all the evidence rules.
 - Drive Chrome only through the bridge in tools/browser_bridge/ with BRIDGE_AGENT={agent} (already set in your environment). Claim each site, and release your sites when you finish. Do not use any browser extension or built-in browser tool.
-- Do not edit tree.ged, tasks.md, AGENTS.md or biographies.md, and do not commit. Save files in sources/ under the names the brief gives.
+- Use only the single tab your claim gives you; never open extra tabs, click a site's Download button or trigger an a.click() download, because real Chrome downloads raise the browser window. Save images only with client.download_file, download_fs or client.screenshot, and keep unread browsing exports in scratch/{agent}/, copying into sources/ only pages with entries cited or recorded as finds (each with a checked crop and sidecar .md, followed by tools/sources_archive.py manifest and push if configured).
+- Do not edit tree.ged, tasks.md, AGENTS.md or biographies.md, and do not commit. Save files in sources/ under the names the brief gives, and write a Coverage: line with a positive control in your dossier for every register range or search you run.
 - A retrieval that fails (refusal, timeout, sign-out, "Chrome is not connected") is not a negative result. Stop and report it as failed, with the URL and the failure.
 - Never spend money, send messages, or click a purchase or upgrade prompt.
 End with a report in exactly this form:
@@ -115,6 +116,12 @@ def last_json(text):
     return {}
 
 
+def _agy_spec(model):
+    if model in llm.MODELS:
+        return llm.MODELS[model]
+    return next((s for s in llm.MODELS.values() if s.get('agy') == model), None)
+
+
 def run_agy(model, prompt, agent, timeout_min, budget):
     cmd = ['agy', '-p', prompt, '--model', model, '--output-format', 'json',
            '--dangerously-skip-permissions', '--print-timeout', f'{timeout_min}m']
@@ -123,12 +130,17 @@ def run_agy(model, prompt, agent, timeout_min, budget):
     r = last_json(p.stdout)
     err = r.get('error') or ('' if r else (p.stderr or p.stdout)[-400:])
     u = r.get('usage') or {}
+    tokens_in = u.get('input_tokens', 0) + u.get('cache_read_tokens', 0)
+    tokens_cached = u.get('cache_read_tokens', 0)
+    tokens_out = u.get('output_tokens', 0) + u.get('thinking_tokens', 0)
+    spec = _agy_spec(model)
+    list_cost = llm.cost_of(spec, {'in': tokens_in, 'out': tokens_out, 'cached': tokens_cached}) if spec else 0.0
     return {'text': r.get('response', ''), 'error': err,
             'quota': 'RESOURCE_EXHAUSTED' in (p.stdout + p.stderr) or 'quota' in err.lower(),
-            'tokens_in': u.get('input_tokens', 0) + u.get('cache_read_tokens', 0),
-            'tokens_cached': u.get('cache_read_tokens', 0),
-            'tokens_out': u.get('output_tokens', 0) + u.get('thinking_tokens', 0),
-            'turns': r.get('num_turns'), 'cost': 0.0}
+            'tokens_in': tokens_in,
+            'tokens_cached': tokens_cached,
+            'tokens_out': tokens_out,
+            'turns': r.get('num_turns'), 'cost': 0.0, 'list_cost': list_cost}
 
 
 def run_claude(model, prompt, agent, timeout_min, budget, api):
@@ -208,11 +220,14 @@ class _GeminiChat:
         self.contents = [{'role': 'user', 'parts': [{'text': prompt}]}]
 
     def step(self):
+        gen_cfg = {'maxOutputTokens': max(LOOP_MAX_TOKENS, self.spec.get('max_tokens', 0))}
+        if self.spec.get('thinking'):
+            gen_cfg['thinkingConfig'] = self.spec['thinking']
         r = llm._post(f'https://generativelanguage.googleapis.com/v1beta/models/{self.spec["id"]}:generateContent',
                       {'x-goog-api-key': llm.key('GEMINI_API_KEY')},
                       {'contents': self.contents, 'tools': [{'functionDeclarations': LOOP_TOOLS}],
                        'systemInstruction': {'parts': [{'text': LOOP_SYSTEM}]},
-                       'generationConfig': {'maxOutputTokens': LOOP_MAX_TOKENS}})
+                       'generationConfig': gen_cfg})
         m = r.get('usageMetadata', {})
         usage = {'in': m.get('promptTokenCount', 0),
                  'out': m.get('candidatesTokenCount', 0) + m.get('thoughtsTokenCount', 0),

@@ -207,6 +207,29 @@ class SiteUnreachable(RuntimeError):
     pass
 
 
+def _ascii_request_url(url):
+    """Percent-encode non-ASCII path/query characters and IDNA-encode the host
+    so urllib.request never raises UnicodeEncodeError (e.g. 'Döbbersen')."""
+    from urllib.parse import quote, urlsplit, urlunsplit
+    parts = urlsplit(url)
+    host = parts.hostname or ''
+    try:
+        ascii_host = host.encode('idna').decode('ascii') if host else ''
+    except UnicodeError:
+        ascii_host = quote(host, safe='.-')
+    netloc = ascii_host
+    if parts.port:
+        netloc = f'{ascii_host}:{parts.port}'
+    if parts.username:
+        userinfo = quote(parts.username, safe='')
+        if parts.password:
+            userinfo += ':' + quote(parts.password, safe='')
+        netloc = f'{userinfo}@{netloc}'
+    path = quote(parts.path or '/', safe="/%;:@&=+$,!~*'()-._")
+    query = quote(parts.query, safe="%;:@&=+$,!~*'()-._/?")
+    return urlunsplit((parts.scheme, netloc, path, query, ''))
+
+
 def site_answers(url):
     """(True, None) if the url's host answers an HTTP request outside the
     browser within REACH_TIMEOUT seconds, with any status; else (False, why)."""
@@ -216,7 +239,7 @@ def site_answers(url):
     hit = REACH_CACHE.get(host)
     if hit and time.time() - hit[0] < REACH_TTL:
         return hit[1], hit[2]
-    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (bridge reachability check)'})
+    req = urllib.request.Request(_ascii_request_url(url), headers={'User-Agent': 'Mozilla/5.0 (bridge reachability check)'})
     try:
         with urllib.request.urlopen(req, timeout=REACH_TIMEOUT):
             ok, why = True, None

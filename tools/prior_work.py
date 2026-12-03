@@ -60,10 +60,13 @@ same way, with the site and collection in the first field.
 """
 import argparse
 import glob
+import json
 import os
 import re
+import sqlite3
 import sys
 import unicodedata
+import zlib
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -172,39 +175,90 @@ def parse_key(text):
     """'DGS007654321:671-683' -> ('dgs', '7654321', (671, 683)). Bare 6 digits is an Archion viewer."""
     text = text.strip()
     rng = None
-    m = re.match(r"(.*?):(\d+)(?:-(\d+))?$", text)
-    if m and not text.lower().startswith("ark:"):
-        text, a, b = m.group(1), int(m.group(2)), int(m.group(3) or m.group(2))
-        rng = (a, b)
-    t = text.replace(" ", "")
-    for kind, pat in (("dgs", r"(?i)dgs0*(\d{6,9})$"), ("film", r"(?i)film0*(\d{5,8})$"),
-                      ("archion", r"(?i)(?:archion-?)?(\d{6})$"), ("ancestry", r"(?i)(?:ancestry|collection|dbid)-?(\d{3,5})$")):
-        m = re.match(pat, t)
+    lower = text.lower()
+    if not lower.startswith("ark:"):
+        m = re.match(r"(.*?):(\d+)(?:-(\d+))?$", text)
+        if m and not re.match(r"(?i)^(gallica|matricula|nli|szukaj|cote|findagrave)$", m.group(1).strip()):
+            text, a, b = m.group(1), int(m.group(2)), int(m.group(3) or m.group(2))
+            rng = (a, b)
+    t = text.strip()
+    compact = t.replace(" ", "")
+    for kind, pat in (
+        ("dgs", r"(?i)dgs0*(\d{6,9})$"),
+        ("film", r"(?i)film0*(\d{5,9})$"),
+        ("archion", r"(?i)(?:archion-?)?(\d{6})$"),
+        ("ancestry", r"(?i)(?:ancestry|collection|dbid)-?(\d{3,5})$"),
+        ("gallica", r"(?i)(?:gallica:)?(bpt6k[a-z0-9]+)$"),
+        ("nli", r"(?i)(?:nli:)?(vtls\d+|0*\d{4,5})$"),
+        ("findagrave", r"(?i)(?:findagrave:|fag-?|memorial-?)(\d{4,11})$"),
+    ):
+        if kind == "nli" and not compact.lower().startswith(("nli:", "vtls")):
+            continue
+        m = re.match(pat, compact)
         if m:
-            return (kind, norm_num(m.group(1)), rng)
-    if t.lower().startswith("ark:"):
-        return ("ark", t, rng)
-    m = re.match(r"0*(\d{7,9})$", t)
+            val = m.group(1)
+            if kind in ("dgs", "film", "ancestry", "findagrave"):
+                val = norm_num(val)
+            elif kind == "gallica":
+                val = val.lower()
+            return (kind, val, rng)
+    if compact.lower().startswith("ark:"):
+        return ("ark", compact, rng)
+    m = re.match(r"(?i)matricula:([A-Za-z0-9_./-]+)$", compact)
+    if m:
+        return ("matricula", m.group(1).lower(), rng)
+    m = re.match(r"(?i)(?:szukaj:)?(\d{1,3}/\d+/0/[0-9._-]+/\d+)$", compact)
+    if m:
+        return ("szukaj", m.group(1), rng)
+    m = re.match(r"(?i)(?:cote:)?([1-9]\s*(?:E|Q|Mi|MI)\s*[A-Za-z0-9_./-]+)$", t)
+    if m and (t.lower().startswith("cote:") or re.match(r"(?i)^[1-9]\s*(?:E|Q|Mi)\b", t)):
+        return ("cote", re.sub(r"\s+", "", m.group(1)).upper(), rng)
+    m = re.match(r"0*(\d{7,9})$", compact)
     if m:
         return ("dgs", norm_num(m.group(1)), rng)
-    raise SystemExit(f"prior_work: cannot read the identifier {text!r}; write it like DGS007654321, film1234567, 123457 (Archion), Ancestry9061 or ark:/...")
+    raise SystemExit(
+        f"prior_work: cannot read the identifier {text!r}; write it like DGS007654321, film1234567, "
+        "123457 (Archion), Ancestry9061, bpt6k..., matricula:parish/book, vtls..., 53/.../..., cote:4E..., "
+        "findagrave:123456 or ark:/..."
+    )
 
 
 def key_label(k):
     kind, num = k[0], k[1]
-    return {"dgs": f"DGS {num.zfill(9)}", "film": f"film {num}", "archion": f"Archion {num}",
-            "ancestry": f"Ancestry collection {num}", "ark": num}[kind]
+    labels = {
+        "dgs": f"DGS {num.zfill(9)}",
+        "film": f"film {num}",
+        "archion": f"Archion {num}",
+        "ancestry": f"Ancestry collection {num}",
+        "ark": num,
+        "gallica": f"Gallica {num}",
+        "matricula": f"Matricula {num}",
+        "nli": f"NLI {num}",
+        "szukaj": f"Szukajwarchiwach {num}",
+        "cote": f"cote {num}",
+        "findagrave": f"Find a Grave {num}",
+    }
+    return labels.get(kind, f"{kind} {num}")
 
 
 def key_regex(k):
     kind, num = k[0], k[1]
     if kind in ("dgs", "film"):
-        return re.compile(rf"(?<!\d)0*{num}(?!\d)")
+        return re.compile(rf"(?<!\d)0*{re.escape(num)}(?!\d)")
     if kind == "archion":
-        return re.compile(rf"(?<!\d){num}(?!\d)")
+        return re.compile(rf"(?<!\d){re.escape(num)}(?!\d)")
     if kind == "ancestry":
-        return re.compile(rf"(?i)(?:ancestry[- ]?(?:collection )?|collection |dbid=|coll\. ?){num}(?!\d)")
-    return re.compile(re.escape(num))
+        return re.compile(rf"(?i)(?:ancestry[- ]?(?:collection )?|collection |dbid=|coll\. ?){re.escape(num)}(?!\d)")
+    if kind == "gallica":
+        return re.compile(rf"(?i){re.escape(num)}")
+    if kind == "findagrave":
+        return re.compile(rf"(?i)(?:find ?a ?grave|memorial|fag)[- #:]*{re.escape(num)}(?!\d)")
+    if kind == "cote":
+        # Match '4E128' or '4 E 128'
+        m = re.match(r"^(\d+)([A-Z]+)(.*)$", num)
+        if m:
+            return re.compile(rf"(?i)\b{m.group(1)}\s*{m.group(2)}\s*{re.escape(m.group(3))}\b")
+    return re.compile(re.escape(num), re.I)
 
 
 def keys_in_filename(name):
@@ -214,7 +268,7 @@ def keys_in_filename(name):
     if m:
         img = re.search(r"(?i)img0*(\d+)", name[m.end():]) or re.search(r"(?i)img0*(\d+)", name)
         out.append((("dgs", norm_num(m.group(1))), int(img.group(1)) if img else None))
-    m = re.search(r"(?i)film0*(\d{5,8})", name)
+    m = re.search(r"(?i)film0*(\d{5,9})", name)
     if m:
         img = re.search(r"(?i)img0*(\d+)", name)
         out.append((("film", norm_num(m.group(1))), int(img.group(1)) if img else None))
@@ -222,24 +276,48 @@ def keys_in_filename(name):
     if m:
         img = re.search(r"(?i)Bild0*(\d+)", name)
         out.append((("archion", m.group(1) or m.group(2) or m.group(3)), int(img.group(1)) if img else None))
-    m = re.search(r"(?i)Ancestry-(\d{3,5})(?!\d)", name)
+    m = re.search(r"(?i)Ancestry-?(\d{3,5})(?!\d)", name)
     if m:
-        img = re.search(r"(?i)img(\d+_0*(\d+))", name)
-        out.append((("ancestry", norm_num(m.group(1))), int(img.group(2)) if img else None))
+        img = re.search(r"(?i)img0*(\d{5,9})[-_]0*(\d+)", name)
+        if img:
+            out.append((("ancestry", norm_num(m.group(1))), int(img.group(2))))
+            out.append((("film", norm_num(img.group(1))), int(img.group(2))))
+        else:
+            img2 = re.search(r"(?i)(?:img|rec|p)0*(\d+)", name[m.end():])
+            out.append((("ancestry", norm_num(m.group(1))), int(img2.group(1)) if img2 else None))
+    else:
+        img_film = re.search(r"(?i)img0*(\d{7,9})[-_]0*(\d+)", name)
+        if img_film:
+            out.append((("film", norm_num(img_film.group(1))), int(img_film.group(2))))
+    m = re.search(r"(?i)(bpt6k[a-z0-9]+)", name)
+    if m:
+        pg = re.search(r"(?i)(?:[-_](?:f|p|vue|img)0*(\d+))", name[m.end():])
+        out.append((("gallica", m.group(1).lower()), int(pg.group(1)) if pg else None))
+    m = re.search(r"(?i)(vtls\d+)", name)
+    if m:
+        pg = re.search(r"(?i)(?:img|p)0*(\d+)", name[m.end():])
+        out.append((("nli", m.group(1).lower()), int(pg.group(1)) if pg else None))
+    m = re.search(r"(?i)(?:FAG|memorial|findagrave)-?(\d{5,11})(?!\d)", name)
+    if m:
+        out.append((("findagrave", norm_num(m.group(1))), None))
     return out
 
 
 TEXT_ID_PATTERNS = (
     ("dgs", re.compile(r"(?i)DGS[ #:]*0*(\d{6,9})")),
-    ("film", re.compile(r"(?i)\bfilm[ #:]*0*(\d{5,8})")),
+    ("film", re.compile(r"(?i)\bfilm[ #:]*0*(\d{5,9})")),
     ("archion", re.compile(r"(?i)Archion[- ,]*(?:viewer )?(\d{6})(?!\d)")),
     ("archion", re.compile(r"(?i)(?:viewer|Bestand) ?(\d{6})(?!\d)")),
     ("archion", re.compile(r"(?<![\d/])(\d{6})(?!\d)(?=,? Bild)")),
     ("archion?", re.compile(r"\((\d{6})\)")),
-    ("ancestry", re.compile(r"(?i)(?:Ancestry(?: collection)?|collection|dbid=)[ ]?(\d{3,5})(?!\d)")),
+    ("ancestry", re.compile(r"(?i)(?:Ancestry[- ]?(?:collection)?|collection|dbid=)[ ]?(\d{3,5})(?!\d)")),
+    ("gallica", re.compile(r"(?i)\b(bpt6k[a-z0-9]+)\b")),
+    ("nli", re.compile(r"(?i)\b(vtls\d+)\b")),
+    ("szukaj", re.compile(r"\b(\d{1,3}/\d+/0/[0-9._-]+/\d+)\b")),
+    ("findagrave", re.compile(r"(?i)(?:Find a Grave(?: memorial)?|FAG)[ #:]*(\d{5,11})(?!\d)")),
 )
 
-RANGE_RE = re.compile(r"(?i)\b(?:images?|imgs?|img|Bild(?:er)?|pages?|pp?\.)\s*0*(\d{1,4})(?!\d)(?:\s*(?:-|–|to|and)\s*0*(\d{1,4})(?!\d))?")
+RANGE_RE = re.compile(r"(?i)\b(?:images?|imgs?|img|Bild(?:er)?|vues?|skan|pages?|pp?\.|f)\s*0*(\d{1,5})(?!\d)(?:\s*(?:-|–|to|and)\s*0*(\d{1,5})(?!\d))?")
 
 
 def ids_in_text(text):
@@ -251,8 +329,69 @@ def ids_in_text(text):
                 continue
             kind = "archion"
         for m in pat.finditer(text):
-            out.append(((kind, norm_num(m.group(1)) if kind != "archion" else m.group(1)), m.start()))
+            val = m.group(1)
+            if kind in ("dgs", "film", "ancestry", "findagrave"):
+                val = norm_num(val)
+            elif kind in ("gallica", "nli"):
+                val = val.lower()
+            out.append(((kind, val), m.start()))
     return out
+
+
+def crosswalk_map(corpus=()):
+    """Map each key (kind, num) to equivalent keys from project.json 'crosswalk' and 7-9 digit film<->DGS."""
+    adj = defaultdict(set)
+    for group in cfg.CONFIG.get("crosswalk") or []:
+        parsed = []
+        for item in group:
+            try:
+                pk = parse_key(str(item))
+                parsed.append((pk[0], pk[1]))
+            except SystemExit:
+                continue
+        for a in parsed:
+            for b in parsed:
+                if a != b:
+                    adj[a].add(b)
+    # Auto-discover explicit pairings in sources-index.md table rows where one DGS and one film/Ancestry appear.
+    for path, lines, _c, _f in corpus:
+        if path != "sources-index.md":
+            continue
+        for line in lines:
+            if not line.startswith("|"):
+                continue
+            found = list({k for k, _ in ids_in_text(line)})
+            dgs_keys = [k for k in found if k[0] == "dgs"]
+            film_keys = [k for k in found if k[0] == "film"]
+            if len(dgs_keys) == 1 and len(film_keys) == 1:
+                adj[dgs_keys[0]].add(film_keys[0])
+                adj[film_keys[0]].add(dgs_keys[0])
+    return adj
+
+
+def expand_crosswalk(keys, key_ranges, corpus=()):
+    """Expand keys with crosswalk equivalents and automatic 7-9 digit DGS<->film pairs."""
+    adj = crosswalk_map(corpus)
+    out_keys = list(keys)
+    out_ranges = dict(key_ranges)
+    added = []
+    queue = list(keys)
+    seen = set(keys)
+    while queue:
+        k = queue.pop(0)
+        equivs = set(adj.get(k, ()))
+        if k[0] in ("dgs", "film") and 7 <= len(k[1]) <= 9 and k[1].isdigit():
+            other = ("film" if k[0] == "dgs" else "dgs", k[1])
+            equivs.add(other)
+        for eq in sorted(equivs):
+            if eq not in seen:
+                seen.add(eq)
+                out_keys.append(eq)
+                added.append((k, eq))
+                if k in out_ranges and eq not in out_ranges and eq[0] in ("dgs", "film"):
+                    out_ranges[eq] = out_ranges[k]
+                queue.append(eq)
+    return out_keys, out_ranges, added
 
 
 # ---------------------------------------------------------------- corpus
@@ -309,17 +448,128 @@ def line_date(line, fallback):
     return m.group(1) if m else fallback
 
 
-def load_corpus():
+def _unquoted_words(lines):
+    """Count capitalized words outside quoted Prior work blocks, for fast sound-alike lookup."""
+    counts = Counter()
+    quoted = False
+    for line in lines:
+        if quoted:
+            if line.startswith("End of prior work."):
+                quoted = False
+            continue
+        if BLOCK_RE.match(line):
+            quoted = True
+            continue
+        counts.update(WORD_RE.findall(line))
+    return counts
+
+
+def _cache_db_path():
+    return os.path.join(PROJECT, "scratch", "prior_work.sqlite")
+
+
+def load_corpus(rebuild_cache=False):
+    files = corpus_files()
+    use_cache = len(files) >= 40 or os.environ.get("PRIOR_WORK_CACHE") == "1"
+    if not use_cache:
+        out = []
+        for f in files:
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read().splitlines()
+                cased = [fold_case(l) for l in lines]
+                out.append((rel(f), lines, cased, [c.lower() for c in cased]))
+            except OSError:
+                continue
+        return out
+
+    db_path = _cache_db_path()
+    conn = None
+    cached_rows = {}
+    try:
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        conn = sqlite3.connect(db_path, timeout=5.0)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS file_cache ("
+            "relpath TEXT PRIMARY KEY, mtime_ns INTEGER, size INTEGER, "
+            "raw_z BLOB, cased_z BLOB, words_json TEXT)"
+        )
+        if rebuild_cache:
+            conn.execute("DELETE FROM file_cache")
+        else:
+            for rpath, mtime_ns, size, raw_z, cased_z, words_json in conn.execute(
+                "SELECT relpath, mtime_ns, size, raw_z, cased_z, words_json FROM file_cache"
+            ):
+                cached_rows[rpath] = (mtime_ns, size, raw_z, cased_z, words_json)
+    except sqlite3.Error:
+        conn = None
+
     out = []
-    for f in corpus_files():
+    word_totals = Counter()
+    updates = []
+    live_paths = set()
+    for f in files:
+        rpath = rel(f)
+        live_paths.add(rpath)
         try:
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                lines = fh.read().splitlines()
-            cased = [fold_case(l) for l in lines]
-            out.append((rel(f), lines, cased, [c.lower() for c in cased]))
+            st = os.stat(f)
         except OSError:
             continue
+        hit = cached_rows.get(rpath)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            raw_text = zlib.decompress(hit[2]).decode("utf-8")
+            cased_text = zlib.decompress(hit[3]).decode("utf-8")
+            lines = raw_text.splitlines()
+            cased = cased_text.splitlines()
+            folded = cased_text.lower().splitlines()
+            out.append((rpath, lines, cased, folded))
+            if hit[4]:
+                word_totals.update(json.loads(hit[4]))
+            continue
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                raw_text = fh.read()
+        except OSError:
+            continue
+        lines = raw_text.splitlines()
+        cased = [fold_case(l) for l in lines]
+        cased_text = "\n".join(cased)
+        folded = cased_text.lower().splitlines()
+        wcounts = _unquoted_words(lines)
+        word_totals.update(wcounts)
+        out.append((rpath, lines, cased, folded))
+        if conn is not None:
+            updates.append((
+                rpath,
+                st.st_mtime_ns,
+                st.st_size,
+                zlib.compress(raw_text.encode("utf-8"), 1),
+                zlib.compress(cased_text.encode("utf-8"), 1),
+                json.dumps(wcounts, separators=(",", ":")),
+            ))
+
+    if conn is not None:
+        try:
+            stale_paths = [p for p in cached_rows if p not in live_paths]
+            if stale_paths:
+                conn.executemany("DELETE FROM file_cache WHERE relpath = ?", [(p,) for p in stale_paths])
+            if updates:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO file_cache (relpath, mtime_ns, size, raw_z, cased_z, words_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    updates,
+                )
+            if stale_paths or updates or rebuild_cache:
+                conn.commit()
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    load_corpus.last_word_totals = word_totals
     return out
+
+
+load_corpus.last_word_totals = None
 
 
 # ---------------------------------------------------------------- query expansion
@@ -392,10 +642,13 @@ def sound_alikes(names, corpus, image_list, limit=12):
         return []
     counts = Counter()
     known = {fold(n) for n in names}
-    words = Counter()
-    for _, lines, _c, _f in corpus:
-        for line in lines:
-            words.update(WORD_RE.findall(line))
+    cached_words = getattr(load_corpus, "last_word_totals", None)
+    if cached_words:
+        words = cached_words
+    else:
+        words = Counter()
+        for _, lines, _c, _f in corpus:
+            words.update(_unquoted_words(lines))
     for w, n in words.items():
         c = koelner(w)
         if c in codes and _initial(w) in codes[c] and fold(w) not in known:
@@ -423,12 +676,13 @@ def word_like(terms, corpus):
     out = set()
     for t in terms:
         f = fold_case(t)
+        sub = f[1:].lower()
         low = re.compile(rf"(?<![A-Za-z]){re.escape(f.lower())}s?(?![A-Za-z])")
         cap = re.compile(rf"(?<![A-Za-z]){re.escape(f[:1].upper() + f[1:])}s?(?![A-Za-z])")
         nl = nc = 0
-        for _, _l, cased, _f in corpus:
-            for c in cased:
-                if f[1:].lower() in c.lower():
+        for _, _l, cased, folded in corpus:
+            for c, fl in zip(cased, folded):
+                if sub in fl:
                     nl += len(low.findall(c))
                     nc += len(cap.findall(c))
         if nl > nc:
@@ -470,8 +724,9 @@ def place_keys(places, corpus, image_list):
                 start = fl.find(pf)
                 while start != -1:
                     window = line[start:start + len(place) + 120]
-                    for k, _ in ids_in_text(window):
-                        found[k] += 1
+                    if any(ch.isdigit() for ch in window):
+                        for k, _ in ids_in_text(window):
+                            found[k] += 1
                     start = fl.find(pf, start + 1)
     return [k for k, _ in found.most_common()]
 
@@ -492,14 +747,19 @@ def years_in(line):
 
 
 def search(q, corpus, image_list):
-    res = {"saved": [], "registers": defaultdict(lambda: {"mentions": 0, "ranges": [], "coverage": []}),
+    res = {"saved": [], "registers": defaultdict(lambda: {"mentions": 0, "ranges": [], "coverage": [], "snippets": []}),
            "text": defaultdict(list), "sounds": {}, "saved_sound": [], "coverage": []}
     nre = name_regex(q["names"], q.get("wordlike", ()))
     sre = name_regex(q["sounds"])
+    n_subs = tuple(sorted({fold_case(t).lower()[:4] for t in q["names"] if len(t) >= 3}))
+    s_subs = tuple(sorted({fold_case(t).lower()[:4] for t in q["sounds"] if len(t) >= 3}))
     idre = re.compile("|".join(re.escape(i) for i in q["ids"])) if q["ids"] else None
+    id_subs = tuple(q["ids"])
     places = [fold(p) for p in q["places"]]
-    all_keys = q["keys"] + [k for k in q["place_keys"] if k not in q["keys"]]
-    kres = [(k, key_regex(k), k[1] if k[0] != "ark" else k[1][:12]) for k in all_keys]
+    target_key_set = set(q["keys"])
+    target_kres = [(k, key_regex(k), k[1] if k[0] != "ark" else k[1][:12]) for k in q["keys"]]
+    place_kres = [(k, key_regex(k), k[1] if k[0] != "ark" else k[1][:12])
+                  for k in q["place_keys"][:40] if k not in target_key_set]
     y0, y1 = q["years"] or (None, None)
 
     # saved images
@@ -543,12 +803,12 @@ def search(q, corpus, image_list):
                 quoted = True
                 continue
             score, pos, why = 0, None, []
-            m = nre.search(fc) if nre else None
+            m = nre.search(fc) if (nre and any(sub in fl for sub in n_subs)) else None
             if m:
                 score += 2
                 pos = m.start()
                 why.append("name")
-            elif sre:
+            elif sre and any(sub in fl for sub in s_subs):
                 m = sre.search(fc)
                 if m:
                     score += 1
@@ -556,17 +816,16 @@ def search(q, corpus, image_list):
                     why.append("sound-alike")
                     word = re.match(r"[A-Za-z]+", fc[m.start():]).group(0).lower()
                     res["sounds"].setdefault(word, []).append((line_date(line, fdate), path, n, snippet(line, m.start(), 200)))
-            if idre:
+            if idre and "@" in line and any(i in line for i in id_subs):
                 m = idre.search(line)
                 if m:
                     score += 3
                     pos = m.start() if pos is None else pos
                     why.append("id")
             key_hit = False
-            for k, kre, needle in kres:
+            active_kres = target_kres + place_kres if score > 0 else target_kres
+            for k, kre, needle in active_kres:
                 if needle not in line:
-                    continue
-                if k not in q["keys"] and score == 0:
                     continue
                 km = kre.search(line)
                 if not km:
@@ -576,13 +835,15 @@ def search(q, corpus, image_list):
                 reg["mentions"] += 1
                 if COVERAGE_RE.match(line):
                     reg["coverage"].append((path, n, line.strip(), fdate))
+                elif len(reg["snippets"]) < 6:
+                    reg["snippets"].append((path, n, snippet(line, km.start(), 220), line_date(line, fdate)))
                 tail = line[km.end():km.end() + 200]
                 for r in RANGE_RE.finditer(tail):
                     a = int(r.group(1))
                     b = int(r.group(2)) if r.group(2) else a
                     reg["ranges"].append((a, b, path, n, line_date(line, fdate)))
                     break
-                if k in q["keys"]:
+                if k in target_key_set:
                     score += 3
                     pos = km.start() if pos is None else pos
                     why.append("key")
@@ -680,20 +941,44 @@ def report(q, res, people, caps):
         say("  also ordinary words, so matched only after a given name or in a file name: " + ", ".join(sorted(q["wordlike"])))
     if q["sounds"]:
         say("  sound-alikes found in the corpus (Koelner Phonetik; check each): " + ", ".join(q["sounds"]))
+    if q.get("crosswalk_added"):
+        say("  crosswalk equivalents also searched: " +
+            ", ".join(f"{key_label(a)} -> {key_label(b)}" for a, b in q["crosswalk_added"]))
+    if q.get("cards"):
+        say("")
+        say("Person & disambiguation card (from tree.ged; do not revive withdrawn claims or confuse contemporaries)")
+        out.extend("  " + cl for cl in q["cards"])
     if q["place_keys"]:
         pk = [key_label(k) for k in q["place_keys"]]
         cap = caps["keys"]
         say(f"  identifiers tied to {', '.join(q['places'])}: " + ", ".join(pk[:cap]) +
             (f" ... and {len(pk) - cap} more (--full)" if cap and len(pk) > cap else ""))
 
-    saved = sorted(res["saved"], key=lambda s: (not s[3], s[4]), reverse=False)
+    places_f = [fold(p) for p in q["places"]]
+    y0, y1 = q["years"] or (None, None)
+
+    def _saved_priority(item):
+        p, k, _img, by_key, d = item
+        bp = fold(os.path.basename(p))
+        in_place = any(pl in bp for pl in places_f) if places_f else False
+        in_year = False
+        if y0 is not None:
+            ym = re.match(r"(1[5-9]\d\d|20\d\d)", os.path.basename(p))
+            if ym and y0 <= int(ym.group(1)) <= y1:
+                in_year = True
+        return (not by_key, not in_place, not in_year, d)
+
+    saved = sorted(res["saved"], key=_saved_priority)
     say("")
     say(f"Saved images ({len(saved)}, crops not listed): do not fetch these again unless the brief says re-read")
     groups = defaultdict(list)
-    for p, k, img, by_key, d in saved:
+    key_best_rank = {}
+    for rank, (p, k, img, by_key, d) in enumerate(saved):
         groups[k].append((img, p))
+        if k not in key_best_rank:
+            key_best_rank[k] = rank
     lines = []
-    for k in sorted(groups, key=lambda k: (k is None, key_label(k) if k else "")):
+    for k in sorted(groups, key=lambda k: (key_best_rank.get(k, 999999), k is None, key_label(k) if k else "")):
         items = sorted(groups[k], key=lambda x: (x[0] is None, x[0] or 0))
         if k:
             imgs = sorted({i for i, _ in items if i is not None})
@@ -713,11 +998,15 @@ def report(q, res, people, caps):
     if res["sounds"]:
         say("")
         say("Sound-alike spellings: where each appears (newest first). Add real variants to surname_variants in project.json")
-        for word, occ in sorted(res["sounds"].items(), key=lambda kv: -len(kv[1])):
+        sw_items = sorted(res["sounds"].items(), key=lambda kv: -len(kv[1]))
+        sw_cap = caps.get("sounds_words", 0)
+        for word, occ in (sw_items[:sw_cap] if sw_cap else sw_items):
             occ = sorted(occ, reverse=True)
             say(f"  {word} ({len(occ)} lines)")
             for d, path, n, snip in occ[: caps["lines_per_file"] or None]:
                 say(f"    {path}:{n}: {snip}")
+        if sw_cap and len(sw_items) > sw_cap:
+            say(f"  ... and {len(sw_items) - sw_cap} more sound-alike words (--full)")
 
     ss = res["saved_sound"]
     if ss:
@@ -741,10 +1030,17 @@ def report(q, res, people, caps):
     for k in ordered[:cap] if cap else ordered:
         v = regs[k]
         say(f"  {key_label(k)}: {v['mentions']} lines")
-        for c in v["coverage"]:
+        rcov_cap = caps.get("reg_cov", 0)
+        rcovs = v["coverage"][:rcov_cap] if rcov_cap else v["coverage"]
+        for c in rcovs:
             say(f"    {c[2]}  ({c[0]}:{c[1]})")
+        if rcov_cap and len(v["coverage"]) > rcov_cap:
+            say(f"    ... and {len(v['coverage']) - rcov_cap} more Coverage: lines")
         for r in fmt_ranges(v["ranges"], caps["ranges"]):
             say("    range " + r)
+        if k in q["keys"] or (not v["coverage"] and not v["ranges"]):
+            for spath, sn, ssnip, _sd in v.get("snippets", [])[:3]:
+                say(f"    line: {ssnip}  ({spath}:{sn})")
     if cap and len(ordered) > cap:
         say(f"  ... and {len(ordered) - cap} more identifiers (--full)")
 
@@ -780,12 +1076,14 @@ def report(q, res, people, caps):
     return out
 
 
-CAPS = {"default": dict(keys=15, saved=60, files_per_key=4, registers=12, ranges=6, text_files=25, lines_per_file=3,
-                        rest_names=40, cited=25, coverage=60),
-        "brief": dict(keys=10, saved=40, files_per_key=3, registers=8, ranges=5, text_files=15, lines_per_file=2,
-                      rest_names=25, cited=15, coverage=30),
-        "full": dict(keys=0, saved=0, files_per_key=0, registers=0, ranges=0, text_files=0, lines_per_file=0,
-                     rest_names=0, cited=0, coverage=0)}
+CAPS = {"default": dict(keys=15, saved=60, files_per_key=4, registers=12, ranges=6, reg_cov=10, sounds_words=0,
+                        text_files=25, lines_per_file=3, rest_names=40, cited=25, coverage=60),
+        "brief": dict(keys=6, saved=12, files_per_key=2, registers=4, ranges=3, reg_cov=2, sounds_words=2,
+                      text_files=5, lines_per_file=1, rest_names=6, cited=4, coverage=10),
+        "stamp": dict(keys=5, saved=10, files_per_key=2, registers=4, ranges=2, reg_cov=2, sounds_words=2,
+                      text_files=4, lines_per_file=1, rest_names=5, cited=4, coverage=8),
+        "full": dict(keys=0, saved=0, files_per_key=0, registers=0, ranges=0, reg_cov=0, sounds_words=0,
+                     text_files=0, lines_per_file=0, rest_names=0, cited=0, coverage=0)}
 
 
 # ---------------------------------------------------------------- stale lists
@@ -982,6 +1280,9 @@ def check_plan(path, corpus, image_list):
             say(f"    ... and {len(reg['coverage']) - 8} more Coverage: lines (--key {key_label(k).replace(' ', '')})")
         for r in fmt_ranges(reg["ranges"], 5):
             say("    range " + r)
+        if not reg["coverage"] and not reg["ranges"]:
+            for spath, sn, ssnip, _sd in reg.get("snippets", [])[:3]:
+                say(f"    line: {ssnip}  ({spath}:{sn})")
     if not keys:
         say("  none")
 
@@ -1104,6 +1405,160 @@ def check_plans():
     return notes
 
 
+# ---------------------------------------------------------------- person cards & brief stamp
+
+def _event_summary(lines, tags):
+    for i, (_, raw) in enumerate(lines):
+        m = re.match(r"^1 (\S+)", raw)
+        if not m or m.group(1) not in tags:
+            continue
+        tag = m.group(1)
+        dt, pl = "", ""
+        for _, sub in lines[i + 1:]:
+            if re.match(r"^1 ", sub):
+                break
+            if sub.startswith("2 DATE "):
+                dt = sub[7:].strip()
+            elif sub.startswith("2 PLAC "):
+                pl = sub[7:].strip()
+        if dt or pl:
+            short_pl = ", ".join(p.strip() for p in pl.split(",")[:2]) if pl else ""
+            return f"{tag.lower()} {dt}" + (f" ({short_pl})" if short_pl else "")
+    return ""
+
+
+def _first_year_in_rec(lines):
+    for _, raw in lines:
+        if raw.startswith("2 DATE "):
+            m = re.search(r"\b(1[4-9]\d\d|20\d\d)\b", raw)
+            if m:
+                return int(m.group(1))
+    return None
+
+
+def build_person_cards(people):
+    """Compact vitals, spouses, parent-link grade, withdrawn claims, and same-surname rivals."""
+    if not people:
+        return []
+    import person
+    all_recs = person.load()
+    # Index all INDI records by folded surname for contemporary/homonym lookup.
+    by_surn = defaultdict(list)
+    for oid, rec in all_recs.items():
+        if not rec.get("lines") or not rec["lines"][0][1].endswith("INDI"):
+            continue
+        nm = next((l[7:].strip() for _, l in rec["lines"] if l.startswith("1 NAME ")), "?")
+        yr = _first_year_in_rec(rec["lines"])
+        ev = _event_summary(rec["lines"], ("BIRT", "CHR", "DEAT"))
+        for s in expand_names(surnames_of(rec)):
+            by_surn[fold(s)].append((oid, nm, yr, ev))
+
+    cards = []
+    for pid, rec in people.items():
+        lines = rec["lines"]
+        nm = next((l[7:].strip() for _, l in lines if l.startswith("1 NAME ")), "?")
+        birt = _event_summary(lines, ("BIRT", "CHR", "BAPM"))
+        deat = _event_summary(lines, ("DEAT", "BURI"))
+        vitals = "; ".join(x for x in (birt, deat) if x) or "dates unknown"
+        spouses = []
+        for _, raw in lines:
+            if raw.startswith("1 FAMS "):
+                fid = raw[7:].strip()
+                frec = all_recs.get(fid)
+                if not frec:
+                    continue
+                marr = _event_summary(frec["lines"], ("MARR",))
+                for _, fl in frec["lines"]:
+                    if fl.startswith(("1 HUSB ", "1 WIFE ")):
+                        sid = fl[7:].strip()
+                        if sid != pid and sid in all_recs:
+                            snm = next((l[7:].strip() for _, l in all_recs[sid]["lines"] if l.startswith("1 NAME ")), sid)
+                            spouses.append(f"{snm} ({sid})" + (f", {marr}" if marr else ""))
+        cards.append(f"{pid} {nm}: {vitals}" + (f" | spouses: {'; '.join(spouses[:3])}" if spouses else ""))
+        for _, raw in lines:
+            if raw.startswith("1 NOTE Parents:"):
+                txt = raw[7:].strip()
+                cards.append("  " + (txt if len(txt) <= 200 else txt[:197] + "..."))
+                break
+        for _, raw in lines:
+            if raw.startswith("1 NOTE ") and re.search(
+                r"(?i)\b(?:Withdrawn:|Removed relatives|not the same person|disproved|do not confuse)\b", raw
+            ):
+                txt = raw[7:].strip()
+                cards.append("  CAUTION: " + (txt if len(txt) <= 220 else txt[:217] + "..."))
+        my_yr = _first_year_in_rec(lines)
+        rivals = []
+        seen_r = {pid}
+        for s in expand_names(surnames_of(rec)):
+            for oid, onm, oyr, oev in by_surn.get(fold(s), ()):
+                if oid in seen_r:
+                    continue
+                if my_yr and oyr and abs(my_yr - oyr) > 30:
+                    continue
+                seen_r.add(oid)
+                rivals.append(f"{oid} {onm}" + (f" [{oev}]" if oev else ""))
+        if rivals:
+            cards.append("  Same-surname contemporaries in tree (check identity): " + "; ".join(rivals[:5])
+                         + (f" (+{len(rivals) - 5} more)" if len(rivals) > 5 else ""))
+    return cards
+
+
+def stamp_brief_file(path, cli_args, corpus, image_list):
+    """Read brief at path, compute compact target-scoped prior work + person card, and write stamp in place."""
+    raw = open(path, encoding="utf-8").read()
+    m = BLOCK_RE.search(raw)
+    if m:
+        end_idx = raw.find("\nEnd of prior work.", m.end())
+        if end_idx != -1:
+            end_idx += len("\nEnd of prior work.")
+            if end_idx < len(raw) and raw[end_idx] == "\n":
+                end_idx += 1
+        else:
+            end_idx = len(raw)
+        body = raw[:m.start()] + raw[end_idx:]
+    else:
+        body = raw
+
+    ids = []
+    for pid in list(cli_args.person) + BRIEF_ID_RE.findall(body):
+        if pid not in ids:
+            ids.append(pid)
+    auto_keys = list(cli_args.key)
+    for (kind, val), _pos in ids_in_text(body):
+        spec = {"dgs": f"DGS{val.zfill(9)}", "film": f"film{val}", "archion": val,
+                "ancestry": f"Ancestry{val}", "gallica": val, "nli": val,
+                "szukaj": val, "findagrave": f"findagrave:{val}"}.get(kind)
+        if spec and spec not in auto_keys:
+            auto_keys.append(spec)
+    ns = argparse.Namespace(
+        person=ids, surname=list(cli_args.surname), place=list(cli_args.place),
+        key=auto_keys[:8], year=cli_args.year, no_sound=cli_args.no_sound,
+    )
+    if not (ns.person or ns.surname or ns.place or ns.key):
+        raise SystemExit(f"prior_work --stamp-brief: {path} names no @I...@ person and no record identifier; "
+                         "put @I...@ on line 1 or pass --key.")
+    q, people = build_query(ns, corpus, image_list)
+    q["cards"] = build_person_cards(people)
+    res = search(q, corpus, image_list)
+    lines = report(q, res, people, CAPS["stamp"])
+    hits = len(res["saved"]) + sum(len(v) for v in res["text"].values())
+    block = "\n".join([
+        f"Prior work (tools/prior_work.py, {date.today().isoformat()}, {hits} hits): {q['label']}",
+        "Read this before starting. Do not fetch a saved image again or re-read a range listed here unless this brief says re-read.",
+        *lines,
+        "End of prior work.",
+    ]) + "\n"
+    # Place stamp right after first paragraph/header line if replacing or inserting.
+    if m:
+        updated = raw[:m.start()] + block + raw[end_idx:]
+    else:
+        stripped = body.rstrip("\n")
+        updated = stripped + "\n\n" + block
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(updated)
+    return block
+
+
 # ---------------------------------------------------------------- main
 
 def build_query(a, corpus, image_list):
@@ -1116,7 +1571,10 @@ def build_query(a, corpus, image_list):
     names = expand_names(names)
     sounds = sound_alikes(names, corpus, image_list) if names and not a.no_sound else []
     keys = [parse_key(k) for k in a.key]
-    pkeys = [k for k in place_keys(a.place, corpus, image_list) if k not in [(x[0], x[1]) for x in keys]] if a.place else []
+    base_keys = [(k[0], k[1]) for k in keys]
+    base_ranges = {(k[0], k[1]): k[2] for k in keys}
+    exp_keys, exp_ranges, xwalk_added = expand_crosswalk(base_keys, base_ranges, corpus)
+    pkeys = [k for k in place_keys(a.place, corpus, image_list) if k not in exp_keys] if a.place else []
     years = None
     if a.year:
         y = a.year.split("-")
@@ -1127,7 +1585,7 @@ def build_query(a, corpus, image_list):
     if a.year:
         parts.append(f"--year {a.year}")
     q = dict(ids=list(people), names=names, sounds=sounds, places=a.place, wordlike=word_like(names, corpus),
-             keys=[(k[0], k[1]) for k in keys], key_ranges={(k[0], k[1]): k[2] for k in keys},
+             keys=exp_keys, key_ranges=exp_ranges, crosswalk_added=xwalk_added,
              place_keys=pkeys, years=years, label=" ".join(parts))
     return q, people
 
@@ -1141,6 +1599,8 @@ def main(argv=None):
     ap.add_argument("--year", help="year or range, e.g. 1784-1795; ranks lines in range first")
     ap.add_argument("--full", action="store_true", help="print every hit")
     ap.add_argument("--brief-block", action="store_true", help="print the block to paste into a brief")
+    ap.add_argument("--stamp-brief", metavar="FILE", help="write compact Prior work + Person Card stamp into FILE in place")
+    ap.add_argument("--rebuild-cache", action="store_true", help="rebuild scratch/prior_work.sqlite from scratch")
     ap.add_argument("--no-sound", action="store_true", help="skip the sound-alike search")
     ap.add_argument("--stale", action="store_true", help="list open items naming an image already saved")
     ap.add_argument("--check-brief", metavar="FILE", help="check a brief file as the hook does; exit 1 if it may not go")
@@ -1164,8 +1624,12 @@ def main(argv=None):
             print("prior_work --check-plans: every recent plan carries a 'Prior work checked' line.")
         return 0
 
-    corpus = load_corpus()
+    corpus = load_corpus(rebuild_cache=a.rebuild_cache)
     image_list = image_paths()
+    if a.stamp_brief:
+        block = stamp_brief_file(a.stamp_brief, a, corpus, image_list)
+        print(f"prior_work: stamped {a.stamp_brief} ({len(block)} chars)")
+        return 0
     if a.check_plan:
         lines, problems = check_plan(a.check_plan, corpus, image_list)
         print("\n".join(lines))
@@ -1183,6 +1647,8 @@ def main(argv=None):
         ap.error("give at least one --person, --surname, --place or --key")
 
     q, people = build_query(a, corpus, image_list)
+    if a.brief_block and people:
+        q["cards"] = build_person_cards(people)
     res = search(q, corpus, image_list)
     caps = CAPS["full" if a.full else "brief" if a.brief_block else "default"]
     if a.coverage:

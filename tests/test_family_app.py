@@ -117,7 +117,7 @@ class AppCase(unittest.TestCase):
                 os.environ.pop(k, None)
         self.mod = self.load_module()
         self.sent = []
-        p = mock.patch.object(self.mod, "send_email", side_effect=lambda to, subject, text: self.sent.append((to, subject, text)))
+        p = mock.patch.object(self.mod, "send_email", side_effect=lambda to, subject, text: (self.sent.append((to, subject, text)), True)[1])
         p.start()
         self.addCleanup(p.stop)
         self.clients = []

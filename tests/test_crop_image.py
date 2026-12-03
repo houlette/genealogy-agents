@@ -135,6 +135,29 @@ class CropTests(unittest.TestCase):
         self.assertEqual(p.returncode, 1)
         self.assertIn('Source image not found', p.stderr)
 
+    def test_verify_rejects_blank_or_tiny_crop_and_accepts_inked_crop(self):
+        # Solid red crop (50x50, stddev=0) fails --verify on both size and contrast.
+        err = io.StringIO()
+        with mock.patch('sys.stderr', err), self.assertRaises(SystemExit) as cm:
+            self.run_main('--box', '0', '0', '50', '50', '--verify')
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn('longest side is 50 px', err.getvalue())
+        self.assertIn('contrast stddev', err.getvalue())
+
+        # Create an 800x300 page with dark ink lines and verify + preview.
+        big_src = os.path.join(self.tmp.name, 'page.png')
+        page = Image.new('RGB', (900, 400), (245, 240, 230))
+        for y in range(60, 260, 25):
+            page.paste((20, 20, 20), (80, y, 820, y + 6))
+        page.save(big_src)
+        preview = os.path.join(self.tmp.name, 'preview.jpg')
+        buf = io.StringIO()
+        with mock.patch('sys.argv', ['crop_image.py', big_src, self.dst, '--box', '50', '40', '850', '290',
+                                     '--verify', '--preview', preview]), mock.patch('sys.stdout', buf):
+            crop_image.main()
+        self.assertIn('Verified crop: 800x250 px', buf.getvalue())
+        self.assertTrue(os.path.exists(preview))
+
 
 if __name__ == '__main__':
     unittest.main()
