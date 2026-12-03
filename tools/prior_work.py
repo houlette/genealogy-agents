@@ -317,7 +317,7 @@ TEXT_ID_PATTERNS = (
     ("findagrave", re.compile(r"(?i)(?:Find a Grave(?: memorial)?|FAG)[ #:]*(\d{5,11})(?!\d)")),
 )
 
-RANGE_RE = re.compile(r"(?i)\b(?:images?|imgs?|img|Bild(?:er)?|vues?|skan|pages?|pp?\.|f)\s*0*(\d{1,5})(?!\d)(?:\s*(?:-|–|to|and)\s*0*(\d{1,5})(?!\d))?")
+RANGE_RE = re.compile(r"(?i)\b(?:images?|imgs?|img|Bild(?:er)?|vues?|skan|pages?|pp?\.)\s*0*(\d{1,5})(?!\d)(?:\s*(?:-|–|to|and)\s*0*(\d{1,5})(?!\d))?")
 
 
 def ids_in_text(text):
@@ -1088,6 +1088,21 @@ CAPS = {"default": dict(keys=15, saved=60, files_per_key=4, registers=12, ranges
 
 # ---------------------------------------------------------------- stale lists
 
+def _stale_acknowledged(full_line, pos):
+    """True when an open item already notes that the saved image/range was saved or intentionally partial."""
+    low = full_line.lower()
+    if any(p in low for p in (
+        "housekeeping:", "needs no action", "under the 17 nov rule",
+        "death is answered", "reads done", "in part, superseded", "superseded, no longer needed",
+    )):
+        return True
+    window = low[max(0, pos - 80):min(len(low), pos + 240)]
+    return any(p in window for p in (
+        "is saved", "are saved", "are now saved", "are all saved",
+        "read in full and saved", "retried and closed", "retried and completed",
+    ))
+
+
 def stale(corpus, image_list):
     """Open lists (failed retrievals, open task rows) that name an image already saved."""
     saved = defaultdict(list)
@@ -1103,14 +1118,22 @@ def stale(corpus, image_list):
         for n, line in enumerate(lines, 1):
             if line.startswith("#"):
                 section = line
-            if path == "open-questions.md" and "retry" not in section.lower():
+            if path == "open-questions.md" and (
+                "retry" not in section.lower() or "since retried" in section.lower()
+            ):
                 continue
             if path == "tasks.md" and (not line.startswith("|") or re.search(r"(?i)\|\s*done\b", line)):
                 continue
-            found = sorted(ids_in_text(line), key=lambda x: x[1])
+            if _stale_acknowledged(line, 0) and path == "tasks.md":
+                continue
+            # For tasks.md, check only the Task and Sources columns, not the Status history log.
+            scan_text = "|".join(line.split("|")[:3]) if path == "tasks.md" else line
+            found = sorted(ids_in_text(scan_text), key=lambda x: x[1])
             for i, (k, pos) in enumerate(found):
+                if path == "open-questions.md" and _stale_acknowledged(line, pos):
+                    continue
                 end = found[i + 1][1] if i + 1 < len(found) else pos + 160
-                tail = line[pos:min(end, pos + 160)]
+                tail = scan_text[pos:min(end, pos + 160)]
                 for r in RANGE_RE.finditer(tail):
                     lo = int(r.group(1))
                     hi = int(r.group(2)) if r.group(2) else lo

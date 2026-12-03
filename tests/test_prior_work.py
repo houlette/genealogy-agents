@@ -159,6 +159,11 @@ class SearchTest(unittest.TestCase):
         r = run(self.tmp, "--stale")
         self.assertIn("open-questions.md:5 lists DGS 001234567 image 240 as open, but 1 of 1 are saved", r.stdout)
         self.assertNotIn("open-questions.md:9", r.stdout)
+        # Once acknowledged with housekeeping or saved note, --stale stops nagging on it.
+        with open(os.path.join(self.tmp, "open-questions.md"), "w", encoding="utf-8") as f:
+            f.write(OPEN_Q.replace("(timeout).", "(timeout). (housekeeping: image 240 is saved; 242 stays open.)"))
+        r2 = run(self.tmp, "--stale")
+        self.assertIn("no open item names an image already saved", r2.stdout)
 
     def test_brief_block_header(self):
         r = run(self.tmp, "--person", "@I1@", "--brief-block")
