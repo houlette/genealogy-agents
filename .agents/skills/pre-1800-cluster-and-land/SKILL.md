@@ -39,3 +39,18 @@ In German, Polish, French, and Irish parishes, godparents (`Paten` / `Gevattern`
 ## 4. Prioritizing ancestor weight
 
 Check `python3 tools/frontier.py --weights` before choosing between a deep 16th-century sweep and a shaky 18th/19th-century bridge link. Upgrading a `hypothesis` or `probable` link at generation 5 or 6 protects dozens of upstream ancestor slots at once, whereas adding generation 13 above an uncorroborated generation-6 `hypothesis` multiplies downstream risk.
+
+## 5. Community-wide execution and shared-source discipline
+
+When multiple ancestral lines intermarried inside one county, parish network, or rural settlement (`communities` in `project.json`), searching shared unindexed volumes one surname at a time multiplies page loads and misses neighbor and sponsor ties:
+
+- **Sweep shared volumes across all cluster surnames in one pass:**
+  - Before stepping any microfilm or digitized volume, run `python3 tools/film_ocr.py coverage --key <DGS_OR_CALL_NO>` and `python3 tools/film_ocr.py search --key <DGS_OR_CALL_NO> --community <slug>` so previously visited frames in `scratch/film_ocr.sqlite` are queried locally first.
+  - When scanning a shared register, court docket, equity minute book, or tax roll with `tools/browser_bridge/recipes/fs_film_scan.py`, pass `--key <DGS>` and `--community <slug>` so every visited frame is persisted once and checked against all variant spellings in the community.
+  - For multi-page church-book typescripts, communicant lists, or tax rolls saved locally, build a line-level table with `python3 tools/tabular_index.py build` and inspect cross-family witness and sponsor pairs with `query --co-occurrences`.
+- **Harvest free local finding aids before blind microfilm stepping:**
+  - Check county library vertical files or surname folders, state archive land-grant warrant and survey shucks, published register indexes, and historical-society abstract series first as lead indexes, then pull the cited original folio or loose file to verify.
+- **Exhaust local parcel remainders and co-heir divisions before upstream origin sweeps:**
+  - Maintain a structured ledger (`python3 tools/community_ledger.py summary|homonyms|overlap|check`) for the cluster. When a parent tract of `N` acres has only `M < N` acres accounted for in later conveyances, trace the missing `N - M` remainder forward through tax lists, unindexed release deeds, and partition dockets before launching multi-worker searches across upstream colonies, states, or provinces for a common name.
+  - For wives and mothers whose marriage records omit parents, search **co-heir and `et al.` conveyances**, partition petitions, dower releases, and estate distributions indexed under their **husbands' names** (who routinely received or released shares in right of their wives) rather than searching birth records for a maiden name in isolation.
+  - Once `community_ledger.py homonyms` shows a same-name contemporary of overlapping age in the same district, stop re-arguing pre-1850 census tick-mark columns to separate them; use land boundaries, signatures vs marks, tax-company persistence, and estate distributions instead.

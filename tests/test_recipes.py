@@ -122,6 +122,33 @@ class FsFilmScanTests(unittest.TestCase):
         self.assertIn("duplicate SHA-256", summary["halted"])
         self.assertFalse(os.path.exists(img2))
 
+    def test_persists_frames_to_film_ocr_db_and_tracks_hits_by_term(self):
+        import film_ocr
+        db_path = os.path.join(self.tmp.name, "film_ocr.sqlite")
+        term_map, rx = film_ocr.build_term_matcher(
+            community={"surnames": ["Trexler", "Benson"]}, expand_variants=False
+        )
+        states = [
+            {"ok": True},
+            {"url": "https://www.familysearch.org/ark:/61903/3:1:A", "shown_image": "5", "text": "Henderson Benson bound"},
+            {"ok": True},
+            {"url": "https://www.familysearch.org/ark:/61903/3:1:B", "shown_image": "6", "text": "Peter Trexler and Levin Benson"},
+        ]
+        with mock.patch.object(client, "claim", return_value=7), \
+                mock.patch.object(client, "evaluate", side_effect=states), \
+                mock.patch.object(client, "release"):
+            summary = fs_film_scan.scan_range(
+                "https://www.familysearch.org/ark:/61903/3:1:A",
+                5, 6, os.path.join(self.tmp.name, "scan_out"),
+                match_re=rx, sleep_fn=lambda _: None,
+                source_key="DGS007640160", index_db=db_path, term_map=term_map,
+            )
+        self.assertEqual(summary["hits"], [5, 6])
+        self.assertEqual(summary["hits_by_term"], {"Benson": [5, 6], "Trexler": [6]})
+        cov = film_ocr.coverage_summary(db_path, key="DGS007640160")
+        self.assertEqual(cov[0]["frames"], 2)
+        self.assertEqual(cov[0]["spans"], "5-6")
+
 
 @unittest.skipIf(Image is None, "Pillow missing")
 class AncestryFilmStripTests(unittest.TestCase):

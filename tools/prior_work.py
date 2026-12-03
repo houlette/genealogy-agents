@@ -83,6 +83,14 @@ PLAN_NAME_RE = re.compile(r"(?i)(?:^|[-_. ])plan(?:[-_. ]|$)")
 PLAN_STAMP_RE = re.compile(r"Prior work checked \(tools/prior_work\.py --check-plan, (\d{4}-\d{2}-\d{2})\): *(.*)")
 BOOK_RE = re.compile(r"\b(?:[Bb]ook|Bk\.?|[Vv]ol\.?|[Vv]olume|[Bb]and|[Ll]iber)\s+([A-Z]{1,2}|\d{1,3})\b"
                      r"(?:,?\s*(?:pp?\.|pages?|S\.|fol\.)\s*(\d{1,4}))?")
+JUR_STOPWORDS = {
+    "deed", "deeds", "will", "wills", "estate", "estates", "court", "orphans", "orphan",
+    "division", "divisions", "record", "records", "index", "indexes", "minute", "minutes",
+    "order", "orders", "register", "registers", "tax", "probate", "guardian", "guardians",
+    "account", "accounts", "docket", "dockets", "abstract", "abstracts", "series", "item",
+    "the", "and", "from", "into", "under", "see", "also", "in", "of", "for", "at", "on", "to",
+    "county", "parish", "township", "district", "kreiskirchenamt", "kirchenbuch", "amtsgericht",
+}
 OPEN_CLAIM_RE = re.compile(
     r"(?i)\b(?:not (?:yet |been |yet been )?(?:opened|read|searched|saved|checked|seen|consulted|used|done|started|tried)"
     r"|unopened|unread|unsearched|untouched|unexamined|never (?:been )?(?:opened|read|searched|consulted|used|checked)"
@@ -163,6 +171,106 @@ def koelner(word):
             out.append(ch)
     s = "".join(out)
     return s[:1] + s[1:].replace("0", "") if s else ""
+
+
+@lru_cache(maxsize=None)
+def cross_skeletons(word):
+    """Cross-linguistic surname skeletons catching clerk anglicizations and prefix/suffix shifts.
+
+    Supplements Koelner Phonetik for migrant communities where German, French, Slavic, or Gaelic
+    names shifted across languages (Drechsler/Trexler, Biehler/Peeler, Eckel/Agle/Eagle,
+    Eddleman/Adleman, Ribelin/Reiblen/Robling, Kearney/Cairnie, Ketchey/Kitchey, Hodge/Hodges,
+    Pool/Vanpool). Returns a frozenset of namespaced skeleton keys ('xs:...', 'stem:...').
+    """
+    raw = re.sub("[^a-z]", "", fold(word))
+    if len(raw) < 3:
+        return frozenset()
+    out = set()
+    stems = [raw]
+    for pref in ("vander", "van", "von", "mac", "mc"):
+        if raw.startswith(pref) and len(raw) - len(pref) >= 4:
+            stem = raw[len(pref):]
+            stems.append(stem)
+            out.add("stem:" + stem.rstrip("e"))
+    if len(raw) >= 4 and raw in ("pool", "poole", "pohl"):
+        out.add("stem:pool")
+
+    for w in stems:
+        s = w
+        # Normalize initial consonant/vowel clusters that commonly cross initial-letter boundaries
+        if s.startswith(("pf", "ph", "v")):
+            s = "f" + s[2 if s.startswith(("pf", "ph")) else 1:]
+        elif s.startswith(("dr", "thr")):
+            s = "tr" + s[3 if s.startswith("thr") else 2:]
+        elif s.startswith("qu"):
+            s = "k" + s[2:]
+        elif s.startswith("c") and len(s) > 1 and s[1] in "aoulr":
+            s = "k" + s[1:]
+        elif re.match(r"^(?:ea|ae|ai|ei|ey|a|e)(?:ck|k|g|dd?l|tl)", s):
+            s = "e" + re.sub(r"^(?:ea|ae|ai|ei|ey|a|e)", "", s, count=1)
+
+        # Normalize diminutive/participial endings (-ling/-lin/-len/-lein -> ln)
+        s = re.sub(r"l(?:ing|ein|in|en)$", "ln", s)
+
+        # Multi-character internal replacements before single-letter mapping
+        for pat, rep in (
+            ("sch", "Q"), ("tsch", "Q"), ("tch", "Q"), ("cz", "Q"), ("sz", "Q"), ("sh", "Q"),
+            ("chs", "X"), ("cks", "X"), ("ks", "X"), ("gs", "X"), ("x", "X"),
+            ("dg", "J"), ("dj", "J"),
+            ("pf", "F"), ("ph", "F"),
+            ("dt", "T"), ("th", "T"),
+            ("ck", "K"), ("qu", "K"),
+        ):
+            s = s.replace(pat, rep)
+
+        skel = []
+        for idx, ch in enumerate(s):
+            if ch in "QXJFTK":
+                code = ch
+            elif idx == 0 and ch in "aeiouy":
+                code = "E" if ch in "ae" else ch.upper()
+            elif idx == 0 and ch == "w":
+                code = "W"
+            elif idx == 0 and ch == "h":
+                code = "H"
+            elif ch in "aeiouyhw":
+                continue
+            elif ch in "bp":
+                code = "P"
+            elif ch in "dt":
+                code = "T"
+            elif ch in "fv":
+                code = "F"
+            elif ch in "gkq":
+                code = "K"
+            elif ch == "c":
+                nxt = s[idx + 1] if idx + 1 < len(s) else ""
+                code = "S" if nxt in "eiy" else "K"
+            elif ch in "sz":
+                code = "S"
+            elif ch == "j":
+                code = "J"
+            elif ch == "l":
+                code = "L"
+            elif ch == "m":
+                code = "M"
+            elif ch == "n":
+                code = "N"
+            elif ch == "r":
+                code = "R"
+            else:
+                continue
+            if not skel or skel[-1] != code:
+                skel.append(code)
+        sk = "".join(skel).replace("X", "KS").replace("Q", "SH")
+        if len(sk) >= 3 or (len(sk) == 2 and sk[0] in ("E", "H") and sk[1] in ("J", "S", "K") and len(w) >= 4):
+            out.add("xs:" + sk)
+            # Patronimic/plural final -s (e.g. Hodge/Hodges, Voelker/Voelkers)
+            if len(w) >= 5 and sk.endswith("S") and not sk.endswith("KS") and len(sk) >= 3:
+                trimmed = sk[:-1]
+                if len(trimmed) >= 3 or trimmed == "HJ":
+                    out.add("xs:" + trimmed)
+    return frozenset(out)
 
 
 # ---------------------------------------------------------------- identifiers
@@ -634,11 +742,13 @@ WORD_RE = re.compile(r"[A-ZÄÖÜ][A-Za-zäöüßÄÖÜéèàç]{2,}")
 
 def sound_alikes(names, corpus, image_list, limit=12):
     codes = defaultdict(set)
+    xs_codes = set()
     for n in names:
         c = koelner(n)
         if len(c.lstrip("0")) >= 3:
             codes[c].add(_initial(n))
-    if not codes:
+        xs_codes.update(cross_skeletons(n))
+    if not codes and not xs_codes:
         return []
     counts = Counter()
     known = {fold(n) for n in names}
@@ -649,14 +759,33 @@ def sound_alikes(names, corpus, image_list, limit=12):
         words = Counter()
         for _, lines, _c, _f in corpus:
             words.update(_unquoted_words(lines))
-    for w, n in words.items():
+    # Track lowercase occurrences so cross-skeleton matches skip common dictionary words
+    lower_words = Counter()
+    for _, _l, _c, folded in corpus[:80]:
+        for fl in folded:
+            for lw in re.findall(r"[a-z]{3,}", fl):
+                lower_words[lw] += 1
+
+    def _matches(w):
+        fw = fold(w)
+        if fw in known:
+            return False
         c = koelner(w)
-        if c in codes and _initial(w) in codes[c] and fold(w) not in known:
+        if c in codes and _initial(w) in codes[c]:
+            return True
+        if xs_codes and (cross_skeletons(w) & xs_codes):
+            # Reject common English words that appear lowercase more often than capitalized
+            if lower_words.get(fw, 0) > words.get(w, 0):
+                return False
+            return True
+        return False
+
+    for w, n in words.items():
+        if _matches(w):
             counts[w] += n
     for p in image_list:
         for w in WORD_RE.findall(os.path.basename(p)):
-            c = koelner(w)
-            if c in codes and _initial(w) in codes[c] and fold(w) not in known:
+            if _matches(w):
                 counts[w] += 1
     merged = Counter()
     for w, n in counts.items():
@@ -931,6 +1060,123 @@ def coverage_lines(res, cap, width=320):
     return out
 
 
+def _film_ocr_cached(key):
+    """Return sorted list of image numbers cached in scratch/film_ocr.sqlite for key, or []."""
+    db_path = os.path.join(PROJECT, "scratch", "film_ocr.sqlite")
+    if not os.path.exists(db_path):
+        return []
+    kind, val = key[0], key[1]
+    candidates = {f"{kind}:{val}"}
+    if kind == "dgs":
+        candidates.add(f"DGS{val.zfill(9)}")
+        candidates.add(f"dgs:{val.lstrip('0') or '0'}")
+    elif kind == "film":
+        candidates.add(f"film{val}")
+    elif kind == "archion":
+        candidates.add(f"Archion{val}")
+    elif kind == "ancestry":
+        candidates.add(f"Ancestry{val}")
+    try:
+        conn = sqlite3.connect(db_path, timeout=2.0)
+        try:
+            ph = ",".join("?" for _ in candidates)
+            rows = conn.execute(
+                f"SELECT DISTINCT image_num FROM pages WHERE source_key IN ({ph}) AND image_num IS NOT NULL",
+                tuple(candidates),
+            ).fetchall()
+            return sorted(int(r[0]) for r in rows if r[0] is not None)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+
+
+def _compact_int_spans(nums, max_spans=6):
+    if not nums:
+        return ""
+    spans = []
+    start = prev = nums[0]
+    for x in nums[1:]:
+        if x == prev + 1:
+            prev = x
+        else:
+            spans.append(f"{start}-{prev}" if start != prev else str(start))
+            start = prev = x
+    spans.append(f"{start}-{prev}" if start != prev else str(start))
+    if max_spans and len(spans) > max_spans:
+        return ", ".join(spans[:max_spans]) + f" (+{len(spans) - max_spans} more)"
+    return ", ".join(spans)
+
+
+def matching_communities(people, places, keys):
+    """Return configured communities from project.json matching queried people, places, or shared sources."""
+    comms = cfg.CONFIG.get("communities") or []
+    if not comms:
+        return []
+    q_places = {fold(p) for p in places if p}
+    for rec in people.values():
+        for _, raw in rec.get("lines", ()):
+            if raw.startswith("2 PLAC "):
+                for part in raw[7:].split(","):
+                    tok = fold(part.strip())
+                    if len(tok) >= 3:
+                        q_places.add(tok)
+    q_pids = set(people.keys())
+    q_surns = {fold(s) for rec in people.values() for s in surnames_of(rec)}
+    q_keys = set(keys)
+    matched = []
+    for c in comms:
+        c_pids = set(c.get("people") or ())
+        c_places = [fold(p) for p in (c.get("places") or ()) if p]
+        c_surns = {fold(s) for s in (c.get("surnames") or ()) if s}
+        c_keys = set()
+        for sk in c.get("shared_sources") or ():
+            try:
+                pk = parse_key(str(sk))
+                c_keys.add((pk[0], pk[1]))
+            except SystemExit:
+                continue
+        hit_pid = bool(q_pids & c_pids)
+        hit_key = bool(q_keys & c_keys)
+        hit_place = any(cp == qp or (len(cp) >= 5 and cp in qp) for cp in c_places for qp in q_places)
+        hit_surn = bool(q_surns & c_surns) if q_surns else True
+        if hit_pid or hit_key or (hit_place and (not people or hit_surn or not c_surns)):
+            matched.append(c)
+    return matched
+
+
+def _community_lines(comms):
+    lines = []
+    for c in comms[:2]:
+        nm = c.get("name") or c.get("id") or "community"
+        surns = c.get("surnames") or []
+        shared = c.get("shared_sources") or []
+        ledger = c.get("ledger") or ""
+        parts = [f"Community: {nm} ({len(surns)} surnames" + (f", ledger: {ledger}" if ledger else "") + ")."]
+        if shared:
+            parts.append("Shared sources: " + ", ".join(str(x) for x in shared[:6])
+                         + (f" (+{len(shared) - 6} more)" if len(shared) > 6 else "") + ".")
+        parts.append("Scan shared registers across all community surnames at once (--community "
+                     + str(c.get("id") or "") + ").")
+        lines.append(" ".join(parts))
+    return lines
+
+
+def _extract_book_jurisdiction(line, match_start, skip_names):
+    """Find a place/county word immediately preceding 'Book/Vol/Band/Liber' on line, or ''."""
+    prefix = line[max(0, match_start - 55):match_start]
+    # Keep only text after the last clause separator (; : | ( [)
+    prefix = re.split(r"[;:|(\[]", prefix)[-1]
+    tokens = re.findall(r"[A-ZÄÖÜ][A-Za-zäöüßÄÖÜ.-]{2,}", prefix)
+    candidates = []
+    for tok in tokens:
+        ft = fold(tok.rstrip("."))
+        if ft in JUR_STOPWORDS or ft in skip_names or len(ft) < 4:
+            continue
+        candidates.append(tok.rstrip("."))
+    return candidates[-1] if candidates else ""
+
+
 def report(q, res, people, caps):
     out = []
     say = out.append
@@ -940,10 +1186,13 @@ def report(q, res, people, caps):
     if q.get("wordlike"):
         say("  also ordinary words, so matched only after a given name or in a file name: " + ", ".join(sorted(q["wordlike"])))
     if q["sounds"]:
-        say("  sound-alikes found in the corpus (Koelner Phonetik; check each): " + ", ".join(q["sounds"]))
+        say("  sound-alikes found in the corpus (Koelner + cross-linguistic; check each): " + ", ".join(q["sounds"]))
     if q.get("crosswalk_added"):
         say("  crosswalk equivalents also searched: " +
             ", ".join(f"{key_label(a)} -> {key_label(b)}" for a, b in q["crosswalk_added"]))
+    comms = matching_communities(people, q["places"], q["keys"])
+    for cl in _community_lines(comms):
+        say("  " + cl)
     if q.get("cards"):
         say("")
         say("Person & disambiguation card (from tree.ged; do not revive withdrawn claims or confuse contemporaries)")
@@ -1029,7 +1278,10 @@ def report(q, res, people, caps):
     cap = caps["registers"]
     for k in ordered[:cap] if cap else ordered:
         v = regs[k]
-        say(f"  {key_label(k)}: {v['mentions']} lines")
+        ocr_imgs = _film_ocr_cached(k)
+        ocr_note = (f" | film_ocr.sqlite: {len(ocr_imgs)} frames cached ({_compact_int_spans(ocr_imgs, 4)})"
+                    if ocr_imgs else "")
+        say(f"  {key_label(k)}: {v['mentions']} lines{ocr_note}")
         rcov_cap = caps.get("reg_cov", 0)
         rcovs = v["coverage"][:rcov_cap] if rcov_cap else v["coverage"]
         for c in rcovs:
@@ -1272,6 +1524,8 @@ def check_plan(path, corpus, image_list):
         say("  names searched: " + ", ".join(q["names"]))
     if q["sounds"]:
         say("  sound-alikes in the corpus (not searched below; check each): " + ", ".join(q["sounds"]))
+    for cl in _community_lines(matching_communities(people, q["places"], q["keys"])):
+        say("  " + cl)
 
     # 1. identifiers
     say("")
@@ -1288,14 +1542,20 @@ def check_plan(path, corpus, image_list):
         saved = sorted(by_key.get(k, []), key=lambda x: (x[0] is None, x[0] or 0))
         imgs = sorted({i for i, _ in saved if i is not None})
         asked = ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in e["ranges"])
+        ocr_imgs = _film_ocr_cached(k)
         say(f"  {key_label(k)} (plan line{'s' if len(e['lines']) > 1 else ''} {', '.join(map(str, e['lines'][:6]))}"
             + (f"; the plan asks for images {asked}" if asked else "") + f"): {len(saved)} saved images"
             + (f" ({', '.join(map(str, imgs[:20]))}{' ...' if len(imgs) > 20 else ''})" if imgs else "")
-            + f", {len(reg['coverage'])} Coverage: lines, {reg['mentions']} lines in all")
+            + f", {len(reg['coverage'])} Coverage: lines, {reg['mentions']} lines in all"
+            + (f", {len(ocr_imgs)} frames in film_ocr.sqlite" if ocr_imgs else ""))
         for a_, b_ in e["ranges"]:
             have = [i for i in imgs if a_ <= i <= b_]
             if have:
                 say(f"    ALREADY SAVED in the range the plan asks for: images {', '.join(map(str, have[:20]))}")
+            ocr_have = [i for i in ocr_imgs if a_ <= i <= b_]
+            if ocr_have:
+                say(f"    OCR ALREADY CACHED in film_ocr.sqlite for requested range: {len(ocr_have)} frames "
+                    f"({_compact_int_spans(ocr_have, 5)}); query tools/film_ocr.py before stepping in browser")
         ours = lambda c: bool(nre and nre.search(fold_case(c[2])))      # lines naming these people first
         for c in sorted(reg["coverage"], key=lambda c: (ours(c), c[3]), reverse=True)[:8]:
             say(f"    {c[2][:320]}  ({c[0]}:{c[1]})")
@@ -1309,30 +1569,54 @@ def check_plan(path, corpus, image_list):
     if not keys:
         say("  none")
 
-    # 2. books and volumes
+    # 2. books and volumes (jurisdiction-aware when a county/place precedes Book/Vol)
     people_saved = [p for p, *_ in res["saved"]]
     text_hits = [(f, n, snip, d) for f, hits in res["text"].items() for _, n, snip, d, _ in hits]
+    skip_name_tokens = {fold(nm) for nm in q["names"]} | {
+        fold(tok) for rec in people.values() for _, l in rec["lines"]
+        if l.startswith("1 NAME ") for tok in re.findall(r"[A-Za-zÄÖÜäöüß]{3,}", l[7:])
+    }
     books = {}
+    known_jurs = {fold(p) for c in (cfg.CONFIG.get("communities") or ()) for p in (c.get("places") or ()) if len(p) >= 4}
+    for p in people_saved:
+        for m_cty in re.finditer(r"(?:deed|will|probate|minutes|estate|census)-(?:[A-Z]{2}-)?([A-Z][a-z]{3,})", os.path.basename(p)):
+            known_jurs.add(fold(m_cty.group(1)))
     for n, line in enumerate(plan_lines, 1):
         for m in BOOK_RE.finditer(line):
-            books.setdefault((m.group(1), m.group(2)), []).append(n)
+            jur = _extract_book_jurisdiction(line, m.start(), skip_name_tokens)
+            if jur:
+                known_jurs.add(fold(jur))
+            books.setdefault((jur, m.group(1), m.group(2)), []).append(n)
     say("")
     say(f"2. Books and volumes the plan names ({len(books)}): saved files and logged lines about these people "
-        "that name a book of the same number. The same number in another county or series is another book, so read the file names.")
+        "that name a book of the same number (filtered by jurisdiction when stated).")
     quiet = 0
-    for (vol, page), lns in books.items():
+    for (jur, vol, page), lns in books.items():
+        jur_f = fold(jur) if jur else ""
+        rival_jurs = {rj for rj in known_jurs if rj != jur_f and len(rj) >= 4} if jur_f else set()
+
+        def _same_jur(blob):
+            if not jur_f:
+                return True
+            fb = fold(blob)
+            if jur_f in fb:
+                return True
+            return not any(re.search(rf"(?<![a-z]){re.escape(rj)}(?![a-z])", fb) for rj in rival_jurs)
+
         fre = re.compile(rf"(?i)(?:Bk|Book|Vol|Band|Liber)[-_. ]?0*{re.escape(vol)}(?![A-Za-z0-9])")
         tre = re.compile(rf"(?:[Bb]ook|Bk\.?|[Vv]ol\.?|[Vv]olume|[Bb]and|[Ll]iber)\s+0*{re.escape(vol)}(?![A-Za-z0-9])"
                          + (rf"|(?<![\d/]){re.escape(vol)}/{page}(?!\d)" if page and vol.isdigit() else ""))
-        files = [p for p in people_saved if fre.search(os.path.basename(p))]
+        files = [p for p in people_saved if fre.search(os.path.basename(p)) and _same_jur(os.path.basename(p))]
         if page:
             exact = [p for p in files if re.search(rf"(?i)(?:p|pp|page)[-_. ]?0*{page}(?!\d)", os.path.basename(p))]
             files = exact + [p for p in files if p not in exact]
-        hits = sorted((h for h in text_hits if tre.search(h[2])), key=lambda h: h[3], reverse=True)
+        hits = sorted((h for h in text_hits if tre.search(h[2]) and _same_jur(h[0] + " " + h[2])),
+                      key=lambda h: h[3], reverse=True)
         if not files and not hits:
             quiet += 1
             continue
-        say(f"  Book {vol}" + (f" p. {page}" if page else "") + f" (plan line{'s' if len(lns) > 1 else ''} "
+        label_prefix = f"{jur} " if jur else ""
+        say(f"  {label_prefix}Book {vol}" + (f" p. {page}" if page else "") + f" (plan line{'s' if len(lns) > 1 else ''} "
             f"{', '.join(map(str, lns[:6]))}): {len(files)} saved files, {len(hits)} logged lines")
         for p in files[:4]:
             say(f"    saved: {p}")

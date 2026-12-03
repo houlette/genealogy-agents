@@ -506,6 +506,72 @@ class CacheCrosswalkAndStampTest(unittest.TestCase):
         self.assertEqual(hr.returncode, 0)
         self.assertEqual(hr.stdout.strip(), "")
 
+    def test_cross_linguistic_skeletons_catch_anglicized_shifts(self):
+        import prior_work
+        for a, b in (
+            ("Drechsler", "Trexler"),
+            ("Drexler", "Traxler"),
+            ("Biehler", "Peeler"),
+            ("Eckel", "Agle"),
+            ("Eagle", "Egle"),
+            ("Eddleman", "Adleman"),
+            ("Ribelin", "Robling"),
+            ("Riblin", "Reiblen"),
+            ("Kearney", "Cairnie"),
+            ("Ketchey", "Kitchey"),
+            ("Hodge", "Hodges"),
+            ("Pool", "Vanpool"),
+        ):
+            self.assertTrue(
+                prior_work.cross_skeletons(a) & prior_work.cross_skeletons(b),
+                f"expected overlap between {a} and {b}: {prior_work.cross_skeletons(a)} vs {prior_work.cross_skeletons(b)}",
+            )
+        self.assertFalse(prior_work.cross_skeletons("Weidel") & prior_work.cross_skeletons("Cattle"))
+        self.assertFalse(prior_work.cross_skeletons("Trexler") & prior_work.cross_skeletons("Miller"))
+
+    def test_check_plan_scopes_books_by_jurisdiction_and_reports_community_and_film_ocr(self):
+        import sqlite3
+        cfg_path = os.path.join(self.tmp, "project.json")
+        with open(cfg_path, encoding="utf-8") as fh:
+            conf = json.load(fh)
+        conf["communities"] = [{
+            "id": "rowan-cabarrus-nc",
+            "name": "Rowan and Cabarrus Counties, NC",
+            "places": ["Rowan", "Cabarrus"],
+            "surnames": ["Seyler"],
+            "people": ["@I1@"],
+            "shared_sources": ["DGS007654321"],
+            "ledger": "sources/community-ledger-rowan.json",
+        }]
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump(conf, fh)
+        with open(os.path.join(self.tmp, "sources/1814-deed-Rowan-Georg-Seyler-Bk20-p448.jpg"), "wb") as f:
+            f.write(b"x")
+        db_path = os.path.join(self.tmp, "scratch", "film_ocr.sqlite")
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE pages (source_key TEXT, image_num INTEGER, text TEXT)")
+        conn.executemany("INSERT INTO pages VALUES (?, ?, ?)", [
+            ("DGS007654321", 675, "Georg Seyler petition"),
+            ("DGS007654321", 676, "Commissioners appointed"),
+        ])
+        conn.commit()
+        conn.close()
+
+        plan_path = os.path.join(self.tmp, "sources/2026-12-03-seyler-search-plan.md")
+        with open(plan_path, "w", encoding="utf-8") as f:
+            f.write(
+                "People: @I1@ Georg Seyler.\n"
+                "Step 1: Cabarrus Book 20 p. 247 (not opened) and Rowan Book 20 p. 448.\n"
+                "Step 2: DGS 007654321 images 670-680.\n"
+            )
+        r = run(self.tmp, "--check-plan", plan_path)
+        self.assertEqual(r.returncode, 1)  # lacks stamp line
+        self.assertIn("Community: Rowan and Cabarrus Counties, NC", r.stdout)
+        self.assertIn("OCR ALREADY CACHED in film_ocr.sqlite for requested range: 2 frames (675-676)", r.stdout)
+        self.assertIn("Rowan Book 20 p. 448 (plan line 2): 1 saved files", r.stdout)
+        self.assertNotIn("Cabarrus Book 20 p. 247 (plan line 2): 1 saved files", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

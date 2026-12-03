@@ -11,6 +11,8 @@
     "downloads": "~/Downloads"
   },
   "surname_variants": [],
+  "crosswalk": [],
+  "communities": [],
   "briefs_glob": [
     "scratch/*/*brief*.md"
   ],

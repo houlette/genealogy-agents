@@ -12,7 +12,9 @@ Use this skill before calling `tools/transcribe.py`, dispatching an `argue` revi
 Bad crops (blank margins, neighboring entries, or low-resolution thumbnails) waste dual-model vision tokens and produce confident misreadings.
 
 1. Always save the full page first, then cut a tight crop around the complete entry (including marginalia, running year header if nearby, and signatures) using `python3 tools/crop_image.py <src> <dst> --box L T R B --verify` (add `--preview scratch/<agent>/preview.jpg` when coordinates are uncertain).
-2. `--verify` enforces `>= 700 px` on the longest side and non-blank ink variance. Visually inspect the crop once to confirm the target name is inside it and quote the entry's opening words in the sidecar `.md`.
+2. On tabular registers, pre-1850 census sheets, tax rolls, and multi-row church typescripts where the column headings or four-digit year sit at the top of the page and rows below use ditto marks or month-and-day only, pass `--header-rel L T R B` (or `--header-box L T R B`) to `crop_image.py`. It stitches the top-of-page header strip directly above the entry crop (separated by a thin rule) so blind readers never lose the column alignment or active year.
+3. `--verify` enforces `>= 700 px` on the longest side and non-blank ink variance. Visually inspect the crop once to confirm the target name is inside it and quote the entry's opening words in the sidecar `.md`.
+4. When working across multi-page tabular typescripts or registers saved locally, run `python3 tools/tabular_index.py build` so running four-digit year headers propagate automatically across ditto-marked lines before querying entries or sponsor co-occurrences.
 
 ## 2. Dual-vendor blind reading (`tools/transcribe.py`)
 

@@ -79,6 +79,17 @@ def main():
     if out_plans and "NOTE plan" in out_plans:
         print(out_plans)
 
+    # Step 7: community_ledger.py check (if any community ledgers exist in sources/)
+    if (ROOT / "tools" / "community_ledger.py").exists():
+        code_led, out_led = run_step("community_ledger", ["python3", "tools/community_ledger.py", "check"])
+        if code_led != 0:
+            if out_led:
+                print(out_led)
+            print("[FAIL] community_ledger.py check found errors.")
+            failed = True
+        elif out_led and "NOTE ledger:" in out_led:
+            print(out_led)
+
     if failed:
         sys.exit(1)
     else:

@@ -18,7 +18,9 @@
 - When downloading two or more images in one run, compare their SHA-256 digests (`fs_film_scan.py` does this automatically). If two different image numbers produce identical bytes, the viewer served a stale buffer; delete the duplicate and wait longer after navigation.
 - Distinguish item-level page numbers ("p. 117") from whole-film image numbers ("image 593 of 694") in every citation and `Coverage:` line.
 
-## Full-text search and image indexes
+## Full-text search, image indexes, and shared-film OCR cache
 
+- Before opening or stepping a FamilySearch film, check `python3 tools/film_ocr.py coverage --key DGS<9digits>` (which also checks `crosswalk` equivalents in `project.json`) and `python3 tools/film_ocr.py search --key DGS<9digits> --community <slug>` (or `--surname <Name>`) so pages visited in earlier runs are searched locally without spending new viewer requests.
+- When running `tools/browser_bridge/recipes/fs_film_scan.py`, always pass `--key DGS<9digits>` and, whenever the film serves an ancestral cluster configured in `project.json`, pass `--community <slug>` so every visited image's text is persisted in `scratch/film_ocr.sqlite` and matched against all surnames in that cluster on one pass.
 - Full-text search URL pattern: `https://www.familysearch.org/search/full-text/results?q.fullName=%2B"Peter Trexler"&q.text=%2BRowan`. Treat hits as high-value leads for deeds, court minutes, and loose estates, and treat misses as inconclusive because machine handwriting OCR misses faded Kurrent, Latin, and clerk hands.
-- The viewer's "Image Index" side panel screens indexed films fast (`fs_film_scan.py` captures `innerText` to `ocr.jsonl`), but unindexed pages and omitted entries are common, and father/child roles are sometimes swapped.
+- The viewer's "Image Index" side panel screens indexed films fast (`fs_film_scan.py` captures `innerText` to `ocr.jsonl` and `scratch/film_ocr.sqlite`), but unindexed pages and omitted entries are common, and father/child roles are sometimes swapped.

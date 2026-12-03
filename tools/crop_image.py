@@ -7,6 +7,9 @@ Usage:
 
     # Relative coordinates (0.0 to 1.0):
     python3 tools/crop_image.py sources/input.jpg sources/output-crop.jpg --rel 0.1 0.2 0.8 0.6
+
+    # Tabular register / census row with stitched page column/year header strip:
+    python3 tools/crop_image.py sources/page.jpg sources/row-crop.jpg --rel 0.02 0.72 0.98 0.84 --header-rel 0.02 0.04 0.98 0.14
 """
 import argparse
 import math
@@ -36,11 +39,13 @@ def verify_crop(im, min_side=700, min_std=4.0):
     return problems, longest, stddev
 
 
-def save_preview(src_im, box, preview_path, max_dim=1000):
-    """Save a downscaled copy of src_im with a red rectangle showing box."""
+def save_preview(src_im, box, preview_path, max_dim=1000, header_box=None):
+    """Save a downscaled copy of src_im with red rectangle showing box (and blue for header_box)."""
     annotated = src_im.convert("RGB")
     draw = ImageDraw.Draw(annotated)
     width = max(3, max(annotated.size) // 400)
+    if header_box:
+        draw.rectangle(header_box, outline=(30, 90, 220), width=width)
     draw.rectangle(box, outline=(220, 20, 20), width=width)
     if max(annotated.size) > max_dim:
         scale = max_dim / float(max(annotated.size))
@@ -52,6 +57,39 @@ def save_preview(src_im, box, preview_path, max_dim=1000):
     return out
 
 
+def _clamp_box(raw_box, is_rel, w, h):
+    if is_rel:
+        r_l, r_t, r_r, r_b = raw_box
+        left, top, right, bottom = int(r_l * w), int(r_t * h), int(r_r * w), int(r_b * h)
+    else:
+        left, top, right, bottom = raw_box
+    left = max(0, min(left, w - 1))
+    top = max(0, min(top, h - 1))
+    right = max(left + 1, min(right, w))
+    bottom = max(top + 1, min(bottom, h))
+    return (left, top, right, bottom)
+
+
+def stitch_header(header_im, entry_im, divider_px=3):
+    """Stack header_im above entry_im with a thin dark divider rule, matching widths."""
+    target_w = max(header_im.width, entry_im.width)
+    if header_im.width != target_w:
+        new_h = max(1, int(round(header_im.height * (target_w / float(header_im.width)))))
+        header_im = header_im.resize((target_w, new_h))
+    if entry_im.width != target_w:
+        new_h = max(1, int(round(entry_im.height * (target_w / float(entry_im.width)))))
+        entry_im = entry_im.resize((target_w, new_h))
+    mode = "RGB" if (header_im.mode != entry_im.mode or header_im.mode not in ("RGB", "L")) else header_im.mode
+    h_conv = header_im.convert(mode)
+    e_conv = entry_im.convert(mode)
+    div_color = 80 if mode == "L" else (80, 80, 80)
+    total_h = h_conv.height + divider_px + e_conv.height
+    combined = Image.new(mode, (target_w, total_h), div_color)
+    combined.paste(h_conv, (0, 0))
+    combined.paste(e_conv, (0, h_conv.height + divider_px))
+    return combined
+
+
 def main():
     parser = argparse.ArgumentParser(description="Crop an image file to extract records or signatures.")
     parser.add_argument("src", help="Path to input image")
@@ -61,6 +99,11 @@ def main():
                        help="Pixel coordinates (left top right bottom)")
     group.add_argument("--rel", nargs=4, type=float, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
                        help="Relative fractions of image dimensions 0.0 to 1.0")
+    hgroup = parser.add_mutually_exclusive_group(required=False)
+    hgroup.add_argument("--header-box", nargs=4, type=int, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
+                        help="Optional pixel box for page column/year header to stitch above the entry crop")
+    hgroup.add_argument("--header-rel", nargs=4, type=float, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
+                        help="Optional relative 0.0..1.0 box for page column/year header to stitch above the entry crop")
     parser.add_argument("--verify", action="store_true",
                         help="Fail (exit 2) if crop longest side < --min-side or crop has near-zero ink contrast")
     parser.add_argument("--min-side", type=int, default=700,
@@ -78,29 +121,21 @@ def main():
 
     with Image.open(src_path) as im:
         w, h = im.size
-        if args.box:
-            left, top, right, bottom = args.box
-        else:
-            r_l, r_t, r_r, r_b = args.rel
-            left = int(r_l * w)
-            top = int(r_t * h)
-            right = int(r_r * w)
-            bottom = int(r_b * h)
-
-        # Bounds validation
-        left = max(0, min(left, w - 1))
-        top = max(0, min(top, h - 1))
-        right = max(left + 1, min(right, w))
-        bottom = max(top + 1, min(bottom, h))
-
-        cropped = im.crop((left, top, right, bottom))
+        entry_box = _clamp_box(args.box if args.box else args.rel, bool(args.rel), w, h)
+        cropped = im.crop(entry_box)
+        hdr_box = None
+        if args.header_box or args.header_rel:
+            hdr_box = _clamp_box(args.header_box if args.header_box else args.header_rel, bool(args.header_rel), w, h)
+            hdr_crop = im.crop(hdr_box)
+            cropped = stitch_header(hdr_crop, cropped)
         dst_path = Path(args.dst)
         dst_path.parent.mkdir(parents=True, exist_ok=True)
         cropped.save(dst_path, quality=95)
-        print(f"Saved crop: {dst_path} ({cropped.width}x{cropped.height} px, cropped from {w}x{h} px)")
+        hdr_note = " with header strip" if hdr_box else ""
+        print(f"Saved crop{hdr_note}: {dst_path} ({cropped.width}x{cropped.height} px, cropped from {w}x{h} px)")
 
         if args.preview:
-            prev = save_preview(im, (left, top, right, bottom), args.preview)
+            prev = save_preview(im, entry_box, args.preview, header_box=hdr_box)
             print(f"Saved preview: {prev}")
 
         if args.verify:

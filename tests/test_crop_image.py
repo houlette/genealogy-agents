@@ -158,6 +158,31 @@ class CropTests(unittest.TestCase):
         self.assertIn('Verified crop: 800x250 px', buf.getvalue())
         self.assertTrue(os.path.exists(preview))
 
+    def test_header_rel_stitches_header_strip_above_entry_crop(self):
+        # Top half green header, bottom half yellow entry row
+        page_path = os.path.join(self.tmp.name, 'tabular.png')
+        im = Image.new('RGB', (200, 100), (240, 240, 0))
+        im.paste((0, 180, 0), (0, 0, 200, 20))
+        im.save(page_path)
+        preview = os.path.join(self.tmp.name, 'tabular_prev.jpg')
+        buf = io.StringIO()
+        with mock.patch('sys.argv', [
+            'crop_image.py', page_path, self.dst,
+            '--rel', '0.0', '0.7', '1.0', '0.9',
+            '--header-rel', '0.0', '0.0', '1.0', '0.15',
+            '--preview', preview,
+        ]), mock.patch('sys.stdout', buf):
+            crop_image.main()
+        self.assertIn('Saved crop with header strip:', buf.getvalue())
+        with Image.open(self.dst) as out_im:
+            # 15px header + 3px divider + 20px entry = 38px tall
+            self.assertEqual(out_im.size, (200, 38))
+            rgb = out_im.convert('RGB')
+            self.assertEqual(rgb.getpixel((10, 5)), (0, 180, 0))      # top header pixel
+            self.assertEqual(rgb.getpixel((10, 16)), (80, 80, 80))    # divider pixel
+            self.assertEqual(rgb.getpixel((10, 30)), (240, 240, 0))   # bottom entry pixel
+        self.assertTrue(os.path.exists(preview))
+
 
 if __name__ == '__main__':
     unittest.main()
