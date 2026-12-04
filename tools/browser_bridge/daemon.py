@@ -96,6 +96,17 @@ BACKOFF_UNTIL = 0.0
 # there while a dead catalogue site stalled every agent's calls.
 BACKOFF_REASON = 'approval'
 CHROME_STATE = 'not yet connected'
+# The last tool call that timed out while the connection was up: (time, tool,
+# agent). chrome-devtools-mcp runs its tools one at a time, and a call the
+# bridge gave up on can keep running in Chrome after the cancel, so the next
+# calls of every agent queue behind it. On 4 December 2026 a take_screenshot
+# of a background Ancestry tab hung twice; each time the next agent's
+# list_pages timed out behind it, and that timeout was read as 'Chrome is
+# hanging' and stopped every agent for 120 s. Within STUCK_WINDOW seconds of
+# such a timeout, a list_pages timeout is charged to the stuck call and does
+# not start the shared backoff.
+STUCK_CALL = None
+STUCK_WINDOW = int(os.environ.get('BRIDGE_STUCK_WINDOW', 150))
 # A site is checked outside the browser before a tab is opened or sent to it;
 # a host that does not answer at all is refused, since a page that never loads
 # blocks the one connection all agents share. Any HTTP status counts as an
@@ -267,8 +278,20 @@ def check_reachable(url, payload):
 CONNECT_FAILURE_MARKS = ('waiting for the browser connection', 'Could not connect to Chrome')
 
 
+class StuckBehind(RuntimeError):
+    pass
+
+
+def stuck_call():
+    """The recent timed-out call others may be queued behind, or None."""
+    sc = STUCK_CALL
+    if sc and time.time() - sc[0] < STUCK_WINDOW:
+        return sc
+    return None
+
+
 def call_tool(name, args, timeout=30):
-    global BACKOFF_UNTIL, BACKOFF_REASON, CHROME_STATE
+    global BACKOFF_UNTIL, BACKOFF_REASON, CHROME_STATE, STUCK_CALL
     wait = BACKOFF_UNTIL - time.time()
     if wait > 0 and BACKOFF_REASON == 'busy':
         raise ChromeNotConnected(
@@ -288,6 +311,21 @@ def call_tool(name, args, timeout=30):
     except (TimeoutError, RuntimeError) as e:
         if isinstance(e, TimeoutError) or any(m in str(e) for m in CONNECT_FAILURE_MARKS):
             refused = any(m in str(e) for m in CONNECT_FAILURE_MARKS)
+            me = getattr(_REQ, 'agent', None)
+            prior = stuck_call()
+            if not refused and name == 'list_pages' and prior:
+                # Queued behind another call that timed out: that call is the
+                # likely cause, so do not stop every agent for it.
+                when, tool, who = prior
+                log(f'list_pages for {me} timed out behind {tool} of {who} '
+                    f'(timed out at {time.strftime("%H:%M:%S", time.localtime(when))}); no shared backoff')
+                raise StuckBehind(
+                    f'Chrome did not answer in time because a {tool} call by {who or "another agent"} '
+                    f'timed out at {time.strftime("%H:%M:%S", time.localtime(when))} and is probably still '
+                    'running in Chrome; every call waits behind it. Wait a minute and try once more; '
+                    'do not retry in a loop. This is a failed retrieval, not a search result.') from e
+            if not refused and name != 'list_pages':
+                STUCK_CALL = (time.time(), name, me)
             if name == 'list_pages' or refused:
                 BACKOFF_UNTIL = time.time() + CONNECT_BACKOFF
                 BACKOFF_REASON = 'approval' if refused else 'busy'
@@ -754,6 +792,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         _REQ.notes = []
+        _REQ.agent = None
         self._resp = (None, None)
         self._req_payload = {}
         t0 = time.time()
@@ -824,6 +863,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._send_json({'error': f'Bad request: {e}'}, 400)
             return
         agent = payload.get('agent') or None
+        _REQ.agent = agent
         self._req_payload = payload
 
         try:
@@ -923,9 +963,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
             elif self.path == '/screenshot':
                 page_id = self._page_for(payload, agent)
-                res = call_tool('take_screenshot', {'pageId': page_id,
-                                                    'filePath': payload.get('filePath'),
-                                                    'fullPage': payload.get('fullPage', False)})
+                t_shot = time.time()
+                try:
+                    res = call_tool('take_screenshot', {'pageId': page_id,
+                                                        'filePath': payload.get('filePath'),
+                                                        'fullPage': payload.get('fullPage', False)})
+                except TimeoutError as e:
+                    raise TimeoutError(
+                        f'{e}. A screenshot of a tab in the background can wait for a frame Chrome never '
+                        'draws, and it holds up every agent\'s calls while it runs. Do not take another '
+                        'screenshot of this tab; save the image with download_file, the site\'s image '
+                        'service or deep-zoom tiles instead (site-notes.md). This is a failed retrieval.') from e
+                log(f'screenshot for {agent} of tab {page_id} took {time.time() - t_shot:.1f} s')
                 self._send_json({'status': 'screenshot_taken', 'result': res})
 
             elif self.path == '/call_tool':
