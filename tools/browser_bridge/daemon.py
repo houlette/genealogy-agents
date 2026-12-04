@@ -987,7 +987,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                                                     target_url=args.get('url'))
                 elif name not in ('list_pages',):
                     raise ClaimError(f'{name} through /call_tool needs a pageId')
-                res = call_tool(name, args, timeout=payload.get('timeout', 30))
+                # list_pages is the first call after a restart, and MCP allows 60 s for the
+                # connection (the owner's Allow click); a 30 s limit read that wait as a hang.
+                res = call_tool(name, args, timeout=payload.get('timeout', 65 if name == 'list_pages' else 30))
                 if name == 'close_page':
                     CLAIMS.forget_page(args['pageId'])
                     log(f"closed tab {args['pageId']} by close_page from {agent}")
