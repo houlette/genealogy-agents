@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 if TOOLS_DIR not in sys.path:
@@ -50,6 +51,95 @@ def _year_from_filename(path):
     return int(m.group(1)) if m else None
 
 
+def _ocr_single_pdf_page(pdf_path, page_no, lang="eng", dpi=200):
+    """Render 1-based page_no of pdf_path and OCR it with Tesseract when available."""
+    if not shutil.which("tesseract"):
+        return ""
+    with tempfile.TemporaryDirectory() as tmpd:
+        png_path = os.path.join(tmpd, f"page_{page_no}.png")
+        rendered = False
+        try:
+            import fitz  # type: ignore
+            doc = fitz.open(pdf_path)
+            try:
+                if 1 <= page_no <= len(doc):
+                    pix = doc[page_no - 1].get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
+                    pix.save(png_path)
+                    rendered = os.path.exists(png_path)
+            finally:
+                doc.close()
+        except Exception:
+            rendered = False
+        if not rendered and shutil.which("pdftoppm"):
+            prefix = os.path.join(tmpd, "ppm")
+            r_ppm = subprocess.run(
+                ["pdftoppm", "-png", "-gray", "-r", str(dpi), "-f", str(page_no), "-l", str(page_no), pdf_path, prefix],
+                capture_output=True, text=True,
+            )
+            if r_ppm.returncode == 0:
+                cand = sorted(glob.glob(prefix + "*.png"))
+                if cand:
+                    png_path = cand[0]
+                    rendered = True
+        if not rendered:
+            return ""
+        res = subprocess.run(
+            ["tesseract", png_path, "stdout", "-l", lang, "--psm", "6"],
+            capture_output=True, text=True,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+
+def extract_pdf_pages(path, min_chars=40, ocr_sparse=False, lang="eng", dpi=200):
+    """Return ([(page_no, text), ...], unrecovered_sparse_pages, ocred_pages) for a PDF."""
+    raw_pages = None
+    if shutil.which("pdftotext"):
+        res = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, text=True)
+        if res.returncode == 0 and res.stdout != "":
+            parts = res.stdout.split("\f")
+            # pdftotext emits a trailing form-feed after the final page
+            if parts and parts[-1] == "":
+                parts = parts[:-1]
+            raw_pages = parts
+    if raw_pages is None:
+        try:
+            import pypdf  # type: ignore
+            reader = pypdf.PdfReader(path)
+            raw_pages = [(pg.extract_text() or "") for pg in reader.pages]
+        except Exception:
+            raw_pages = None
+    if raw_pages is None:
+        try:
+            import fitz  # type: ignore
+            doc = fitz.open(path)
+            try:
+                raw_pages = [pg.get_text("text") for pg in doc]
+            finally:
+                doc.close()
+        except Exception:
+            raw_pages = []
+
+    pages_out = []
+    unrecovered_sparse = []
+    ocred_pages = []
+    for idx, raw_txt in enumerate(raw_pages, 1):
+        txt = (raw_txt or "").strip()
+        non_space = len(re.sub(r"\s+", "", txt))
+        garbled = txt.count("\ufffd") > max(3, non_space // 5) if non_space else False
+        if non_space < min_chars or garbled:
+            if ocr_sparse:
+                ocr_txt = _ocr_single_pdf_page(path, idx, lang=lang, dpi=dpi)
+                if len(re.sub(r"\s+", "", ocr_txt)) >= max(5, non_space):
+                    txt = ocr_txt
+                    ocred_pages.append(idx)
+                else:
+                    unrecovered_sparse.append(idx)
+            else:
+                unrecovered_sparse.append(idx)
+        pages_out.append((idx, txt))
+    return pages_out, unrecovered_sparse, ocred_pages
+
+
 def read_source_text(path, lang="eng"):
     """Extract machine text from .ocr.txt, .txt, .md sidecar, .pdf, or image (via tesseract)."""
     low = path.lower()
@@ -67,16 +157,8 @@ def read_source_text(path, lang="eng"):
             return fh.read().strip()
 
     if low.endswith(".pdf"):
-        if shutil.which("pdftotext"):
-            res = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, text=True)
-            if res.returncode == 0 and res.stdout.strip():
-                return res.stdout.strip()
-        try:
-            import pypdf  # type: ignore
-            reader = pypdf.PdfReader(path)
-            return "\n".join((pg.extract_text() or "") for pg in reader.pages).strip()
-        except Exception:
-            return ""
+        pages, _, _ = extract_pdf_pages(path, min_chars=0, ocr_sparse=False, lang=lang)
+        return "\n".join(t for _, t in pages if t).strip()
 
     if low.endswith(IMAGE_EXTS):
         ocr_side = os.path.splitext(path)[0] + ".ocr.txt"
@@ -160,7 +242,7 @@ def _match_line_surnames(line, term_map, rx, skel_map):
 
 
 def build_tsv(inputs, out_tsv, community=None, surnames=(), source_key=None,
-              lang="eng", index_db=None, project_dir=None):
+              lang="eng", index_db=None, project_dir=None, ocr_sparse_pdf=False, min_pdf_chars=40):
     """Extract lines with running-year tracking into out_tsv (and optionally index_db)."""
     proj = project_dir or cfg.PROJECT_DIR
     seed_surns = list(surnames)
@@ -185,6 +267,8 @@ def build_tsv(inputs, out_tsv, community=None, surnames=(), source_key=None,
     rows_written = 0
     pages_read = 0
     ocr_batch = []
+    sparse_pdfs = []
+    ocred_pdfs = []
     running_year = None
 
     with open(out_tsv, "w", encoding="utf-8", newline="") as fh:
@@ -192,53 +276,74 @@ def build_tsv(inputs, out_tsv, community=None, surnames=(), source_key=None,
         writer.writerow(["source_file", "image_num", "inferred_year", "line_no", "matched_surnames", "text"])
 
         for fpath in inputs:
-            txt = read_source_text(fpath, lang=lang)
-            if not txt:
-                continue
-            pages_read += 1
             rel_f = os.path.relpath(fpath, proj).replace(os.sep, "/")
-            img_num = _extract_image_num(fpath)
             f_year = _year_from_filename(fpath)
             if f_year:
                 running_year = f_year
 
-            if index_db:
-                fk = pw.keys_in_filename(os.path.basename(fpath))
-                skey = (film_ocr.normalize_source_key(source_key) if source_key
-                        else (film_ocr.normalize_source_key(pw.key_label(fk[0][0]).replace(" ", "")) if fk
-                              else f"tabular:{os.path.basename(out_tsv)}"))
-                ocr_batch.append({
-                    "source_key": skey,
-                    "image_num": img_num or pages_read,
-                    "origin_file": rel_f,
-                    "text": txt,
-                })
+            if fpath.lower().endswith(".pdf"):
+                pdf_pages, sparse_pnos, ocred_pnos = extract_pdf_pages(
+                    fpath, min_chars=min_pdf_chars, ocr_sparse=ocr_sparse_pdf, lang=lang
+                )
+                if sparse_pnos:
+                    sparse_pdfs.append((rel_f, sparse_pnos))
+                if ocred_pnos:
+                    ocred_pdfs.append((rel_f, ocred_pnos))
+                page_units = [(pno, ptxt, os.path.basename(fpath)) for pno, ptxt in pdf_pages if ptxt]
+                if page_units:
+                    pages_read += len(page_units)
+            else:
+                txt = read_source_text(fpath, lang=lang)
+                if not txt:
+                    continue
+                pages_read += 1
+                page_units = [(_extract_image_num(fpath), txt, "")]
 
-            for line_no, raw_line in enumerate(txt.splitlines(), 1):
-                clean = raw_line.strip()
-                if not clean:
-                    continue
-                # Skip markdown provenance metadata lines in .md sidecars while reading transcript text
-                if fpath.lower().endswith(".md") and clean.startswith(("- **URL", "- **Saved", "- **Collection")):
-                    continue
-                yrs = [int(y) for y in YEAR_RE.findall(clean) if 1500 <= int(y) <= 1950]
-                if yrs:
-                    running_year = yrs[0]
-                matched = _match_line_surnames(clean, term_map, rx, skel_map)
-                writer.writerow([
-                    rel_f,
-                    str(img_num) if img_num else "",
-                    str(running_year) if running_year else "",
-                    str(line_no),
-                    ",".join(matched),
-                    clean,
-                ])
-                rows_written += 1
+            for img_num, txt, sub_k in page_units:
+                if index_db:
+                    fk = pw.keys_in_filename(os.path.basename(fpath))
+                    skey = (film_ocr.normalize_source_key(source_key) if source_key
+                            else (film_ocr.normalize_source_key(pw.key_label(fk[0][0]).replace(" ", "")) if fk
+                                  else f"tabular:{os.path.basename(out_tsv)}"))
+                    ocr_batch.append({
+                        "source_key": skey,
+                        "image_num": img_num or pages_read,
+                        "sub_key": sub_k,
+                        "origin_file": rel_f,
+                        "text": txt,
+                    })
+
+                for line_no, raw_line in enumerate(txt.splitlines(), 1):
+                    clean = raw_line.strip()
+                    if not clean:
+                        continue
+                    # Skip markdown provenance metadata lines in .md sidecars while reading transcript text
+                    if fpath.lower().endswith(".md") and clean.startswith(("- **URL", "- **Saved", "- **Collection")):
+                        continue
+                    yrs = [int(y) for y in YEAR_RE.findall(clean) if 1500 <= int(y) <= 1950]
+                    if yrs:
+                        running_year = yrs[0]
+                    matched = _match_line_surnames(clean, term_map, rx, skel_map)
+                    writer.writerow([
+                        rel_f,
+                        str(img_num) if img_num else "",
+                        str(running_year) if running_year else "",
+                        str(line_no),
+                        ",".join(matched),
+                        clean,
+                    ])
+                    rows_written += 1
 
     if index_db and ocr_batch:
         film_ocr.record_pages(index_db, ocr_batch)
 
-    return {"pages_read": pages_read, "rows_written": rows_written, "out": out_tsv}
+    return {
+        "pages_read": pages_read,
+        "rows_written": rows_written,
+        "out": out_tsv,
+        "sparse_pdfs": sparse_pdfs,
+        "ocred_pdfs": ocred_pdfs,
+    }
 
 
 def query_tsv(tsv_path, surnames=(), query_str="", community=None, year_range=None,
@@ -309,6 +414,10 @@ def main(argv=None):
     p_b.add_argument("--surname", action="append", default=[])
     p_b.add_argument("--key", default=None, help="Archive key when also indexing into film_ocr.sqlite")
     p_b.add_argument("--lang", default="eng", help="Tesseract language code (default: eng)")
+    p_b.add_argument("--ocr-sparse-pdf", action="store_true",
+                     help="Render and OCR sparse/image-only PDF pages (< --min-pdf-chars) via Tesseract")
+    p_b.add_argument("--min-pdf-chars", type=int, default=40,
+                     help="Minimum non-whitespace chars per PDF page before flagging as sparse/image-only (default: 40)")
     p_b.add_argument("--no-film-ocr", action="store_true", help="Skip indexing full pages into film_ocr.sqlite")
     p_b.add_argument("--db", default=None)
 
@@ -329,8 +438,25 @@ def main(argv=None):
         res = build_tsv(
             inputs, args.out, community=args.community, surnames=args.surname,
             source_key=args.key, lang=args.lang, index_db=db,
+            ocr_sparse_pdf=args.ocr_sparse_pdf, min_pdf_chars=args.min_pdf_chars,
         )
         print(f"tabular_index build: {res['pages_read']} source(s) -> {res['rows_written']} rows in {res['out']}")
+        if res.get("ocred_pdfs"):
+            n_ocred = sum(len(ps) for _, ps in res["ocred_pdfs"])
+            print(f"tabular_index ocr-sparse-pdf: OCR'd {n_ocred} sparse PDF page(s) across {len(res['ocred_pdfs'])} file(s)")
+        if res.get("sparse_pdfs"):
+            n_sparse = sum(len(ps) for _, ps in res["sparse_pdfs"])
+            msg_lines = [
+                f"WARNING tabular_index: {n_sparse} sparse/image-only PDF page(s) (<{args.min_pdf_chars} chars) "
+                f"across {len(res['sparse_pdfs'])} file(s) had little or no embedded text "
+                "(do not draw negative conclusions; re-run with --ocr-sparse-pdf to OCR them):"
+            ]
+            for rel_f, pnos in res["sparse_pdfs"][:10]:
+                shown = ", ".join(map(str, pnos[:12])) + (f" (+{len(pnos) - 12} more)" if len(pnos) > 12 else "")
+                msg_lines.append(f"  {rel_f}: pp. {shown}")
+            if len(res["sparse_pdfs"]) > 10:
+                msg_lines.append(f"  ... and {len(res['sparse_pdfs']) - 10} more PDF file(s)")
+            print("\n".join(msg_lines), file=sys.stderr)
         return 0
 
     if args.cmd == "query":

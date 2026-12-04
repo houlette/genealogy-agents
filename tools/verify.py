@@ -90,6 +90,12 @@ def main():
         elif out_led and "NOTE ledger:" in out_led:
             print(out_led)
 
+    # Step 8: film_ocr.py sync (harvest any newly created worker JSONL or .ocr.txt scans into scratch/film_ocr.sqlite)
+    if (ROOT / "tools" / "film_ocr.py").exists():
+        _code_focr, out_focr = run_step("film_ocr", ["python3", "tools/film_ocr.py", "sync", "--quiet"])
+        if out_focr:
+            print(out_focr)
+
     if failed:
         sys.exit(1)
     else:

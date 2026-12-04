@@ -572,6 +572,86 @@ class CacheCrosswalkAndStampTest(unittest.TestCase):
         self.assertIn("Rowan Book 20 p. 448 (plan line 2): 1 saved files", r.stdout)
         self.assertNotIn("Cabarrus Book 20 p. 247 (plan line 2): 1 saved files", r.stdout)
 
+    def test_stamp_brief_flags_death_jurisdiction_mismatch_and_surfaces_community_ledger(self):
+        # Add death in Bollinger County, Missouri to @I1@ Georg Seyler, plus a community ledger with an open rival and untraced parcel
+        with open(os.path.join(self.tmp, "tree.ged"), "w", encoding="utf-8") as f:
+            f.write(TREE.replace(
+                "1 DEAT\n2 DATE 1820",
+                "1 DEAT\n2 DATE 23 JAN 1864\n2 PLAC Bollinger County, Missouri, USA",
+            ))
+        cfg_path = os.path.join(self.tmp, "project.json")
+        conf = json.load(open(cfg_path, encoding="utf-8"))
+        conf["communities"] = [{
+            "id": "rowan-cabarrus-nc",
+            "name": "Rowan and Cabarrus Counties, NC",
+            "places": ["Rowan", "Cabarrus"],
+            "surnames": ["Seyler"],
+            "ledger": "sources/community-ledger-rowan.json",
+        }]
+        json.dump(conf, open(cfg_path, "w", encoding="utf-8"))
+        ledger = {
+            "community": "rowan-cabarrus-nc",
+            "measure_unit": "acres",
+            "candidates": [
+                {
+                    "id": "@I1@",
+                    "name": "Georg Seyler (Missouri migrant)",
+                    "surname": "Seyler",
+                    "status": "ancestor",
+                    "literacy": "mark:GS",
+                    "residence": "Dutch Buffalo Creek",
+                    "deciding_records": ["1838 Cabarrus gift deeds"],
+                },
+                {
+                    "id": "rival:georg-seyler-d1826",
+                    "name": "Georg Seyler Sr. (d. Feb 1826 Rowan)",
+                    "surname": "Seyler",
+                    "status": "rival_open",
+                    "death": "BEF FEB 1826",
+                    "literacy": "signs_kurrent",
+                    "residence": "Rowan County",
+                },
+            ],
+            "parcels": [
+                {
+                    "id": "seyler-546",
+                    "label": "546-acre Panther Creek tract",
+                    "owner": "@I1@",
+                    "measure": 546,
+                    "unit": "acres",
+                    "transfers": [{"date": "1813-05-10", "type": "gift_deed", "from": "@I1@", "to": "@I2@", "measure": 346}],
+                }
+            ],
+        }
+        with open(os.path.join(self.tmp, "sources", "community-ledger-rowan.json"), "w", encoding="utf-8") as f:
+            json.dump(ledger, f)
+
+        brief_path = os.path.join(self.tmp, "scratch", "main", "2026-12-04-brief-wrong-state.md")
+        with open(brief_path, "w", encoding="utf-8") as f:
+            f.write(
+                "Target: @I1@ Georg Seyler.\n"
+                "1. Search Cabarrus County for Georg Seyler's 1864 estate in DGS 007654321.\n"
+                "2. Check the 1870 census for Georg Seyler.\n"
+            )
+        r = run(self.tmp, "--stamp-brief", brief_path)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARNING prior_work --stamp-brief", r.stderr)
+        self.assertIn("Bollinger County, Missouri", r.stderr)
+        self.assertIn("'Cabarrus'", r.stderr)
+        stamped = open(brief_path, encoding="utf-8").read()
+        self.assertIn("WARNING (mismatch): @I1@ Georg Seyler died 23 JAN 1864 in Bollinger County, Missouri, USA", stamped)
+        self.assertIn("asks for a 1870 census/tax/directory record", stamped)
+        self.assertIn("Ledger (rowan-cabarrus-nc): literacy=mark:GS", stamped)
+        self.assertIn("Untraced land remainder: 200 acres of 546 acres", stamped)
+        self.assertIn("rival:georg-seyler-d1826 Georg Seyler Sr. (d. Feb 1826 Rowan) [OPEN RIVAL, signs_kurrent", stamped)
+
+        # Also verify tools/person.py displays the community ledger notes
+        rp = support.run(self.tmp, "tools/person.py", "@I1@", "--brief")
+        self.assertEqual(rp.returncode, 0, rp.stderr)
+        self.assertIn("community ledger (rowan-cabarrus-nc): literacy=mark:GS", rp.stdout)
+        self.assertIn("untraced parcel remainder: 200 acres of 546 acres", rp.stdout)
+        self.assertIn("rival:georg-seyler-d1826", rp.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

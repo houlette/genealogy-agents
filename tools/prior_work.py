@@ -1060,9 +1060,20 @@ def coverage_lines(res, cap, width=320):
     return out
 
 
+_FILM_OCR_SYNCED = False
+
+
 def _film_ocr_cached(key):
     """Return sorted list of image numbers cached in scratch/film_ocr.sqlite for key, or []."""
+    global _FILM_OCR_SYNCED
     db_path = os.path.join(PROJECT, "scratch", "film_ocr.sqlite")
+    if not _FILM_OCR_SYNCED:
+        _FILM_OCR_SYNCED = True
+        try:
+            import film_ocr
+            film_ocr.sync_project(project_dir=PROJECT, db_path=db_path, force=False)
+        except Exception:
+            pass
     if not os.path.exists(db_path):
         return []
     kind, val = key[0], key[1]
@@ -1526,6 +1537,12 @@ def check_plan(path, corpus, image_list):
         say("  sound-alikes in the corpus (not searched below; check each): " + ", ".join(q["sounds"]))
     for cl in _community_lines(matching_communities(people, q["places"], q["keys"])):
         say("  " + cl)
+    plan_warnings = check_brief_mismatches(text, people)
+    if plan_warnings:
+        say("")
+        say("0. WARNINGS (jurisdiction or vital-date mismatches against tree.ged; verify before dispatching):")
+        for w in plan_warnings:
+            say("  WARNING: " + w)
 
     # 1. identifiers
     say("")
@@ -1743,12 +1760,227 @@ def _first_year_in_rec(lines):
     return None
 
 
+GENERIC_PLAC_TOKENS = {
+    "county", "township", "parish", "city", "town", "village", "state", "usa", "united", "states",
+    "germany", "france", "ireland", "poland", "prussia", "england", "scotland", "british", "america",
+    "kingdom", "duchy", "grand", "electorate", "amt", "kreis", "departement", "province", "district",
+    "colony", "territory", "near", "creek", "river", "church", "evangelisch", "katholisch", "lutheran",
+    "saint", "st", "north", "south", "east", "west", "upper", "lower", "new", "old",
+}
+US_STATES_FOLDED = {
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware",
+    "florida", "georgia", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana",
+    "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana",
+    "nebraska", "nevada", "hampshire", "jersey", "mexico", "york", "carolina", "dakota", "ohio",
+    "oklahoma", "oregon", "pennsylvania", "rhode", "tennessee", "texas", "utah", "vermont", "virginia",
+    "washington", "wisconsin", "wyoming",
+}
+DEATH_RECORD_RE = re.compile(
+    r"(?i)\b(?:estate|probate|will\b|administration|letters\s+testamentary|burial|obituary|"
+    r"death\s+certificate|death\s+record|nachlass\w*|sterbe\w*|begr[aä]bnis\w*|succession|"
+    r"inventaire|s[eé]pulture|d[eé]c[eè]s)\b"
+)
+LIVING_ENUM_RE = re.compile(
+    r"(?i)\b(?:census|tax\s+list|city\s+directory|directory|poll\s+tax|voter|militia|volksz[aä]hlung|recensement)\b"
+)
+
+
+def _event_date_and_place(lines, tags):
+    best_dt, best_pl = "", ""
+    for i, (_, raw) in enumerate(lines):
+        m = re.match(r"^1 (\S+)", raw)
+        if not m or m.group(1) not in tags:
+            continue
+        dt, pl = "", ""
+        for _, sub in lines[i + 1:]:
+            if re.match(r"^1 ", sub):
+                break
+            if sub.startswith("2 DATE "):
+                dt = sub[7:].strip()
+            elif sub.startswith("2 PLAC "):
+                pl = sub[7:].strip()
+        if dt and not best_dt:
+            best_dt = dt
+        if pl and not best_pl:
+            best_pl = pl
+        if best_dt and best_pl:
+            break
+    return best_dt, best_pl
+
+
+def _known_jurisdiction_map():
+    """Map folded jurisdiction word -> display word from communities, place-jurisdictions.tsv, and US states."""
+    jmap = {st: st.title() for st in US_STATES_FOLDED}
+    for c in cfg.CONFIG.get("communities") or ():
+        for p in c.get("places") or ():
+            for tok in re.findall(r"[A-Za-zÄÖÜäöüß]{4,}", str(p)):
+                ft = fold(tok)
+                if ft not in GENERIC_PLAC_TOKENS:
+                    jmap.setdefault(ft, tok)
+    pj_path = os.path.join(PROJECT, "place-jurisdictions.tsv")
+    if os.path.exists(pj_path):
+        try:
+            with open(pj_path, encoding="utf-8", errors="ignore") as fh:
+                for raw in fh:
+                    if not raw.strip() or raw.startswith("#") or raw.startswith("place\t"):
+                        continue
+                    cols = raw.split("\t")[:3]
+                    for col in cols:
+                        for part in col.split(","):
+                            part = part.strip()
+                            if re.search(r"(?i)\bCounty$", part):
+                                cname = re.sub(r"(?i)\s+County$", "", part).strip()
+                                if len(cname) >= 4 and fold(cname) not in GENERIC_PLAC_TOKENS:
+                                    jmap.setdefault(fold(cname), cname)
+                            elif len(part) >= 5 and " " not in part and fold(part) not in GENERIC_PLAC_TOKENS:
+                                jmap.setdefault(fold(part), part)
+        except OSError:
+            pass
+    return jmap
+
+
+def check_brief_mismatches(text, people):
+    """Check brief/plan lines for death-jurisdiction or post-death timeline mismatches against tree.ged."""
+    if not people or not text:
+        return []
+    jmap = _known_jurisdiction_map()
+    all_person_name_tokens = set()
+    p_info = []
+    for pid, rec in people.items():
+        lines = rec.get("lines") or []
+        raw_nm = next((l[7:].strip() for _, l in lines if l.startswith("1 NAME ")), "")
+        disp_nm = raw_nm.replace("/", "").strip()
+        given_part = raw_nm.split("/")[0].strip()
+        first_given = given_part.split()[0] if given_part.split() else ""
+        surns = expand_names(surnames_of(rec))
+        for tok in re.findall(r"[A-Za-zÄÖÜäöüß]{3,}", disp_nm):
+            all_person_name_tokens.add(fold(tok))
+        for s in surns:
+            all_person_name_tokens.add(fold(s))
+        d_dt, d_pl = _event_date_and_place(lines, ("DEAT", "BURI"))
+        if not d_pl:
+            _, d_pl = _event_date_and_place(lines, ("BURI",))
+        d_tokens = {
+            fold(t) for t in re.findall(r"[A-Za-zÄÖÜäöüß]{4,}", d_pl)
+            if fold(t) not in GENERIC_PLAC_TOKENS
+        }
+        d_yr = None
+        if d_dt and not d_dt.upper().startswith(("AFT", "BET")):
+            ym = re.search(r"\b(1[5-9]\d\d|20\d\d)\b", d_dt)
+            if ym:
+                d_yr = int(ym.group(1))
+        p_info.append({
+            "pid": pid,
+            "name": disp_nm or pid,
+            "given_f": fold(first_given),
+            "surns_f": {fold(s) for s in surns if s},
+            "has_jr": bool(re.search(r"(?i)\b(?:jr|junior|ii)\b", disp_nm)),
+            "deat_dt": d_dt,
+            "deat_pl": d_pl,
+            "deat_tokens": d_tokens,
+            "deat_yr": d_yr,
+        })
+
+    warnings = []
+    seen_w = set()
+    raw_lines = text.splitlines()
+    for lno, line in enumerate(raw_lines, 1):
+        s = line.strip()
+        if not s or s.startswith((">", "Prior work (", "  ", "- **URL")):
+            continue
+        if re.search(r"(?i)\b(?:ancillary|formerly|before\s+mov|moved\s+to|died\s+in|rival|homonym|other\s+|not\s+opened)\b", s):
+            continue
+        fl = fold_case(s).lower()
+        line_words = re.findall(r"[A-Za-zÄÖÜäöüß]{4,}", s)
+
+        for p in p_info:
+            named_here = (p["pid"] in s) or (
+                p["given_f"] and len(p["given_f"]) >= 3
+                and re.search(rf"(?<![a-z]){re.escape(p['given_f'])}(?![a-z])", fl)
+                and any(re.search(rf"(?<![a-z]){re.escape(sf)}(?![a-z])", fl) for sf in p["surns_f"])
+            )
+            if not named_here and len(p_info) > 1:
+                continue
+            if not p["has_jr"] and re.search(r"(?i)\b(?:jr\.?|junior|younger|son\s+of|orphan\s+of|widow\s+of)\b", s):
+                continue
+
+            # Check A: asking for estate/probate/will/burial in a different county/state than recorded DEAT PLAC
+            if p["deat_tokens"] and DEATH_RECORD_RE.search(s):
+                window_f = fold_case(" ".join(raw_lines[max(0, lno - 2):min(len(raw_lines), lno + 1)])).lower()
+                if not any(re.search(rf"(?<![a-z]){re.escape(dt)}(?![a-z])", window_f) for dt in p["deat_tokens"]):
+                    explicit_places = []
+                    for m_cty in re.finditer(r"\b([A-Z][a-zA-Z]{3,})\s+County\b", s):
+                        cw = m_cty.group(1)
+                        if fold(cw) not in GENERIC_PLAC_TOKENS:
+                            explicit_places.append(cw)
+                    for w in line_words:
+                        if not w[0].isupper():
+                            continue
+                        fw = fold(w)
+                        if fw in jmap and fw not in all_person_name_tokens and w not in explicit_places:
+                            explicit_places.append(w)
+                    if explicit_places:
+                        key_w = ("jur", p["pid"], fold(explicit_places[0]))
+                        if key_w not in seen_w:
+                            seen_w.add(key_w)
+                            warnings.append(
+                                f"{p['pid']} {p['name']} died {p['deat_dt'] or '?'} in {p['deat_pl']}, "
+                                f"but line {lno} asks for an estate/death record in '{explicit_places[0]}' "
+                                "(check jurisdiction unless ancillary land is intended)."
+                            )
+
+            # Check B: asking for living enumeration (census/tax/directory) >3 years after recorded death
+            if p["deat_yr"] and named_here and LIVING_ENUM_RE.search(s):
+                if not re.search(r"(?i)\b(?:widow|heirs|children|estate|household\s+of)\b", s):
+                    yrs = [int(y) for y in re.findall(r"(?<!\d)(1[5-9]\d\d|20\d\d)(?!\d)", s)]
+                    if len(yrs) == 1 and yrs[0] > p["deat_yr"] + 3:
+                        key_w = ("yr", p["pid"], yrs[0])
+                        if key_w not in seen_w:
+                            seen_w.add(key_w)
+                            warnings.append(
+                                f"{p['pid']} {p['name']} died {p['deat_dt']} (by {p['deat_yr']}), "
+                                f"but line {lno} asks for a {yrs[0]} census/tax/directory record."
+                            )
+    return warnings
+
+
+def _load_community_ledger_maps():
+    """Load candidates and parcel remainders from configured sources/community-ledger-*.json files."""
+    by_id = {}
+    by_surn = defaultdict(list)
+    rem_by_owner = defaultdict(list)
+    try:
+        import community_ledger as cl
+        for slug, ap in cl.discover_ledgers(PROJECT):
+            try:
+                data = json.load(open(ap, encoding="utf-8"))
+            except Exception:
+                continue
+            for c in data.get("candidates") or ():
+                cid = c.get("id")
+                if not cid:
+                    continue
+                entry = dict(c, _slug=slug)
+                by_id[cid] = entry
+                surn = c.get("surname") or ""
+                if surn:
+                    for v in expand_names([surn]):
+                        by_surn[fold(v)].append(entry)
+            for rem in cl.compute_parcel_remainders(data):
+                if rem.get("owner"):
+                    rem_by_owner[rem["owner"]].append(rem)
+    except Exception:
+        pass
+    return by_id, by_surn, rem_by_owner
+
+
 def build_person_cards(people):
-    """Compact vitals, spouses, parent-link grade, withdrawn claims, and same-surname rivals."""
+    """Compact vitals, spouses, parent-link grade, withdrawn claims, tree contemporaries, and community-ledger rivals."""
     if not people:
         return []
     import person
     all_recs = person.load()
+    led_by_id, led_by_surn, led_rem = _load_community_ledger_maps()
     # Index all INDI records by folded surname for contemporary/homonym lookup.
     by_surn = defaultdict(list)
     for oid, rec in all_recs.items():
@@ -1793,6 +2025,28 @@ def build_person_cards(people):
             ):
                 txt = raw[7:].strip()
                 cards.append("  CAUTION: " + (txt if len(txt) <= 220 else txt[:217] + "..."))
+
+        # Surface community-ledger literacy, untraced land remainders, and unlinked rivals
+        own_led = led_by_id.get(pid)
+        if own_led:
+            lit = own_led.get("literacy") or ""
+            decs = own_led.get("deciding_records") or []
+            bits = []
+            if lit and lit != "unknown":
+                bits.append(f"literacy={lit}")
+            if own_led.get("residence"):
+                bits.append(f"cluster={own_led['residence']}")
+            if decs:
+                d0 = decs[0] if len(decs[0]) <= 120 else decs[0][:117] + "..."
+                bits.append(f"deciding={d0}")
+            if bits:
+                cards.append(f"  Ledger ({own_led['_slug']}): " + " | ".join(bits))
+        for rem in led_rem.get(pid, ()):
+            cards.append(
+                f"  Untraced land remainder: {rem['remainder']} {rem['unit']} of {rem['total']} {rem['unit']} "
+                f"unaccounted for ({rem['label']})"
+            )
+
         my_yr = _first_year_in_rec(lines)
         rivals = []
         seen_r = {pid}
@@ -1807,6 +2061,24 @@ def build_person_cards(people):
         if rivals:
             cards.append("  Same-surname contemporaries in tree (check identity): " + "; ".join(rivals[:5])
                          + (f" (+{len(rivals) - 5} more)" if len(rivals) > 5 else ""))
+
+        led_rivals = []
+        seen_lr = {pid}
+        for s in expand_names(surnames_of(rec)):
+            for lc in led_by_surn.get(fold(s), ()):
+                lcid = lc.get("id")
+                if not lcid or lcid in seen_lr:
+                    continue
+                seen_lr.add(lcid)
+                st_raw = lc.get("status", "")
+                st_tag = "OPEN RIVAL" if st_raw == "rival_open" else ("ELIMINATED" if st_raw == "rival_eliminated" else st_raw)
+                lit_tag = f", {lc['literacy']}" if lc.get("literacy") and lc.get("literacy") != "unknown" else ""
+                dt_tag = f", d. {lc['death']}" if lc.get("death") else (f", b. {lc['birth']}" if lc.get("birth") else "")
+                res_tag = f", {lc['residence']}" if lc.get("residence") else ""
+                led_rivals.append(f"{lcid} {lc.get('name', '?')} [{st_tag}{lit_tag}{dt_tag}{res_tag}]")
+        if led_rivals:
+            cards.append("  Community-ledger homonyms/rivals (check literacy & dates): " + "; ".join(led_rivals[:5])
+                         + (f" (+{len(led_rivals) - 5} more)" if len(led_rivals) > 5 else ""))
     return cards
 
 
@@ -1846,12 +2118,18 @@ def stamp_brief_file(path, cli_args, corpus, image_list):
                          "put @I...@ on line 1 or pass --key.")
     q, people = build_query(ns, corpus, image_list)
     q["cards"] = build_person_cards(people)
+    mismatches = check_brief_mismatches(body, people)
+    if mismatches:
+        for mw in mismatches:
+            print(f"WARNING prior_work --stamp-brief ({path}): {mw}", file=sys.stderr)
     res = search(q, corpus, image_list)
     lines = report(q, res, people, CAPS["stamp"])
+    warn_lines = [f"  WARNING (mismatch): {mw}" for mw in mismatches]
     hits = len(res["saved"]) + sum(len(v) for v in res["text"].values())
     block = "\n".join([
         f"Prior work (tools/prior_work.py, {date.today().isoformat()}, {hits} hits): {q['label']}",
         "Read this before starting. Do not fetch a saved image again or re-read a range listed here unless this brief says re-read.",
+        *warn_lines,
         *lines,
         "End of prior work.",
     ]) + "\n"

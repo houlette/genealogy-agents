@@ -78,6 +78,48 @@ def show_family(records, fid, brief):
             print(f"  {role.lower():5} {label(records, pid)}")
 
 
+def _print_ledger_notes(rec, pid):
+    """If community_ledger.py has entries for pid or same-surname rivals, print them concisely."""
+    try:
+        import json
+        import community_ledger as cl
+        import prior_work as pw
+    except Exception:
+        return
+    ledgers = cl.discover_ledgers(cfg.PROJECT_DIR)
+    if not ledgers:
+        return
+    surns = {pw.fold(s) for s in pw.expand_names(pw.surnames_of(rec))}
+    for slug, ap in ledgers:
+        try:
+            data = json.load(open(ap, encoding="utf-8"))
+        except Exception:
+            continue
+        own = next((c for c in (data.get("candidates") or ()) if c.get("id") == pid), None)
+        rems = [r for r in cl.compute_parcel_remainders(data) if r.get("owner") == pid]
+        rivals = []
+        for c in data.get("candidates") or ():
+            cid = c.get("id")
+            csurn = c.get("surname") or ""
+            if not cid or cid == pid or not csurn:
+                continue
+            if any(pw.fold(v) in surns for v in pw.expand_names([csurn])):
+                st = c.get("status", "")
+                tag = "OPEN RIVAL" if st == "rival_open" else ("ELIMINATED" if st == "rival_eliminated" else st)
+                lit = f", {c['literacy']}" if c.get("literacy") and c.get("literacy") != "unknown" else ""
+                dt = f", d. {c['death']}" if c.get("death") else ""
+                rivals.append(f"{cid} {c.get('name', '?')} [{tag}{lit}{dt}]")
+        if own:
+            lit = own.get("literacy") or "unknown"
+            res = f", {own['residence']}" if own.get("residence") else ""
+            print(f"community ledger ({slug}): literacy={lit}{res}")
+        for r in rems:
+            print(f"  untraced parcel remainder: {r['remainder']} {r['unit']} of {r['total']} {r['unit']} ({r['label']})")
+        if rivals:
+            print(f"  ledger homonyms/rivals ({slug}): " + "; ".join(rivals[:5])
+                  + (f" (+{len(rivals) - 5} more)" if len(rivals) > 5 else ""))
+
+
 def show_person(records, pid, brief):
     rec = records[pid]
     print(label(records, pid))
@@ -95,6 +137,7 @@ def show_person(records, pid, brief):
         print(f"spouse ({fid}{', m. ' + marr if marr else ''}): " + ("; ".join(spouses) or "none recorded"))
         for c in values(fam, "CHIL"):
             print(f"  child {label(records, c)}")
+    _print_ledger_notes(rec, pid)
 
 
 def main():

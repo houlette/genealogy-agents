@@ -73,7 +73,25 @@ def ensure_schema(conn):
         "text TEXT NOT NULL, "
         "PRIMARY KEY (source_key, image_num, sub_key))"
     )
+    existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(pages)").fetchall()}
+    for col_name, col_def in (
+        ("sub_key", "TEXT NOT NULL DEFAULT ''"),
+        ("shown_image", "TEXT DEFAULT ''"),
+        ("url", "TEXT DEFAULT ''"),
+        ("origin_file", "TEXT DEFAULT ''"),
+        ("scanned_at", "TEXT DEFAULT ''"),
+    ):
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE pages ADD COLUMN {col_name} {col_def}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_pages_source ON pages (source_key, image_num)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS ingested_files ("
+        "origin_file TEXT PRIMARY KEY, "
+        "mtime_ns INTEGER NOT NULL, "
+        "size INTEGER NOT NULL, "
+        "source_key TEXT DEFAULT '', "
+        "rows_count INTEGER NOT NULL DEFAULT 0)"
+    )
     has_fts = True
     try:
         conn.execute(
@@ -174,8 +192,18 @@ def build_term_matcher(surnames=(), raw_queries=(), community=None, expand_varia
     return term_to_canon, re.compile("|".join(patterns), re.I)
 
 
+def _match_filename_token_to_candidates(base, candidates):
+    """When a worker touched multiple films, match a 3+ digit token in the JSONL filename (e.g. tx162.jsonl -> 007640162)."""
+    stem = os.path.splitext(base)[0]
+    for tok in re.findall(r"\d{3,}", stem):
+        matches = [k for k in candidates if str(k[1]).lstrip("0").endswith(tok.lstrip("0") or tok)]
+        if len(matches) == 1:
+            return normalize_source_key(pw.key_label(matches[0]).replace(" ", ""))
+    return None
+
+
 def _infer_key_from_context(jsonl_path, project_dir):
-    """Infer archive source_key for an older worker JSONL from filename, sibling scripts, or dossier."""
+    """Infer archive source_key for a worker JSONL from filename, sibling scripts, brief, or dossier."""
     rel = os.path.relpath(jsonl_path, project_dir).replace(os.sep, "/")
     base = os.path.basename(jsonl_path)
     # 1. Explicit key in JSONL filename
@@ -187,7 +215,7 @@ def _infer_key_from_context(jsonl_path, project_dir):
     if m_arch and ("bild" in base.lower() or "argon" in base.lower()):
         return f"Archion{m_arch.group(1)}"
 
-    # 2. Check worker directory name -> matching dossier in sources/
+    # 2. Check worker directory name -> matching dossier in sources/ or brief in scratch/
     parts = rel.split("/")
     worker = parts[1] if len(parts) >= 3 and parts[0] == "scratch" else ""
     dgs_candidates = []
@@ -197,11 +225,18 @@ def _infer_key_from_context(jsonl_path, project_dir):
         suf = m_suf.group(1) if m_suf else worker
         if suf.startswith("sub-"):
             suf = suf[4:]
-        for md in sorted(glob.glob(os.path.join(project_dir, "sources", f"*{suf}.md"))):
+        context_docs = sorted(glob.glob(os.path.join(project_dir, "sources", f"*{suf}.md")))
+        if not context_docs:
+            context_docs = sorted(glob.glob(os.path.join(project_dir, "scratch", "*", f"*{suf}*.md")))
+        for md in context_docs:
             try:
-                txt = open(md, encoding="utf-8", errors="ignore").read(12000)
+                txt = open(md, encoding="utf-8", errors="ignore").read(16000)
             except OSError:
                 continue
+            # Exclude stamped 'Prior work (...)' footer when reading a brief so unrelated films do not pollute candidates
+            pw_idx = txt.find("\nPrior work (tools/prior_work.py")
+            if pw_idx != -1:
+                txt = txt[:pw_idx]
             # If the dossier explicitly mentions this jsonl file, take the DGS on or just before that mention
             idx = txt.find(base)
             if idx != -1:
@@ -211,26 +246,38 @@ def _infer_key_from_context(jsonl_path, project_dir):
                     k = w_ids[0]
                     return normalize_source_key(pw.key_label(k).replace(" ", ""))
             for k, _ in pw.ids_in_text(txt):
-                if k[0] in ("dgs", "archion") and k not in dgs_candidates:
+                if k[0] in ("dgs", "archion", "film") and k not in dgs_candidates:
                     dgs_candidates.append(k)
         if len(dgs_candidates) == 1:
             k = dgs_candidates[0]
             return normalize_source_key(pw.key_label(k).replace(" ", ""))
+        if len(dgs_candidates) > 1:
+            matched = _match_filename_token_to_candidates(base, dgs_candidates)
+            if matched:
+                return matched
 
-    # 3. Check sibling .py files in same worker directory for DGS or ARK URL
+    # 3. Check sibling .py/.sh files in same worker directory for DGS or ARK URL
     wdir = os.path.dirname(jsonl_path)
     arks = []
-    for pyf in sorted(glob.glob(os.path.join(wdir, "*.py"))):
-        try:
-            ptxt = open(pyf, encoding="utf-8", errors="ignore").read(6000)
-        except OSError:
-            continue
-        for k, _ in pw.ids_in_text(ptxt):
-            if k[0] in ("dgs", "archion"):
-                return normalize_source_key(pw.key_label(k).replace(" ", ""))
-        for m_ark in re.finditer(r"ark:/61903/3:1:[A-Za-z0-9-]+", ptxt):
-            if m_ark.group(0) not in arks:
-                arks.append(m_ark.group(0))
+    py_candidates = list(dgs_candidates)
+    for pat in ("*.py", "*.sh"):
+        for pyf in sorted(glob.glob(os.path.join(wdir, pat))):
+            try:
+                ptxt = open(pyf, encoding="utf-8", errors="ignore").read(8000)
+            except OSError:
+                continue
+            for k, _ in pw.ids_in_text(ptxt):
+                if k[0] in ("dgs", "archion", "film") and k not in py_candidates:
+                    py_candidates.append(k)
+            for m_ark in re.finditer(r"ark:/61903/3:1:[A-Za-z0-9-]+", ptxt):
+                if m_ark.group(0) not in arks:
+                    arks.append(m_ark.group(0))
+    if len(py_candidates) == 1:
+        return normalize_source_key(pw.key_label(py_candidates[0]).replace(" ", ""))
+    if len(py_candidates) > 1:
+        matched = _match_filename_token_to_candidates(base, py_candidates)
+        if matched:
+            return matched
     if len(arks) == 1 and base in ("scan.jsonl", "minutes.jsonl", "ocr.jsonl"):
         return arks[0]
 
@@ -261,14 +308,14 @@ def parse_jsonl_file(path, project_dir, explicit_key=None):
                 continue
             # Extract frame number across worker conventions
             img_num = None
-            for k_img in ("image", "image_num", "img", "n", "req", "bild", "vue", "page"):
+            for k_img in ("image", "image_num", "img", "n", "req", "bild", "vue", "page", "frame", "idx"):
                 v = obj.get(k_img)
                 if isinstance(v, int) or (isinstance(v, str) and v.isdigit()):
                     img_num = int(v)
                     break
             # Extract OCR / machine text across worker conventions
             text = None
-            for k_txt in ("text", "t", "ocr", "reading", "transcript"):
+            for k_txt in ("text", "t", "tx", "txt", "ocr", "reading", "transcript", "body", "content"):
                 v = obj.get(k_txt)
                 if isinstance(v, str) and v.strip():
                     text = v.strip()
@@ -307,7 +354,7 @@ def parse_jsonl_file(path, project_dir, explicit_key=None):
                 "source_key": row_key,
                 "image_num": img_num,
                 "sub_key": sub_key,
-                "shown_image": str(obj.get("shown_image") or obj.get("cur") or ""),
+                "shown_image": str(obj.get("shown_image") or obj.get("shown") or obj.get("cur") or obj.get("label") or ""),
                 "url": str(obj.get("url") or ""),
                 "origin_file": rel_origin,
                 "text": cleaned,
@@ -345,25 +392,102 @@ def parse_ocr_txt_file(path, project_dir, explicit_key=None):
     }
 
 
-def backfill_project(project_dir=None, db_path=None):
-    """Scan scratch/**/*.jsonl and sources/**/*.ocr.txt and ingest all frame OCR text."""
+def sync_project(project_dir=None, db_path=None, force=False):
+    """Incrementally ingest new/modified scratch/**/*.jsonl and sources/**/*.ocr.txt into film_ocr.sqlite."""
     proj = project_dir or cfg.PROJECT_DIR
     db = db_path or default_db_path(proj)
-    batch = []
-    files_read = 0
-    for pat in ("scratch/**/*.jsonl", "scratch/*.jsonl"):
+    candidates = []
+    seen_real = set()
+    for pat, kind in (
+        ("scratch/**/*.jsonl", "jsonl"),
+        ("scratch/*.jsonl", "jsonl"),
+        ("sources/**/*.ocr.txt", "ocr"),
+    ):
         for f in sorted(glob.glob(os.path.join(proj, pat), recursive=True)):
-            rows = list(parse_jsonl_file(f, proj))
-            if rows:
-                files_read += 1
-                batch.extend(rows)
-    for f in sorted(glob.glob(os.path.join(proj, "sources/**/*.ocr.txt"), recursive=True)):
-        rows = list(parse_ocr_txt_file(f, proj))
+            rp = os.path.realpath(f)
+            if rp not in seen_real and os.path.isfile(f):
+                seen_real.add(rp)
+                candidates.append((f, kind))
+    if not candidates and not os.path.exists(db):
+        return {"files_read": 0, "files_synced": 0, "frames_indexed": 0, "db": db}
+
+    prev = {}
+    if not force and os.path.exists(db):
+        try:
+            conn = sqlite3.connect(db, timeout=5.0)
+            try:
+                ensure_schema(conn)
+                for orig, mt, sz, sk in conn.execute(
+                    "SELECT origin_file, mtime_ns, size, source_key FROM ingested_files"
+                ).fetchall():
+                    prev[orig] = (int(mt), int(sz), str(sk or ""))
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            prev = {}
+
+    batch = []
+    meta_updates = []
+    rekeyed_origins = []
+    files_read = 0
+    for f, kind in candidates:
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        rel_f = os.path.relpath(f, proj).replace(os.sep, "/")
+        old = prev.get(rel_f)
+        if old and old[0] == st.st_mtime_ns and old[1] == st.st_size:
+            # Re-check unresolved scratch: keys in case a worker dossier naming the DGS arrived later
+            if kind == "jsonl" and old[2].startswith("scratch:"):
+                upgraded = _infer_key_from_context(f, proj)
+                if upgraded == old[2]:
+                    continue
+                rekeyed_origins.append((rel_f, old[2]))
+            else:
+                continue
+        rows = list(parse_jsonl_file(f, proj) if kind == "jsonl" else parse_ocr_txt_file(f, proj))
+        skey = rows[0]["source_key"] if rows else ""
+        meta_updates.append((rel_f, st.st_mtime_ns, st.st_size, skey, len(rows)))
         if rows:
             files_read += 1
             batch.extend(rows)
+
+    if not batch and not meta_updates and not rekeyed_origins:
+        return {"files_read": 0, "files_synced": 0, "frames_indexed": 0, "db": db}
+
+    os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
+    if rekeyed_origins:
+        conn = sqlite3.connect(db, timeout=10.0)
+        try:
+            has_fts = ensure_schema(conn)
+            for rel_f, old_key in rekeyed_origins:
+                conn.execute("DELETE FROM pages WHERE origin_file = ? AND source_key = ?", (rel_f, old_key))
+                if has_fts:
+                    conn.execute("DELETE FROM pages_fts WHERE source_key = ?", (old_key,))
+            conn.commit()
+        finally:
+            conn.close()
+
     written = record_pages(db, batch)
-    return {"files_read": files_read, "frames_indexed": written, "db": db}
+    if meta_updates:
+        conn = sqlite3.connect(db, timeout=10.0)
+        try:
+            ensure_schema(conn)
+            conn.executemany(
+                "INSERT OR REPLACE INTO ingested_files (origin_file, mtime_ns, size, source_key, rows_count) "
+                "VALUES (?, ?, ?, ?, ?)",
+                meta_updates,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"files_read": files_read, "files_synced": files_read, "frames_indexed": written, "db": db}
+
+
+def backfill_project(project_dir=None, db_path=None):
+    """Scan scratch/**/*.jsonl and sources/**/*.ocr.txt and ingest all frame OCR text."""
+    return sync_project(project_dir=project_dir, db_path=db_path, force=True)
 
 
 def coverage_summary(db_path, key=None):
@@ -517,6 +641,10 @@ def main(argv=None):
     p_bf = sub.add_parser("backfill", help="Ingest all existing scratch/*.jsonl and sources/*.ocr.txt scans")
     p_bf.add_argument("--project", default=None)
 
+    p_sy = sub.add_parser("sync", help="Incrementally ingest new/updated scratch/*.jsonl and sources/*.ocr.txt scans")
+    p_sy.add_argument("--project", default=None)
+    p_sy.add_argument("--quiet", action="store_true", help="Print only when new frames were indexed")
+
     p_in = sub.add_parser("ingest", help="Ingest a single JSONL or .ocr.txt file (or folder)")
     p_in.add_argument("path")
     p_in.add_argument("--key", default=None, help="Explicit archive source key, e.g. DGS007640160")
@@ -541,6 +669,12 @@ def main(argv=None):
         print(f"film_ocr backfill: indexed {res['frames_indexed']} frames from {res['files_read']} files -> {res['db']}")
         return 0
 
+    if args.cmd == "sync":
+        res = sync_project(project_dir=args.project, db_path=db, force=False)
+        if res["frames_indexed"] or not args.quiet:
+            print(f"film_ocr sync: indexed {res['frames_indexed']} new/updated frames from {res['files_synced']} file(s)")
+        return 0
+
     if args.cmd == "ingest":
         proj = cfg.PROJECT_DIR
         target = args.path
@@ -559,6 +693,8 @@ def main(argv=None):
         return 0
 
     if args.cmd == "coverage":
+        if args.db is None:
+            sync_project(db_path=db)
         cov = coverage_summary(db, key=args.key)
         if not cov:
             print("film_ocr coverage: 0 frames indexed (run 'python3 tools/film_ocr.py backfill' first)")
@@ -573,6 +709,8 @@ def main(argv=None):
     if args.cmd == "search":
         if not (args.surname or args.query or args.community):
             ap.error("search requires at least one of --surname, --query, or --community")
+        if args.db is None:
+            sync_project(db_path=db)
         lo = hi = None
         if args.range:
             parts = args.range.split("-")
