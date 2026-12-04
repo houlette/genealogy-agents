@@ -75,7 +75,10 @@ def blind_covers_expected(blind, items):
     reading with no uncertainty markers, so a second paid API call is redundant."""
     if not isinstance(blind, dict) or not items:
         return False
-    parts = [blind.get('transcription') or '']
+    tx = blind.get('transcription') or ''
+    if isinstance(tx, list):  # some replies give the transcription as a list of lines
+        tx = '\n'.join(str(x) for x in tx)
+    parts = [tx]
     low_words = set()
     for p in blind.get('persons') or []:
         if not isinstance(p, dict):
