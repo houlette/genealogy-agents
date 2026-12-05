@@ -134,11 +134,14 @@ class PlaceTests(unittest.TestCase):
     def test_short_place_drops_the_country_for_three_countries(self):
         self.assertEqual(bs.short_place("Springfield, Ohio, USA"), "Springfield, Ohio")
         self.assertEqual(bs.short_place("Musterdorf, Hessen, Germany"), "Musterdorf, Hessen")
+        self.assertEqual(bs.short_place("Rammersweier, Vorderösterreich, Germany"), "Rammersweier, Vorderösterreich, Germany")
         self.assertEqual(bs.short_place("Dublin, Ireland"), "Dublin, Ireland")
         self.assertEqual(bs.short_place(None), "")
 
-    def test_place_phrase_keeps_first_and_last_parts(self):
-        self.assertEqual(bs.place_phrase("Main Street, Springfield, Clark, Ohio, USA"), "Main Street, Ohio")
+    def test_place_phrase_keeps_city_for_buildings_and_streets(self):
+        self.assertEqual(bs.place_phrase("Main Street, Springfield, Clark, Ohio, USA"), "Main Street, Springfield, Ohio")
+        self.assertEqual(bs.place_phrase("Rolling Hills Home, New Albany, Floyd, Indiana, USA"), "Rolling Hills Home, New Albany, Indiana")
+        self.assertEqual(bs.place_phrase("Żegocin, Kreis Pleschen, Posen, Prussia"), "Żegocin, Prussia")
         self.assertEqual(bs.place_phrase("Springfield, Ohio, USA"), "Springfield, Ohio")
 
     def test_regions_use_the_configured_patterns(self):
@@ -264,6 +267,21 @@ class ImageHelperTests(unittest.TestCase):
         self.assertEqual(cap["tr"], "")
         self.assertEqual(cap["group"], "Censuses")
 
+    def test_caption_extracts_multiline_translations_readings_and_crop_tags(self):
+        self.touch(
+            "sources/1781-02-11-baptism-Damme-X.md",
+            "# Baptism of X, 1781\n\n## Translation\n> On 11 February was baptized X, son of Y.\n",
+        )
+        self.touch("sources/1781-02-11-baptism-Damme-X.jpg")
+        self.touch("sources/1781-02-11-baptism-Damme-X-crop.jpg")
+        full_cap = bs.caption_of("sources/1781-02-11-baptism-Damme-X.jpg", "Parish book")
+        crop_cap = bs.caption_of("sources/1781-02-11-baptism-Damme-X-crop.jpg", "Parish book")
+        self.assertEqual(full_cap["title"], "Baptism of X, 1781 (full page)")
+        self.assertEqual(crop_cap["title"], "Baptism of X, 1781 (close-up)")
+        self.assertEqual(crop_cap["tr"], "On 11 February was baptized X, son of Y.")
+        self.touch("sources/1840-baptism-Z.md", "# Baptism of Z\n\nReading: baptized 2 May 1840, Z, daughter of W.\n")
+        self.assertEqual(bs.caption_of("sources/1840-baptism-Z.jpg", "Book")["tr"], "baptized 2 May 1840, Z, daughter of W.")
+
     def test_caption_without_a_note_is_built_from_the_file_name(self):
         cap = bs.caption_of("sources/1917-06-05-draft-card-Z.jpg", "WWI draft registration")
         self.assertEqual(cap["title"], "Draft card, 5 June 1917")
@@ -363,6 +381,9 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(priv_im["src"].startswith("pimg/"))
         self.assertTrue(os.path.exists(os.path.join(self.p, "private", "img", os.path.basename(priv_im["src"]))))
         self.assertFalse(os.path.exists(os.path.join(self.p, "site", "img", os.path.basename(priv_im["src"]))))
+        # Non-recent deceased person's 1940 census image stays wired into priv_people and audience for living descendants.
+        self.assertIn("I11", self.priv["people"])
+        self.assertEqual(self.priv["audience"]["I11"], ["I1", "I4"])
 
     def test_recent_persons_images_are_private(self):
         # Ernst (I5) is recent; his register image is not in 'show' anyway, so no image anywhere.
@@ -657,6 +678,60 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out[1]["lines"], ["A. Berg"])
         self.assertEqual(out[2]["lines"], ["AB"])
         self.assertIsNone(out[3])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_single_name_fan_label_and_joined_family_scope(self):
+        out = self.run_app("""
+          D = {root: "I730", joined: [{offset: 1000000, label: "Laura's family", same: ["I729"]}]};
+          ROOTNAME = "Adrian";
+          P = {
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, famc: ["F1"], fams: ["F2"]},
+            I2: {n: "Dad Houlette", sn: "Houlette", sx: "M", by: 1950, famc: ["F3"], fams: ["F1"]},
+            I3: {n: "Mom Trexler", sn: "Trexler", sx: "F", by: 1950, famc: ["F4"], fams: ["F1"]},
+            I11: {n: "Sib Houlette", sn: "Houlette", sx: "F", by: 1982, famc: ["F1"], fams: []},
+            I50: {n: "Old Houlette", sn: "Houlette", sx: "M", by: 1610, bq: "about ", dy: 1670, dq: "before ", famc: [], fams: ["F3"]},
+            I60: {n: "Old Trexler", sn: "Trexler", sx: "M", by: 1700, famc: [], fams: ["F4"]},
+            I729: {n: "Laura Smith", sn: "Smith", sx: "F", by: 1981, famc: ["F100"], fams: ["F2"]},
+            I730: {n: "Adrian Houlette", sn: "Houlette", sx: "M", by: 2015, famc: ["F2"], fams: []},
+            I1000002: {n: "John Smith", sn: "Smith", sx: "M", by: 1920, dy: 1995, famc: [], fams: ["F100"]},
+          };
+          F = {
+            F1: {h: "I2", w: "I3", c: ["I1", "I11"]},
+            F2: {h: "I1", w: "I729", c: ["I730"]},
+            F3: {h: "I50", w: null, c: ["I2"]},
+            F4: {h: "I60", w: null, c: ["I3"]},
+            F100: {h: "I1000002", w: null, c: ["I729"]},
+          };
+          ME = {anchor: "I11", self: true};
+          FAMSCOPE = null;
+          const sibScope = [...familyScope()].sort();
+          const sibRel = relLabel("I1000002");
+          const br = marriageBridge("I11", "I1000002");
+          ME = {anchor: "I3", self: true};
+          FAMSCOPE = null;
+          const momSide = sideInfo();
+          const momScopeHasJoined = familyScope().has("I1000002");
+          JSON.stringify({
+            singleTiny: fanLabel("Elisabeth", "Elisabeth", "Elisabeth", 3, 3, 9.5, false),
+            singleAbbr: fanLabel("Elisabeth", "Elisabeth", "Elisabeth", 30, 20, 9.5, false),
+            yrs: yearsOf("I50"),
+            sibScope,
+            sibRel,
+            bridgePair: br ? [br.x, br.y] : null,
+            momSpouse: momSide ? momSide.sp : null,
+            momBoth: momSide ? momSide.both : null,
+            momScopeHasJoined,
+          })""")
+        self.assertIsNone(out["singleTiny"])
+        self.assertEqual(out["singleAbbr"]["lines"], ["Elis."])
+        self.assertEqual(out["yrs"], "about 1610 – before 1670")
+        self.assertNotIn("I1000002", out["sibScope"])
+        self.assertIn("I729", out["sibScope"])
+        self.assertEqual(out["sibRel"], "Laura's father")
+        self.assertEqual(out["bridgePair"], ["I1", "I729"])
+        self.assertEqual(out["momSpouse"], "I2")
+        self.assertEqual(out["momBoth"], "I1")
+        self.assertFalse(out["momScopeHasJoined"])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

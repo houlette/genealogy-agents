@@ -210,6 +210,18 @@ class WorkHelpersTests(unittest.TestCase):
         self.assertEqual(len(res["emp"][0]["people"]), 2)
         # Glossary hit
         self.assertTrue(any("Heuerling" in g["term"] for g in res["gloss"]))
+        rent_row = [x for x in res["wr3"] if x["kind"] == "rent"][0]
+        self.assertEqual(rent_row["extra"], "")
+
+    def test_clean_note_strips_ids_agent_tags_and_extracts_comma_city_employers(self):
+        res = self.eval_helpers(
+            "const note = cleanNoteText(\"Farm sold after @I571@ Johannes Fey's death (checked against saved image, Claude, 28 Nov 2026). Upgraded from index.\");\n"
+            "const emp = extractEmployers([{k:'I9', yr:1920, raw:'Solderer, A. J. Lindemann & Hoverson Co., Milwaukee'}]);\n"
+            "console.log(JSON.stringify({note, emp}));"
+        )
+        self.assertEqual(res["note"], "Farm sold after Johannes Fey's death")
+        self.assertEqual(len(res["emp"]), 1)
+        self.assertEqual(res["emp"][0]["name"], "A. J. Lindemann & Hoverson Co.")
 
 
 if __name__ == "__main__":

@@ -107,8 +107,24 @@ def pretty_date(d):
     return re.sub(r"\b([A-Z]{3})\b", lambda m: m.group(1).title(), d)
 
 
+ARCHAIC_GERMAN_OR_FRENCH = re.compile(
+    r"\b(Vorderösterreich|Niederstift|Hochstift|Herrschaft|Reichsstadt|Kurmainz|Kurpfalz|Kurbayern|Ems-Supérieur|Bas-Rhin)\b"
+)
+SUB_OR_ADMIN = re.compile(
+    r"\b(County|Co\.|Kreis|Amt|Township|Twp\.?|Parish|Voivodeship|Department|Province|Colony|Governorate)\b", re.I
+)
+SITE_LEAD = re.compile(
+    r"(^\d|\b(St\.|Saint|Sainte|Church|Chapel|Cathedral|Hospital|Infirmary|Home|Sanitarium|Cemetery|Graveyard|Hof|Farm|Street|Ave|Road|Lot)\b)",
+    re.I,
+)
+
+
 def short_place(p):
-    return re.sub(r", (USA|France|Germany)$", "", p or "")
+    if not p:
+        return ""
+    if ARCHAIC_GERMAN_OR_FRENCH.search(p):
+        return re.sub(r", USA$", "", p)
+    return re.sub(r", (USA|France|Germany)$", "", p)
 
 
 def regions(place):
@@ -119,8 +135,11 @@ def surnames():
     out = {}
     with open(cfg.TREE, encoding="utf-8") as f:
         text = f.read()
-    for m in re.finditer(r"(?m)^0 @(I\d+)@ INDI\n1 NAME [^\n/]*/([^/\n]*)/", text):
-        out[m.group(1)] = m.group(2).strip()
+    for chunk in re.split(r"(?m)^(?=0 )", text):
+        m = re.match(r"0 @(I\d+)@ INDI\b", chunk)
+        nm = m and re.search(r"(?m)^1 NAME [^\n/]*/([^/\n]*)/", chunk)
+        if nm:
+            out[m.group(1)] = nm.group(1).strip()
     return out
 
 
@@ -227,10 +246,49 @@ def sidecar_of(path):
     return None
 
 
+def _clean_sidecar_excerpt(s):
+    s = re.sub(r"(?m)^>\s?", "", s or "")
+    s = re.sub(r"TODO:.*?(?=(?:\s+[A-Z][a-z]+:)|$)", "", s, flags=re.S)
+    s = re.sub(r"\((?:claude|gemini|gpt)[^)]*\)", "", s, flags=re.I)
+    s = re.sub(r"[`*_]", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:700]
+
+
+def _extract_sidecar_translation(text):
+    """Extract a plain translation or reading summary from a pre-1901 sidecar note."""
+    t = re.search(r"(?m)^(?:[-*] )?\**(?:English )?Translation\**:\**\s*(.+)$", text, re.I)
+    if t:
+        return _clean_sidecar_excerpt(t.group(1))
+    sec = re.search(r"(?ms)^#{2,4}\s*(?:English )?Translation\b[^\n]*\n+(.+?)(?=\n#{1,4}\s|\Z)", text, re.I)
+    if sec:
+        return _clean_sidecar_excerpt(sec.group(1))
+    rd = re.search(
+        r"(?m)^(?:[-*] )?\**(?:Reading|Summary|English summary|Entries read on the saved image)(?: of the (?:entry|page))?(?: \([^)]*\))?\**[.:]\**\s*(.+)$",
+        text, re.I,
+    )
+    if rd:
+        return _clean_sidecar_excerpt(rd.group(1))
+    sec2 = re.search(r"(?ms)^#{2,4}\s*(?:Summary|What (?:it|the record) says)\b[^\n]*\n+(.+?)(?=\n#{1,4}\s|\Z)", text, re.I)
+    if sec2:
+        return _clean_sidecar_excerpt(sec2.group(1))
+    return ""
+
+
+def _has_crop_sibling(path):
+    stem, _ = os.path.splitext(path)
+    base_stem = re.sub(r"[-_](?:full|page)$", "", stem, flags=re.I)
+    if glob.glob(glob.escape(base_stem) + "-crop*") or glob.glob(glob.escape(base_stem) + "_crop*"):
+        return True
+    prefix = base_stem + "-crop"
+    return any(g.startswith(prefix) for g in archive()["listed"])
+
+
 def caption_of(path, citation):
     """A plain title, a group and a year for a record image, and the translation in its sidecar note if the record
     was made in 1900 or earlier (later notes can name living people, so only their title is used)."""
     base = os.path.basename(path)
+    stem_no_ext = os.path.splitext(base)[0]
     m = re.match(r"(\d{4})(?:-(\d\d))?(?:-(\d\d))?-?(.*)", base)
     yr = int(m.group(1)) if m else None
     rest = (m.group(4) if m else base).lower()
@@ -238,13 +296,13 @@ def caption_of(path, citation):
     title, tr = "", ""
     side = sidecar_of(path)
     if side:
-        text = open(side, encoding="utf-8").read()
+        with open(side, encoding="utf-8") as f:
+            text = f.read()
         h = re.search(r"(?m)^# (.+)$", text)
         if h:
             title = re.sub(r"[`*_]", "", h.group(1)).strip()
-        t = re.search(r"(?m)^(?:[-*] )?\**Translation\**:\**\s*(.+)$", text)
-        if t and yr and yr <= 1900:
-            tr = re.sub(r"[`*]", "", t.group(1)).strip()[:700]
+        if yr and yr <= 1900:
+            tr = _extract_sidecar_translation(text)
     if not title:
         if re.match(r"\d{4} ", citation):
             title = ", ".join(x.strip() for x in citation.split(",")[:2])
@@ -255,6 +313,16 @@ def caption_of(path, citation):
                 day = str(int(m.group(3))) + " " if m.group(3) and mon else ""
                 when = ", " + day + mon + m.group(1)
             title = word + when
+    # Distinguish tight entry crops from full register/census spreads so cards do not repeat identical titles.
+    title = re.sub(r"\s*\(crop\)\s*$", " (close-up)", title, flags=re.I)
+    crop_m = re.search(r"[-_]crop(?:[-_]([a-z0-9]+))?$", stem_no_ext, re.I)
+    if crop_m and not re.search(r"\b(?:close-up|crop)\b", title, re.I):
+        qual = crop_m.group(1)
+        tag = f"{qual.lower()} close-up" if qual and not qual.isdigit() else "close-up"
+        title = f"{title} ({tag})"
+    elif not crop_m and not re.search(r"\b(?:full page|close-up|crop)\b", title, re.I):
+        if re.search(r"[-_](?:full|page)$", stem_no_ext, re.I) or (side and _has_crop_sibling(path)):
+            title = f"{title} (full page)"
     return {"title": title, "group": group, "yr": yr, "tr": tr}
 
 
@@ -512,9 +580,30 @@ def date_phrase(d):
 
 def place_phrase(p):
     parts = [x.strip() for x in short_place(p).split(",") if x.strip()]
-    if len(parts) > 2:
-        parts = [parts[0], parts[-1]]
-    return ", ".join(parts)
+    if len(parts) <= 2:
+        return ", ".join(parts)
+    if parts[-1] in ("Germany", "France"):
+        if len(parts) == 3:
+            return ", ".join(parts)
+        if not SUB_OR_ADMIN.search(parts[1]):
+            return f"{parts[0]}, {parts[1]}, {parts[-1]}"
+        return f"{parts[0]}, {parts[-2]}, {parts[-1]}"
+    if (len(parts) >= 4 or SITE_LEAD.search(parts[0])) and not SUB_OR_ADMIN.search(parts[1]):
+        return f"{parts[0]}, {parts[1]}, {parts[-1]}"
+    return f"{parts[0]}, {parts[-1]}"
+
+
+def year_qual(events, labels):
+    """Qualifier prefix ('about ', 'before ', 'after ') when a vital year is not exact."""
+    e = next((ev for lab in labels for ev in events if ev.get("label") == lab and ev.get("date")), None)
+    d = (e.get("date") or "").strip() if e else ""
+    if d.startswith(("ABT ", "EST ", "CAL ", "BET ")):
+        return "about "
+    if d.startswith("BEF "):
+        return "before "
+    if d.startswith("AFT "):
+        return "after "
+    return ""
 
 
 def hedge(e):
@@ -668,7 +757,9 @@ def main():
                 if not allowed(c):
                     continue
                 for f in files_in(c):
-                    priv_img = is_private or re.search(r"\b19[45]0\b.*census|census.*\b19[45]0\b", c, re.I)
+                    priv_img = is_private or bool(
+                        re.search(r"\b19[45]0\s+(?:US\s+|U\.S\.\s+|federal\s+)?census\b|\bcensus\b[^;]{0,30}\b19[45]0\b", c, re.I)
+                    )
                     key = make_image(f, bool(priv_img), priv_imgs if priv_img else pub_imgs, c, k)
                     if key:
                         (imgs_priv if priv_img else imgs_pub).append(key)
@@ -678,6 +769,12 @@ def main():
         rec = {"n": names[k], "sn": sname.get(k, ""), "alt": p["names"][1:], "sx": p["sex"], "by": p["by"], "dy": p["dy"],
                "est": None if p["by"] else (est.get(k) or [None])[0], "famc": p["famc"], "fams": p["fams"],
                "link": p["link"], "regions": sorted({r for e in p["events"] for r in regions(e.get("place"))})}
+        bq = year_qual(p["events"], ("Born", "Christened", "Baptized")) if p["by"] else ""
+        dq = year_qual(p["events"], ("Died", "Buried")) if p["dy"] else ""
+        if bq:
+            rec["bq"] = bq
+        if dq:
+            rec["dq"] = dq
         story = stories.get(k, [])
         rec["intro"] = intro_of(k, p, people, fams, names, living)
         if k in living:
@@ -687,6 +784,9 @@ def main():
                              story=[] if k in recent else story, notes=[] if k in recent else notes, rc=1 if k in recent else 0)
         if k in recent:
             priv_people[k] = {"ev": evs_priv, "story": story, "notes": notes, "img": sorted(set(imgs_priv))}
+        elif imgs_priv:
+            priv_people[k] = {"img": sorted(set(imgs_priv))}
+            audience[k] = sorted(living_desc(k, 8))
 
     pub_fams, priv_fams = {}, {}
     for f, fam in fams.items():
@@ -718,16 +818,31 @@ def main():
             if par not in anc:
                 anc[par] = g + 1
                 stack.append((par, g + 1))
+    def eff_year(k, seen=()):
+        if people[k]["by"]:
+            return people[k]["by"]
+        if est.get(k) and est[k][0]:
+            return est[k][0]
+        ev_ys = [sort_year(e.get("date")) for e in people[k]["events"] if e["tag"] not in SKIP_TAGS]
+        ev_ys = [int(y) for y in ev_ys if y]
+        if ev_ys:
+            return min(ev_ys) - 25
+        if k in seen:
+            return None
+        kid_ys = [eff_year(c, (*seen, k)) for c in graph[k]["c"] if c in people]
+        kid_ys = [y for y in kid_ys if y]
+        return min(kid_ys) - 30 if kid_ys else None
+
     by_sn = {}
     for k in anc:
         s = sname.get(k)
-        if s and people[k]["by"]:
+        if s and eff_year(k):
             by_sn.setdefault(s, []).append(k)
     lines = []
     for s, ks in by_sn.items():
         if len(ks) < 2:
             continue
-        founder = min(ks, key=lambda k: people[k]["by"])
+        founder = min(ks, key=eff_year)
         chain, cur = [founder], founder
         while cur != root:
             nxt = next((c for c in graph[cur]["c"] if c == root or c in anc), None)
@@ -737,7 +852,7 @@ def main():
             cur = nxt
         chain = [c for c in chain if c not in living]
         lines.append({"sn": s, "founder": founder, "chain": chain, "gens": len(ks)})
-    lines.sort(key=lambda l: (-l["gens"], people[l["founder"]]["by"]))
+    lines.sort(key=lambda l: (-l["gens"], eff_year(l["founder"])))
 
     history = read_json(os.path.join(SRC, "history-events.json"), {}).get("events", [])
 
@@ -750,12 +865,21 @@ def main():
             raise SystemExit(f"service.json: {s['person']} is living and may not appear")
         else:
             service.append(s)
+    joined_meta = [
+        {
+            "offset": entry.get("offset", 1000000 * (idx + 1)),
+            "label": entry.get("label", ""),
+            "same": [v.strip("@") for v in (entry.get("same_people") or {}).values()],
+        }
+        for idx, entry in enumerate(SITE_CONF["joined_trees"] or [])
+    ]
     site = {k: SITE_CONF[k] for k in ("name", "owner_name", "root_name", "story_footer", "history_footer", "origins_note",
                                       "request_example", "regions", "countries")}
-    public = {"built": date.today().isoformat(), "root": root, "site": site, "people": pub_people, "fams": pub_fams,
+    public = {"built": date.today().isoformat(), "root": root, "site": site, "joined": joined_meta, "people": pub_people, "fams": pub_fams,
               "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": chapters, "service": service}
     private = {"built": public["built"], "people": priv_people, "fams": priv_fams, "images": priv_imgs,
-               "graph": graph, "living": sorted(living), "audience": {k: audience[k] for k in recent},
+               "graph": graph, "living": sorted(living),
+               "audience": {k: audience[k] for k in priv_people if k not in living and audience.get(k)},
                "names": {k: names[k] for k in living}}
 
     os.makedirs(os.path.join(SITE, "data"), exist_ok=True)

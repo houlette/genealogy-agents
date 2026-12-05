@@ -303,6 +303,25 @@ class SignIn(AppCase):
         self.assertIn("expired", again.text)
         self.assertNotIn("set-cookie", again.headers)
 
+    def test_signin_link_carries_page_hash_across_browsers(self):
+        self.add_reader("amy@example.org", name="Amy")
+        c = self.client()
+        r = c.post("/signin", data={"email": "amy@example.org", "hash": "#/p/I6"})
+        self.assertEqual(r.status_code, 200)
+        text = self.sent[0][2]
+        m = re.search(r"/auth/login\?t=([^&\s]+)&next=(\S+)", text)
+        self.assertIsNotNone(m, text)
+        tok = m.group(1)
+        g = self.client().get("/auth/login", params={"t": tok, "next": "#/p/I6"})
+        self.assertIn('name="next" value="#/p/I6"', g.text)
+        post = self.client().post("/auth/login", data={"t": tok, "next": "#/p/I6"}, follow_redirects=False)
+        self.assertEqual((post.status_code, post.headers["location"]), (303, "/#/p/I6"))
+        # Unsafe next values are ignored rather than redirected off-site.
+        tok2 = self.mod.new_link("amy@example.org", 10, "https://evil.example").split("t=")[1]
+        self.assertNotIn("evil", tok2)
+        post2 = self.client().post("/auth/login", data={"t": tok2, "next": "//evil.example"}, follow_redirects=False)
+        self.assertEqual(post2.headers["location"], "/")
+
     def test_expired_link_fails(self):
         self.add_reader("amy@example.org")
         url = self.mod.new_link("amy@example.org", -1)
@@ -640,6 +659,13 @@ class GrandparentsRule(AppCase):
 
     def test_cousin_sees_the_same_family(self):
         self.assertEqual(self.vis("I8"), {"I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10"})
+
+    def test_spouse_sees_partners_close_family(self):
+        # Mia (I5, married to Karl I3) sees Karl's close family, including Karl's aunt Uma (I12), sister Lena (I4), nephew Paul (I8) and Paul's spouse Rita (I9).
+        self.assertEqual(self.vis("I5"), self.vis("I3"))
+        self.assertEqual(self.vis("I5"), {"I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10", "I12"})
+        # Rita (I9, married to Paul I8) sees Paul's close family on Lena and Karl's side (not great-aunt Uma I12).
+        self.assertEqual(self.vis("I9"), {"I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10"})
 
     def test_grandchild_does_not_see_great_aunts(self):
         self.assertEqual(self.vis("I10"), {"I3", "I5", "I6", "I7", "I10"})

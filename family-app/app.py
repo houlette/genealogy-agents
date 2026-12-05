@@ -231,12 +231,16 @@ def send_email(to, subject, text):
         return False
 
 
-def new_link(email, minutes):
+SAFE_HASH = re.compile(r"^#/[\w/%.~-]*$")
+
+
+def new_link(email, minutes, next_hash=""):
     tok = secrets.token_urlsafe(32)
     with closing(db()) as con:
         con.execute("insert into links values(?, ?, ?, null)", (h(tok), email, time.time() + minutes * 60))
         con.commit()
-    return f"{BASE_URL}/auth/login?t={tok}"
+    tail = f"&next={quote(next_hash)}" if next_hash and SAFE_HASH.match(next_hash) else ""
+    return f"{BASE_URL}/auth/login?t={tok}{tail}"
 
 
 # ---------- pages ----------
@@ -266,34 +270,37 @@ def page(title, body, wide=False):
 E = html.escape
 
 
-# The part of an address after "#" (which person or chapter) never reaches the server, so the sign-in page saves
-# it in the browser and the site opens that page after sign-in (site-src/app.js, boot).
-REMEMBER_PAGE = """<script>try{if(location.hash.length>2)localStorage.setItem("family_next",JSON.stringify({h:location.hash,t:Date.now()}))}catch(e){}</script>"""
+# The part of an address after "#" (which person or chapter) never reaches the server on GET, so the sign-in page
+# saves it in localStorage and also puts it in the form so the emailed sign-in link carries it across browsers.
+REMEMBER_PAGE = """<script>try{if(location.hash.length>2){localStorage.setItem("family_next",JSON.stringify({h:location.hash,t:Date.now()}));var nh=document.getElementById("nhash");if(nh)nh.value=location.hash}}catch(e){}</script>"""
 
 
 @app.get("/signin")
-def signin_form(email: str = "", next: str = "/"):
+def signin_form(email: str = "", next: str = "/", hash: str = ""):
+    nh = hash if SAFE_HASH.match(hash or "") else ""
     return page(f"Sign in: {site_name()}", f"""<h1>{E(site_name())}</h1>
 <p>This is a private family history. Enter your email address and we will send you a link to sign in. There is no password.</p>
 <form method="post" action="/signin"><label for="e">Email address</label><input id="e" name="email" type="email" required autocomplete="email" value="{E(email)}">
+<input type="hidden" id="nhash" name="hash" value="{E(nh)}">
 <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true"><button type="submit">Send me a link</button></form>
 {REMEMBER_PAGE}""")
 
 
 @app.post("/signin")
-def signin(request: Request, email: str = Form(""), website: str = Form("")):
+def signin(request: Request, email: str = Form(""), website: str = Form(""), hash: str = Form("")):
     if not same_origin(request):
         return Response("Bad origin", 403)
+    nh = hash if SAFE_HASH.match(hash or "") else ""
     email = norm(email)
     if website or not valid_email(email):
-        return signin_form(email)
+        return signin_form(email, hash=nh)
     if limited("ip:" + client_ip(request), 20, 3600) or limited("signin:" + email, 5, 3600):
         return page("Please wait", "<h1>Please wait a little</h1><p>Too many sign-in attempts. Try again in an hour.</p>")
     with closing(db()) as con:
         r = con.execute("select status from readers where email = ?", (email,)).fetchone()
     if r and r["status"] == "approved":
         if not send_email(email, f"Your sign-in link for {site_name()}",
-                          f"Here is your link to sign in to {site_name()}:\n\n{new_link(email, LINK_MINUTES)}\n\n"
+                          f"Here is your link to sign in to {site_name()}:\n\n{new_link(email, LINK_MINUTES, nh)}\n\n"
                           f"It works once and expires in {LINK_MINUTES} minutes. If you did not ask for it, ignore this email."):
             return page("Email not sent", f"<h1>We could not send the email</h1><p>The site could not send a sign-in link to <b>{E(email)}</b> just now. "
                         f"Please try again later, or ask {E(owner_name())} for a link.</p>")
@@ -348,16 +355,19 @@ def request_access(request: Request, email: str = Form(""), name: str = Form("")
 
 
 @app.get("/auth/login")
-def login_confirm(t: str = ""):
+def login_confirm(t: str = "", next: str = ""):
     # A button press is needed because email security scanners open links and would use them up.
+    nh = next if SAFE_HASH.match(next or "") else ""
+    extra = f'<input type="hidden" name="next" value="{E(nh)}">' if nh else ""
     return page("Sign in", f"""<h1>{E(site_name())}</h1><p>Press the button to finish signing in on this device.</p>
-<form method="post" action="/auth/login"><input type="hidden" name="t" value="{E(t)}"><button type="submit">Sign in</button></form>""")
+<form method="post" action="/auth/login"><input type="hidden" name="t" value="{E(t)}">{extra}<button type="submit">Sign in</button></form>""")
 
 
 @app.post("/auth/login")
-def login(request: Request, t: str = Form("")):
+def login(request: Request, t: str = Form(""), next: str = Form("")):
     if not same_origin(request):
         return Response("Bad origin", 403)
+    nh = next if SAFE_HASH.match(next or "") else ""
     now = time.time()
     with closing(db()) as con:
         row = con.execute("select email from links where hash = ? and used is null and expires > ?", (h(t), now)).fetchone()
@@ -367,7 +377,7 @@ def login(request: Request, t: str = Form("")):
         tok = secrets.token_urlsafe(32)
         con.execute("insert into sessions values(?, ?, ?, ?, ?)", (h(tok), row["email"], now, now + SESSION_DAYS * 86400, now))
         con.commit()
-    resp = RedirectResponse("/", 303)
+    resp = RedirectResponse("/" + nh, 303)
     resp.set_cookie(COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, secure=SECURE, samesite="lax")
     return resp
 
@@ -414,28 +424,30 @@ def private_data():
 
 
 def visible_living(reader):
-    """The grandparents rule: living people who are the reader's ancestors or descendants, descendants of the
-    reader's parents and grandparents, and spouses of all of these. The admin sees everyone."""
+    """The grandparents rule, applied to the reader and the reader's spouses: living people who are their ancestors
+    or descendants, descendants of their parents and grandparents, and spouses of all of these. The admin sees everyone."""
     d = private_data()
     living = set(d["living"])
-    if reader.get("email") == ADMIN_EMAIL:
+    if ADMIN_EMAIL and reader.get("email") == ADMIN_EMAIL:
         return living
     me, g = reader.get("person"), d["graph"]
     if not me or me not in g:
         return set()
+    seeds = {me} | {s for s in g[me]["s"] if s in g}
     seen, core = set(), set()
 
     def ancestors(k):
         for p in g[k]["p"]:
-            if p not in seen:
+            if p in g and p not in seen:
                 seen.add(p)
                 ancestors(p)
-    ancestors(me)
+    for s in seeds:
+        ancestors(s)
     core |= seen
-    tops = {me}
-    frontier = {me}
+    tops = set(seeds)
+    frontier = set(seeds)
     for _ in range(2):
-        frontier = {p for k in frontier for p in g[k]["p"]}
+        frontier = {p for k in frontier for p in g[k]["p"] if p in g}
         tops |= frontier
     stack = list(tops)
     while stack:
@@ -443,22 +455,24 @@ def visible_living(reader):
         if k in core and k not in tops:
             continue
         core.add(k)
-        stack += [c for c in g[k]["c"] if c not in core]
+        stack += [c for c in g[k]["c"] if c in g and c not in core]
     core |= {s for k in list(core) for s in g[k]["s"]}
     return core & living
 
 
 def private_for(reader):
     d = private_data()
+    is_admin = bool(ADMIN_EMAIL and reader.get("email") == ADMIN_EMAIL)
     vis = visible_living(reader)
-    people = {k: v for k, v in d["people"].items() if k in vis or (k not in d["living"] and set(d["audience"].get(k, [])) & vis)}
+    people = {k: v for k, v in d["people"].items()
+              if is_admin or k in vis or (k not in d["living"] and set(d["audience"].get(k, [])) & vis)}
     # A family with a living member is shown only if one of its living members is visible.
     members = {}
     for k, p in d["people"].items():
         for f in p.get("fams", []) if k in d["living"] else []:
             members.setdefault(f, set()).add(k)
-    fams = {f: v for f, v in d["fams"].items() if members.get(f, set()) & vis}
-    imgs = {i for p in people.values() for i in p.get("img", [])}
+    fams = {f: v for f, v in d["fams"].items() if is_admin or (members.get(f, set()) & vis)}
+    imgs = set(d["images"]) if is_admin else {i for p in people.values() for i in p.get("img", [])}
     return {"people": people, "fams": fams, "images": {k: v for k, v in d["images"].items() if k in imgs}}
 
 
