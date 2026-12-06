@@ -314,7 +314,7 @@ function closeMenu() { $("#top").classList.remove("open"); const mb = $("#menubt
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -335,6 +335,7 @@ function route() {
   if (h[0] === "plats") return showPlats(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "neighborhoods") return showNeighborhoods(decodeURIComponent(h[1] || "") || null, h[2] != null && h[2] !== "" ? +h[2] : null);
   if (h[0] === "work") return showWork();
+  if (h[0] === "curiosities") return showCuriosities(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "stories") return showStories();
   if (h[0] === "numbers") return showNumbers();
   if (h[0] === "story") { const st = (D.stories || []).find(x => x.slug === h[1]); return st ? showStory(st) : showStories(); }
@@ -375,6 +376,8 @@ function viewClick(ev) {
     if (current === "voyages") { VY.allSides = false; VY.i = -1; showVoyages(null); return; }
     if (current === "villages") { VL.allClusters = false; showVillages(VL.slug); return; }
     if (current === "plats") { LP.allSides = false; LP.i = -1; showPlats(null); return; }
+    if (current === "curiosities") { CU.allSides = false; CU.spot = ""; showCuriosities(null); return; }
+    if (current === "stories") { showStories(); return; }
     if (current === "neighborhoods") { NB.allCities = false; showNeighborhoods(NB.slug, null); return; }
     if (current === "numbers") { showNumbers(); return; }
   }
@@ -781,6 +784,7 @@ function showPerson(k) {
         ${personVoyages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/voyages/${encodeURIComponent(v.slug)}">${v.ship ? `Voyage of the ${esc(v.ship)}` : "Atlantic crossing"}</a>`).join("")}
         ${personVillages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/villages/${encodeURIComponent(v.slug)}">${esc(v.short)} villages</a>`).join("")}
         ${personPlats(k).slice(0, 2).map(pl => `<a class="btn ghost" href="#/plats/${encodeURIComponent(pl.slug)}">Survey plat: ${esc(pl.short || pl.title)}</a>`).join("")}
+        ${personCuriosities(k).slice(0, 2).map(c => `<a class="btn ghost" href="#/curiosities/${encodeURIComponent(c.slug)}">Archive scene: ${esc(c.short || c.title)}</a>`).join("")}
         ${personNeighborhoods(k).slice(0, 3).map(h => `<a class="btn ghost" href="#/neighborhoods/${encodeURIComponent(h.slug)}/${h.stopIdx}">Walk ${esc(h.short)}</a>`).join("")}
         ${(D.service || []).some(x => x.person === k) ? `<a class="btn ghost" href="#/service/${k}">Military service</a>` : ""}
         <button class="btn ghost" type="button" data-print>Print this page</button>
@@ -1707,12 +1711,203 @@ function drawLives(first) {
 }
 
 // ---------- stories (stage 4): text scrolls, the map follows ----------
+const CU = {kind: "", order: "chrono", q: "", imgOnly: false, allSides: false, spot: ""};
+const CU_KINDS = {
+  lawsuits: {id: "lawsuits", label: "Lawsuits & feuds", color: "#a3471f"},
+  weather: {id: "weather", label: "Weather & daily life", color: "#2f6f9f"},
+  wills: {id: "wills", label: "Wills & family drama", color: "#8c5c19"},
+  survival: {id: "survival", label: "Work & survival", color: "#2e6b4e"},
+};
+function curiositiesForSide(mode = SIDE, forceAll = false) {
+  const all = D?.curiosities || [];
+  if (!all.length) return {list: [], total: 0, filtered: false};
+  const tset = treeSetForRoots(activeRoots(mode));
+  const scored = all.map((c, idx) => ({c, idx, hits: (c.people || []).filter(p => tset.has(p)).length}));
+  if (forceAll) return {list: scored.sort((a, b) => (a.c.y || 9999) - (b.c.y || 9999) || a.idx - b.idx).map(x => x.c), total: all.length, filtered: false};
+  const matched = scored.filter(x => x.hits > 0).sort((a, b) => (a.c.y || 9999) - (b.c.y || 9999) || a.idx - b.idx);
+  if (!matched.length) return {list: all, total: all.length, filtered: false};
+  return {list: matched.map(x => x.c), total: all.length, filtered: matched.length < all.length};
+}
+function personCuriosities(k) {
+  return (D?.curiosities || []).filter(c => (c.people || []).includes(k)).map(c => ({slug: c.slug, short: c.short || c.title, title: c.title}));
+}
+function storySwitchHtml(mode) {
+  if (!(D?.curiosities || []).length) return "";
+  const cuCnt = curiositiesForSide(SIDE, CU.allSides).list.length;
+  return `<div class="treeswitch storyswitch" role="group" aria-label="Stories view"><a href="#/stories" class="${mode === "stories" ? "on" : ""}">Branch chapters (${(D.stories || []).length})</a><a href="#/curiosities" class="${mode === "curiosities" ? "on" : ""}">Cabinet of curiosities (${cuCnt})</a></div>`;
+}
+function cuKindIconSvg(kind) {
+  if (kind === "lawsuits") return `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2v12M4 14h8M3 5h10M3 5l-2 4h4L3 5zm10 0l-2 4h4l-2-4z"/></svg>`;
+  if (kind === "weather") return `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="3.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>`;
+  if (kind === "wills") return `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 2.5h7.5a1.5 1.5 0 0 1 1.5 1.5v9.5H5.5A1.5 1.5 0 0 1 4 12V2.5z"/><path d="M6.5 5.5h4M6.5 8h4"/><circle cx="10" cy="11.2" r="1.4" fill="currentColor"/></svg>`;
+  return `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><polygon points="8,4.2 9.4,8 8,11.8 6.6,8" fill="currentColor" stroke="none"/></svg>`;
+}
+function cuEmblemSvg(emblem) {
+  if (emblem !== "cauldron") return "";
+  return `<svg class="cuemblem" viewBox="0 0 52 60" width="48" height="56" role="img" aria-label="Blazon: on a silver shield, a black three-legged iron cauldron">
+    <path d="M4 5h44v23c0 15.5-10.5 25-22 29C14.5 53 4 43.5 4 28V5z" fill="#f7f5f0" stroke="#5b5349" stroke-width="2"/>
+    <path d="M7.5 8.5h37v19.5c0 13.2-8.8 21.5-18.5 25-9.7-3.5-18.5-11.8-18.5-25V8.5z" fill="none" stroke="#b5ada0" stroke-width="1"/>
+    <path d="M18 22c0-6.5 16-6.5 16 0" fill="none" stroke="#1d1b18" stroke-width="2.1"/>
+    <path d="M15.5 23h21l-1.5 2.5c1.8 3.2 1.5 8.5-2 11.2H19c-3.5-2.7-3.8-8-2-11.2L15.5 23z" fill="#1d1b18"/>
+    <path d="M15.5 25.5c-2.6 0-2.6 4.2 0 4.2M36.5 25.5c2.6 0 2.6 4.2 0 4.2" fill="none" stroke="#1d1b18" stroke-width="1.9"/>
+    <path d="M20.5 36l-2 7.5M26 36.5v7.2M31.5 36l2 7.5" stroke="#1d1b18" stroke-width="2.2" stroke-linecap="round"/>
+  </svg>`;
+}
 function showStories() {
   current = "stories"; stop();
   const list = D.stories || [];
-  $("#view").innerHTML = `<div class="records"><h1>Stories</h1><p class="sub">Chapters of the family's history, one for each branch. As you read down a chapter, the map follows along.</p>
+  const hasCu = (D.curiosities || []).length > 0;
+  $("#view").innerHTML = `<div class="records">${hasCu ? `<div class="nbtopbar">${storySwitchHtml("stories")}${sideSwitchHtml()}</div>` : ""}<h1>Stories</h1><p class="sub">Chapters of the family's history, one for each branch. As you read down a chapter, the map follows along.${hasCu ? ` Or flip through <a href="#/curiosities">Cabinet of curiosities</a> for short one-minute scenes from the archives.` : ""}</p>
     <div class="storylist">${list.map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="k">${esc(st.line ? "The " + st.line + " line" : "")}</div>
       <h2>${esc(st.title)}</h2><p>${esc(st.subtitle)}</p></a>`).join("") || "<p>No chapters yet.</p>"}</div></div>`;
+}
+function showCuriosities(slug) {
+  current = "curiosities"; stop();
+  if (slug) {
+    const target = (D?.curiosities || []).find(x => x.slug === slug);
+    if (target) {
+      const ownHits = curiositiesForSide("own").list.some(x => x.slug === slug);
+      const spHits = curiositiesForSide("spouse").list.some(x => x.slug === slug);
+      if (!ownHits && spHits && SIDE === "own") SIDE = "spouse";
+      else if (!ownHits && !spHits) CU.allSides = true;
+      CU.kind = ""; CU.q = ""; CU.imgOnly = false; CU.spot = slug;
+    }
+  }
+  const {list: sideList, total: totalAll, filtered: sideFiltered} = curiositiesForSide(SIDE, CU.allSides);
+  const imgsOf = c => [...new Set((c.files || []).map(fn => FILEKEY[fn]).filter(k => k && IMG[k]))];
+  const withImgCount = sideList.filter(c => imgsOf(c).length > 0).length;
+  const usedKinds = Object.values(CU_KINDS).filter(kd => sideList.some(c => c.kind === kd.id));
+  const yrs = sideList.map(c => c.y).filter(Boolean);
+  const spanTxt = yrs.length >= 2 ? `${Math.min(...yrs)}–${Math.max(...yrs)}` : "";
+
+  $("#view").innerHTML = `<div class="records cuview">
+    <div class="nbtopbar">${storySwitchHtml("curiosities")}${sideSwitchHtml()}</div>
+    <div class="cuhero">
+      <div>
+        <h1>Cabinet of curiosities</h1>
+        <p class="sub">Short, true one-minute scenes from court rolls, wills, tax books, and parish margins${spanTxt ? ` (${spanTxt})` : ""}, grounded in the original words of the record. Tap any ancestor's name to visit their page, or open a saved manuscript scan to inspect it closely.</p>
+      </div>
+      <button type="button" class="btn cudeal" id="cudeal">Deal a random scene</button>
+    </div>
+
+    <div class="cucontrols">
+      <div class="chips cuchips" role="group" aria-label="Filter by kind of episode">
+        <button type="button" data-cukind="" aria-pressed="${String(!CU.kind)}">All scenes (${sideList.length})</button>
+        ${usedKinds.map(kd => {
+          const n = sideList.filter(c => c.kind === kd.id).length;
+          return `<button type="button" data-cukind="${kd.id}" aria-pressed="${String(CU.kind === kd.id)}"><i class="nbdot" style="background:${kd.color}"></i>${esc(kd.label)} (${n})</button>`;
+        }).join("")}
+        ${withImgCount ? `<button type="button" data-cuimg="1" aria-pressed="${String(CU.imgOnly)}">With record scan (${withImgCount})</button>` : ""}
+      </div>
+      <div class="curow2">
+        <input id="cuq" class="cusearch" type="search" placeholder="Search surname, place, or keyword..." aria-label="Search curiosity scenes" value="${esc(CU.q)}">
+        <div class="treeswitch cuorder" role="group" aria-label="Sort order">
+          <button type="button" data-cuord="chrono" class="${CU.order === "chrono" ? "on" : ""}">Oldest first</button>
+          <button type="button" data-cuord="recent" class="${CU.order === "recent" ? "on" : ""}">Newest first</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="hint cucount" id="cucount" aria-live="polite"></p>
+    <div class="cugrid" id="cugrid"></div>
+    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="cuallsides">Show all ${totalAll} scenes across both sides of the family</button></p>` : ""}
+  </div>`;
+
+  const renderDeck = () => {
+    const words = fold(CU.q).split(/\s+/).filter(Boolean);
+    let vis = sideList.filter(c => {
+      if (CU.kind && c.kind !== CU.kind) return false;
+      if (CU.imgOnly && !imgsOf(c).length) return false;
+      if (words.length) {
+        const pNames = (c.people || []).filter(known).map(k => P[k].n).join(" ");
+        const hay = fold(`${c.title} ${c.short || ""} ${c.region || ""} ${c.date || ""} ${c.quote || ""} ${c.quote_trans || ""} ${c.text || ""} ${pNames}`);
+        if (!words.every(w => hay.includes(w))) return false;
+      }
+      return true;
+    });
+    vis = [...vis].sort((a, b) => CU.order === "recent" ? (b.y || 0) - (a.y || 0) : (a.y || 9999) - (b.y || 9999));
+
+    const cntEl = $("#cucount"), gridEl = $("#cugrid");
+    if (cntEl) {
+      cntEl.textContent = vis.length === sideList.length
+        ? `Showing all ${vis.length} archival scenes.`
+        : `Showing ${vis.length} of ${sideList.length} scenes.`;
+    }
+    if (!gridEl) return;
+    if (!vis.length) {
+      gridEl.innerHTML = `<div class="cuempty"><p>No archival scenes match that filter.</p><button type="button" class="btn ghost" id="cureset">Show all scenes</button></div>`;
+      $("#cureset")?.addEventListener("click", () => { CU.kind = ""; CU.q = ""; CU.imgOnly = false; const qEl = $("#cuq"); if (qEl) qEl.value = ""; renderDeck(); });
+      return;
+    }
+    gridEl.innerHTML = vis.map(c => {
+      const kd = CU_KINDS[c.kind] || CU_KINDS.survival;
+      const who = (c.people || []).filter(known);
+      const imgs = imgsOf(c);
+      const isSpot = CU.spot === c.slug;
+      const emb = cuEmblemSvg(c.emblem);
+      return `<article class="cucard${isSpot ? " spotlight" : ""}" data-slug="${esc(c.slug)}">
+        <div class="vycardtop cucardtop">
+          <span class="cudate">${esc(c.date || c.y || "")}${c.region ? ` · ${esc(c.region)}` : ""}</span>
+          <span class="vltiebadge cubadge" style="--tc:${kd.color}">${cuKindIconSvg(c.kind)}${esc(kd.label)}</span>
+        </div>
+        <h2>${esc(c.title)}</h2>
+        ${c.quote ? `<blockquote class="cuquote${emb ? " with-emblem" : ""}">
+          ${emb}
+          <div>
+            <p class="cuqorig">&ldquo;${esc(c.quote)}&rdquo;</p>
+            ${c.quote_trans ? `<p class="cuqtrans">${esc(c.quote_trans)}</p>` : ""}
+          </div>
+        </blockquote>` : ""}
+        ${who.length ? `<div class="nbwho">${who.map(k => {
+          const rl = relLabel(k);
+          const rlCap = rl ? rl[0].toUpperCase() + rl.slice(1) : "";
+          return `<a class="nbperson" href="#/p/${k}"><b>${esc(P[k].n)}</b>${rlCap ? `<span>${esc(rlCap)}</span>` : ""}</a>`;
+        }).join("")}</div>` : ""}
+        <p class="cubody">${esc(c.text || "")}</p>
+        ${c.context_note ? `<p class="cuctx">${esc(c.context_note)}</p>` : ""}
+        ${imgs.length ? `<div class="grid nbimgs cuimgs">${imgs.map(recCard).join("")}</div>` : ""}
+        ${(c.links || []).length ? `<div class="nblinks culinks">${c.links.map(lk => {
+          const ext = /^https?:/i.test(lk.href || "");
+          return ext
+            ? `<a class="btn ghost nbsv" href="${esc(lk.href)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`
+            : `<a class="btn ghost nbsv" href="${esc(lk.href)}">${esc(lk.label)} &rsaquo;</a>`;
+        }).join("")}</div>` : ""}
+        ${c.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(c.src)}</p></details>` : ""}
+      </article>`;
+    }).join("");
+  };
+
+  renderDeck();
+
+  document.querySelectorAll(".cuchips [data-cukind]").forEach(b => b.addEventListener("click", () => {
+    CU.kind = CU.kind === b.dataset.cukind ? "" : b.dataset.cukind;
+    CU.spot = "";
+    showCuriosities(null);
+  }));
+  document.querySelector(".cuchips [data-cuimg]")?.addEventListener("click", () => {
+    CU.imgOnly = !CU.imgOnly;
+    CU.spot = "";
+    showCuriosities(null);
+  });
+  document.querySelectorAll(".cuorder [data-cuord]").forEach(b => b.addEventListener("click", () => {
+    CU.order = b.dataset.cuord;
+    document.querySelectorAll(".cuorder [data-cuord]").forEach(x => x.classList.toggle("on", x.dataset.cuord === CU.order));
+    renderDeck();
+  }));
+  $("#cuq")?.addEventListener("input", e => { CU.q = e.target.value; CU.spot = ""; renderDeck(); });
+  $("#cuallsides")?.addEventListener("click", () => { CU.allSides = true; showCuriosities(null); });
+  $("#cudeal")?.addEventListener("click", () => {
+    if (!sideList.length) return;
+    const pool = sideList.length > 1 ? sideList.filter(c => c.slug !== CU.spot) : sideList;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    CU.kind = ""; CU.q = ""; CU.imgOnly = false; CU.spot = pick.slug;
+    showCuriosities(null);
+    setTimeout(() => document.querySelector(`.cucard[data-slug="${CSS.escape(pick.slug)}"]`)?.scrollIntoView({behavior: "smooth", block: "center"}), 40);
+  });
+
+  if (slug && CU.spot === slug) {
+    setTimeout(() => document.querySelector(`.cucard[data-slug="${CSS.escape(slug)}"]`)?.scrollIntoView({behavior: "smooth", block: "center"}), 60);
+  }
 }
 const S = {map: null, obs: null, layers: null, i: -1};
 function showStory(st) {
@@ -4637,13 +4832,14 @@ function showHome() {
       : `<section><h2>The family lines</h2><p class="sub">Each surname, followed back as far as the records go.</p><div class="tilegrid">${lines}</div></section>`}
     ${stories.length ? `<section><h2>Read a story</h2><p class="sub">Each chapter tells how one branch of the family came to be where it is.</p>
       <div class="storylist">${topStories.map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="k">${esc(st.line ? "The " + st.line + " line" : "")}</div><h3>${esc(st.title)}</h3><p>${esc(st.subtitle)}</p></a>`).join("")}</div>
-      ${stories.length > 3 ? `<a class="more" href="#/stories">All ${stories.length} stories &rsaquo;</a>` : ""}</section>` : ""}
+      <div class="homestorylinks">${stories.length > 3 ? `<a class="more" href="#/stories">All ${stories.length} branch chapters &rsaquo;</a>` : ""}${(D.curiosities || []).length ? `<a class="more" href="#/curiosities">Cabinet of curiosities: ${curiositiesForSide(SIDE).list.length} one-minute archive scenes &rsaquo;</a>` : ""}</div></section>` : ""}
     ${day ? `<section><h2>${day.off === 0 ? "On this day in the family" : `Coming up on ${day.d.getDate()} ${MONTHS_FULL[day.d.getMonth()]}`}</h2>
       <ul class="onthisday">${day.hits.map(x => `<li><span class="yr">${x.y}</span><a href="#/p/${x.k}">${esc(x.text)}</a>, ${day.year - x.y} years ago${x.pl ? `<div class="where">${esc(x.pl)}</div>` : "."}</li>`).join("")}</ul></section>` : ""}
     <section><h2>More to explore</h2><div class="tilegrid">
       <a class="tile2" href="#/tree"><b>Family tree</b><span>${linked ? "Everyone you descend from" : `Everyone ${esc(viewName())} descends from`}, in one picture.</span></a>
       <a class="tile2" href="#/timeline"><b>Timeline</b><span>Every ancestor's life, century by century, by family line.</span></a>
       <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
+      ${(D.curiosities || []).length ? `<a class="tile2" href="#/curiosities"><b>Cabinet of curiosities</b><span>${(D.curiosities || []).length} short, true scenes from court rolls, wills, and parish margins.</span></a>` : ""}
       ${hasVoyages() ? `<a class="tile2" href="#/voyages"><b>Across the Atlantic</b><span>Ships, ports, and passenger lists for the ancestors who crossed from Europe.</span></a>` : ""}
       ${(D.villages || []).length ? `<a class="tile2" href="#/villages"><b>Ancestral villages</b><span>Neighboring parishes where our families stood as godparents, witnesses, and neighbors before marrying.</span></a>` : ""}
       ${(D.plats || []).length ? `<a class="tile2" href="#/plats"><b>Land &amp; plats</b><span>${(D.plats || []).length} frontier land grants, metes-and-bounds survey plats, and chains of title.</span></a>` : ""}

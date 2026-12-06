@@ -592,6 +592,38 @@ ol.plchain li::before { content: ""; position: absolute; left: -19px; top: 8px; 
 .wplatlink { border-color: var(--accent); color: var(--accent); text-decoration: none; }
 .wplatlink:hover { background: var(--accent); color: var(--accent-ink); }
 
+/* Cabinet of curiosities (#/curiosities) */
+.homestorylinks { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 10px; }
+.homestorylinks .more { margin-top: 0; }
+.cuview { max-width: 1140px; }
+.cuhero { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 20px; margin-bottom: 14px; }
+.cuhero h1 { margin: 0 0 6px; }
+.cuhero .sub { margin: 0; max-width: 72ch; }
+.cudeal { flex: 0 0 auto; align-self: center; }
+.cucontrols { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.cuchips { margin: 0; }
+.cuchips button { display: inline-flex; align-items: center; gap: 6px; }
+.curow2 { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+.cusearch { min-height: var(--tap); padding: 7px 14px; border: 1px solid var(--muted); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: .95rem; width: min(380px, 100%); }
+.cucount { margin: 4px 0 12px; }
+.cugrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; align-items: start; }
+.cucard { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; transition: border-color .2s, box-shadow .2s; }
+.cucard.spotlight { border: 2px solid var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent), var(--shadow); }
+.cucardtop { margin-bottom: 6px; }
+.cudate { font-weight: 700; font-size: .88rem; color: var(--accent); }
+.cubadge svg { flex: 0 0 auto; }
+.cucard h2 { font: 600 1.32rem/1.24 var(--serif); margin: 2px 0 8px; color: var(--ink); }
+.cuquote { margin: 4px 0 10px; padding: 10px 13px; border-radius: 9px; border-left: 3px solid var(--accent); background: var(--bg); }
+.cuquote.with-emblem { display: flex; align-items: center; gap: 12px; }
+.cuemblem { flex: 0 0 auto; }
+.cuqorig { margin: 0; font: italic 400 1.02rem/1.48 var(--serif); color: var(--ink); }
+.cuqtrans { margin: 4px 0 0; font-size: .88rem; color: var(--muted); }
+.cubody { font: 400 1.03rem/1.64 var(--serif); margin: 6px 0 8px; color: var(--ink); }
+.cuctx { margin: 2px 0 8px; font-size: .86rem; color: var(--muted); font-style: italic; }
+.cuimgs { margin: 8px 0 6px; }
+.culinks { margin-top: 6px; }
+.cuempty { padding: 24px; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+
 /* Work & wealth */
 .work { padding: 24px 20px; max-width: 1100px; margin: 0 auto 60px; }
 .workctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 18px; }
@@ -697,6 +729,8 @@ ol.plchain li::before { content: ""; position: absolute; left: -19px; top: 8px; 
 @media (max-width: 520px) {
   .top { padding: 8px 14px; }
   .home, .person, .records, .numbers, .related, .work { padding-left: 14px; padding-right: 14px; }
+  .cugrid { grid-template-columns: 1fr; }
+  .cudeal { width: 100%; justify-content: center; }
   .actions .btn { flex: 1 1 100%; }
   .grid { grid-template-columns: 1fr 1fr; gap: 10px; }
   .rec img { height: 110px; }
@@ -706,7 +740,7 @@ ol.plchain li::before { content: ""; position: absolute; left: -19px; top: 8px; 
 @media print {
   html { font-size: 11pt; }
   body { background: #fff; color: #000; }
-  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall { display: none !important; }
+  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall, .cucontrols, .cudeal { display: none !important; }
   .person, .storytext, .records, .numbers, .home, .work { max-width: none; padding: 0; }
   .story { display: block; }
   .step { min-height: 0; border: 0; padding: 0 0 10pt; }

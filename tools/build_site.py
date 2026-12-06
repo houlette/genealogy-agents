@@ -1019,6 +1019,24 @@ def main():
                 raise SystemExit(f"plats.json: {lnm} is living and may not appear")
         plats.append(pl_copy)
 
+    # Short 1-minute archival scene cards (site-src/curiosities.json): only non-living people may appear.
+    curiosities = []
+    for cu in read_json(os.path.join(SRC, "curiosities.json"), {}).get("curiosities", []):
+        cu_copy = dict(cu)
+        cu_copy["people"] = _clean_pid_list(cu.get("people"), "curiosities.json")
+        if (cu_copy.get("lat") is None or cu_copy.get("lon") is None) and cu_copy.get("place"):
+            r = places_raw.get(cu_copy["place"])
+            if r and r.get("precision") == "place":
+                cu_copy["lat"] = r["lat"]
+                cu_copy["lon"] = r["lon"]
+            else:
+                story_problems.append(f"curiosities.json: place not on the map: {cu_copy['place']}")
+        blob_low = json.dumps(cu_copy, ensure_ascii=False).lower()
+        for lnm in living_only_names:
+            if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
+                raise SystemExit(f"curiosities.json: {lnm} is living and may not appear")
+        curiosities.append(cu_copy)
+
     joined_meta = [
         {
             "offset": entry.get("offset", 1000000 * (idx + 1)),
@@ -1031,7 +1049,8 @@ def main():
                                       "request_example", "regions", "countries")}
     public = {"built": date.today().isoformat(), "root": root, "site": site, "joined": joined_meta, "people": pub_people, "fams": pub_fams,
               "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": chapters, "service": service,
-              "neighborhoods": neighborhoods, "voyages": voyages, "villages": villages, "plats": plats}
+              "neighborhoods": neighborhoods, "voyages": voyages, "villages": villages, "plats": plats,
+              "curiosities": curiosities}
     private = {"built": public["built"], "people": priv_people, "fams": priv_fams, "images": priv_imgs,
                "graph": graph, "living": sorted(living),
                "audience": {k: audience[k] for k in priv_people if k not in living and audience.get(k)},
@@ -1065,6 +1084,8 @@ def main():
         print(f"{len(villages)} ancestral village clusters")
     if plats:
         print(f"{len(plats)} land plats")
+    if curiosities:
+        print(f"{len(curiosities)} curiosity scenes")
     print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
     print(f"stories matched to {len(stories)} people; {len(unmatched)} headings unmatched; {len(unplaced)} places not mapped")
     if persp_left:

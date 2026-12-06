@@ -431,6 +431,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(self.pub["voyages"], [])
         self.assertEqual(self.pub["villages"], [])
         self.assertEqual(self.pub["plats"], [])
+        self.assertEqual(self.pub["curiosities"], [])
         self.assertEqual(self.pub["stories"], [])
         self.assertEqual(self.pub["places"], {})
 
@@ -702,6 +703,52 @@ A closing note.
         r3 = build(self.p)
         self.assertNotEqual(r3.returncode, 0)
         self.assertIn("Bernd Adler is living", r3.stderr)
+
+    def test_curiosities_records(self):
+        cu = {"curiosities": [
+            {
+                "slug": "brick-quarrel-1895",
+                "short": "Brick quarrel",
+                "title": "A Quarrel Over Brick Kilns",
+                "kind": "lawsuits",
+                "y": 1895,
+                "place": "Springfield, Ohio, USA",
+                "people": ["I11", "I99"],
+                "quote": "thirty thousand bricks",
+                "text": "Ludwig sued over a kiln contract.",
+            },
+            {
+                "slug": "unmapped-scene",
+                "title": "Musterdorf Fog",
+                "kind": "weather",
+                "y": 1850,
+                "place": "Musterdorf, Hessen, Germany",
+                "people": ["I11"],
+                "text": "A thick morning fog.",
+            },
+        ]}
+        site_project(self.p, files={"site-src/curiosities.json": cu, "site-src/places.json": self.PLACES})
+        r = build(self.p)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("curiosities.json: no such person I99", r.stdout)
+        self.assertIn("curiosities.json: place not on the map: Musterdorf, Hessen, Germany", r.stdout)
+        out = outputs(self.p)[0]["curiosities"][0]
+        self.assertEqual(out["people"], ["I11"])
+        self.assertEqual((out["lat"], out["lon"]), (39.92, -83.81))
+
+    def test_curiosity_of_a_living_person_stops_the_build(self):
+        site_project(self.p, files={"site-src/curiosities.json": {
+            "curiosities": [{"slug": "c", "title": "T", "kind": "wills", "people": ["I2"], "text": "x"}]
+        }})
+        r = build(self.p)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("I2 is living", r.stderr)
+        site_project(self.p, files={"site-src/curiosities.json": {
+            "curiosities": [{"slug": "c", "title": "T", "kind": "wills", "people": ["I11"], "text": "Witnessed by Bernd Adler."}]
+        }})
+        r2 = build(self.p)
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("Bernd Adler is living", r2.stderr)
 
     def test_biography_sections_become_stories_for_public_people_only(self):
         bio = """# Biographies
@@ -1137,6 +1184,47 @@ class FrontEndTests(unittest.TestCase):
         self.assertIn("Creek / river line", out["svgFull"])
         self.assertIn('class="plmini"', out["svgMini"])
         self.assertIn("Land &amp; plats", out["switchHtml"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_curiosities_side_filtering_and_story_switcher(self):
+        out = self.run_app("""
+          D = {
+            root: "I1",
+            stories: [{slug: "01-houlette", title: "Across the Atlantic"}],
+            curiosities: [
+              {slug: "cauldron-1696", short: "1696 cauldron", title: "Iron Cauldron Arms", kind: "weather", y: 1696, emblem: "cauldron", people: ["I50"]},
+              {slug: "fish-dams-1832", short: "Yadkin fish dams", title: "Yadkin Fish Dams", kind: "lawsuits", y: 1832, people: ["I60"]}
+            ]
+          };
+          P = {
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, famc: ["F1"], fams: []},
+            I2: {n: "Dad Houlette", sn: "Houlette", sx: "M", by: 1950, famc: ["F3"], fams: ["F1"]},
+            I3: {n: "Mom Trexler", sn: "Trexler", sx: "F", by: 1950, famc: ["F4"], fams: ["F1"]},
+            I50: {n: "Old Houlette", sn: "Houlette", sx: "M", by: 1800, dy: 1870, famc: [], fams: ["F3"]},
+            I60: {n: "Old Trexler", sn: "Trexler", sx: "M", by: 1800, dy: 1870, famc: [], fams: ["F4"]},
+          };
+          F = {
+            F1: {h: "I2", w: "I3", c: ["I1"]},
+            F3: {h: "I50", w: null, c: ["I2"]},
+            F4: {h: "I60", w: null, c: ["I3"]},
+          };
+          ME = {anchor: "I3", self: true};
+          SIDE = "own";
+          JSON.stringify({
+            momOwn: curiositiesForSide("own").list.map(c => c.slug),
+            momSpouse: curiositiesForSide("spouse").list.map(c => c.slug),
+            momBoth: curiositiesForSide("both").list.map(c => c.slug),
+            pCu: personCuriosities("I50").map(c => c.slug),
+            swHtml: storySwitchHtml("curiosities"),
+            embSvg: cuEmblemSvg("cauldron"),
+          })""")
+        self.assertEqual(out["momOwn"], ["fish-dams-1832"])
+        self.assertEqual(out["momSpouse"], ["cauldron-1696"])
+        self.assertEqual(sorted(out["momBoth"]), ["cauldron-1696", "fish-dams-1832"])
+        self.assertEqual(out["pCu"], ["cauldron-1696"])
+        self.assertIn("Cabinet of curiosities (1)", out["swHtml"])
+        self.assertIn("Branch chapters (1)", out["swHtml"])
+        self.assertIn('class="cuemblem"', out["embSvg"])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

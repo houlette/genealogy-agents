@@ -1,0 +1,4 @@
+{
+  "_note": "Curated 1-minute archival vignettes and scene cards from story-leads.md and primary records. Each item in curiosities[] has slug, short, title, kind ('lawsuits' | 'weather' | 'wills' | 'survival'), y, date, region, optional place (or lat/lon), people (non-living @I@ IDs), optional quote and quote_trans, text, optional context_note, optional emblem, optional files (matched against public images), optional links ([{label, href}]), and src. Only non-living people may appear.",
+  "curiosities": []
+}

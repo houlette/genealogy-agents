@@ -59,6 +59,7 @@
     "templates/site-src/voyages.json": "site-src/voyages.json",
     "templates/site-src/villages.json": "site-src/villages.json",
     "templates/site-src/plats.json": "site-src/plats.json",
+    "templates/site-src/curiosities.json": "site-src/curiosities.json",
     "templates/site-src/places-overrides.json": "site-src/places-overrides.json",
     "templates/family-app/docker-compose.yml": "family-app/docker-compose.yml",
     "templates/family-app/family.env.example": "family-app/family.env.example",
