@@ -561,6 +561,43 @@ A closing note.
         self.assertNotEqual(r2.returncode, 0)
         self.assertIn("Bernd Adler is living", r2.stderr)
 
+    def test_voyages_records(self):
+        vy = {"voyages": [{
+            "slug": "goethe-1843",
+            "title": "Ship Goethe",
+            "ship": "Goethe",
+            "y": 1843.5,
+            "sure": "manifest",
+            "from_place": "Musterdorf, Hessen, Germany",
+            "to_place": "Springfield, Ohio, USA",
+            "people": ["I11", "I99"],
+            "passengers": {"I11": "age 22", "I99": "unknown"},
+            "text": "Crossed from Europe.",
+        }]}
+        site_project(self.p, files={"site-src/voyages.json": vy, "site-src/places.json": self.PLACES})
+        r = build(self.p)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("voyages.json: no such person I99", r.stdout)
+        self.assertIn("voyages.json: place not on the map: Musterdorf, Hessen, Germany", r.stdout)
+        out = outputs(self.p)[0]["voyages"][0]
+        self.assertEqual(out["people"], ["I11"])
+        self.assertEqual(out["passengers"], {"I11": "age 22"})
+        self.assertEqual(out["to_ll"], [39.92, -83.81])
+
+    def test_voyage_of_a_living_person_stops_the_build(self):
+        site_project(self.p, files={"site-src/voyages.json": {
+            "voyages": [{"slug": "v", "title": "T", "people": ["I2"]}]
+        }})
+        r = build(self.p)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("I2 is living", r.stderr)
+        site_project(self.p, files={"site-src/voyages.json": {
+            "voyages": [{"slug": "v", "title": "T", "people": ["I11"], "text": "Sailed with Bernd Adler."}]
+        }})
+        r2 = build(self.p)
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("Bernd Adler is living", r2.stderr)
+
     def test_biography_sections_become_stories_for_public_people_only(self):
         bio = """# Biographies
 
@@ -798,6 +835,68 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["momSpouse"], ["lou"])
         self.assertEqual(sorted(out["momBoth"]), ["lou", "sal"])
         self.assertEqual(out["pLinks"], [{"slug": "lou", "short": "Louisville", "title": "Louisville", "stopIdx": 0}])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_voyage_side_filtering_and_auto_detection(self):
+        out = self.run_app("""
+          D = {
+            root: "I1",
+            neighborhoods: [{slug: "lou", title: "Louisville", stops: []}],
+            voyages: [
+              {slug: "goethe-1843", title: "Ship Goethe", ship: "Goethe", y: 1843, people: ["I50"], to: "Baltimore, Maryland"}
+            ]
+          };
+          PL = {
+            "Canton Bern, Switzerland": {lat: 46.95, lon: 7.45, name: "Canton Bern"},
+            "Philadelphia, Pennsylvania, USA": {lat: 39.95, lon: -75.16, name: "Philadelphia"},
+            "New Amsterdam, Manhattan, New Netherlands": {lat: 40.71, lon: -74.01, name: "New Amsterdam"}
+          };
+          P = {
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, famc: ["F1"], fams: []},
+            I2: {n: "Dad Houlette", sn: "Houlette", sx: "M", by: 1950, famc: ["F3"], fams: ["F1"]},
+            I3: {n: "Mom Trexler", sn: "Trexler", sx: "F", by: 1950, famc: ["F4"], fams: ["F1"]},
+            I50: {n: "Christian Wiedemann", sn: "Wiedemann", sx: "M", by: 1821, dy: 1904, famc: [], fams: ["F3"], ev: []},
+            I60: {
+              n: "Christian Burcki", sn: "Burcki", sx: "M", by: 1715, dy: 1788, famc: [], fams: ["F4"],
+              ev: [
+                {t: "Born", y: 1715, pk: "Canton Bern, Switzerland"},
+                {t: "Immigrated", y: 1737.7, d: "8 Oct 1737", pk: "Philadelphia, Pennsylvania, USA",
+                 src: ["Arrived on the ship Charming Nancy, Capt. Charles Stedman, from Rotterdam, qualified 8 Oct 1737."]}
+              ]
+            },
+            I70: {
+              n: "Caspar Mabie", sn: "Mabie", sx: "M", by: 1660, dy: 1720, famc: [], fams: [],
+              ev: [
+                {t: "Born", y: 1660, pk: "New Amsterdam, Manhattan, New Netherlands"},
+                {t: "Died", y: 1720, pk: "Philadelphia, Pennsylvania, USA"}
+              ]
+            }
+          };
+          F = {
+            F1: {h: "I2", w: "I3", c: ["I1"]},
+            F3: {h: "I50", w: null, c: ["I2"]},
+            F4: {h: "I60", w: null, c: ["I3"]},
+          };
+          ME = {anchor: "I3", self: true};
+          JSON.stringify({
+            allSlugs: buildAllVoyages().map(v => v.slug),
+            autoShip: buildAllVoyages().find(v => v.slug === "auto-i60")?.ship,
+            autoDep: buildAllVoyages().find(v => v.slug === "auto-i60")?.from,
+            momOwn: voyagesForSide("own").list.map(v => v.slug),
+            momSpouse: voyagesForSide("spouse").list.map(v => v.slug),
+            momBoth: voyagesForSide("both").list.map(v => v.slug),
+            pVy: personVoyages("I50").map(v => v.slug),
+            switchHtml: mapSwitchHtml("voyages"),
+          })""")
+        self.assertEqual(sorted(out["allSlugs"]), ["auto-i60", "goethe-1843"])
+        self.assertEqual(out["autoShip"], "Charming Nancy")
+        self.assertIn("Rotterdam", out["autoDep"])
+        self.assertEqual(out["momOwn"], ["auto-i60"])
+        self.assertEqual(out["momSpouse"], ["goethe-1843"])
+        self.assertEqual(sorted(out["momBoth"]), ["auto-i60", "goethe-1843"])
+        self.assertEqual(out["pVy"], ["goethe-1843"])
+        self.assertIn("Atlantic voyages", out["switchHtml"])
+        self.assertIn("Old neighborhoods", out["switchHtml"])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

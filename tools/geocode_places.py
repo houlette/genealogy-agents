@@ -39,7 +39,11 @@ UA = {"User-Agent": "genealogy-agents-site-builder/1.0 (private family history s
 DEFAULT_REWRITE = [
     (r"^\d[^,]*, ", ""),  # a leading part that starts with a house number
     (r"\s*\([^)]*\)", ""),  # remarks in brackets: "(now ...)", "(?)"
+    (r"\s*\[[^\]]*\]", ""),  # editorial brackets: "[now Orange]"
     (r"(^|, )[^,]* parish, ", r"\1"),  # "Musterdorf parish, Kreis ..."
+    (r", (?:Province of |Colony of )?([^,]+) Colony, British America$", r", \1, USA"),
+    (r", Province of ([^,]+), British America$", r", \1, USA"),
+    (r", British America$", ", USA"),
     (r", Thuringia, Germany$", ", Thüringen, Germany"),
     (r", Mecklenburg-Schwerin, Germany$", ", Mecklenburg-Vorpommern, Germany"),
     (r", Hessen-Darmstadt$", ", Hessen, Germany"),

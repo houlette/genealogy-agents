@@ -314,7 +314,7 @@ function closeMenu() { $("#top").classList.remove("open"); const mb = $("#menubt
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -323,10 +323,12 @@ function route() {
   const journey = h[0] === "map" || h[0] === "line";
   if (current === "story" && h[0] !== "story") endStory();
   if (current === "service") endService();
+  if (current === "voyages" && h[0] !== "voyages") endVoyages();
   if (current === "neighborhoods" && h[0] !== "neighborhoods") endNeighborhoods();
   if (current === "journey" && !journey) endJourney();
   if (!journey) window.scrollTo(0, 0);
   if (h[0] === "service") return showService(h[1] && P[h[1]] ? h[1] : null);
+  if (h[0] === "voyages") return showVoyages(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "neighborhoods") return showNeighborhoods(decodeURIComponent(h[1] || "") || null, h[2] != null && h[2] !== "" ? +h[2] : null);
   if (h[0] === "work") return showWork();
   if (h[0] === "stories") return showStories();
@@ -366,6 +368,7 @@ function viewClick(ev) {
       return;
     }
     if (current === "work") { WORK.line = ""; WORK.pick = null; WORK.ledgerN = 20; showWork(); return; }
+    if (current === "voyages") { VY.allSides = false; VY.i = -1; showVoyages(null); return; }
     if (current === "neighborhoods") { NB.allCities = false; showNeighborhoods(NB.slug, null); return; }
     if (current === "numbers") { showNumbers(); return; }
   }
@@ -376,7 +379,7 @@ function viewClick(ev) {
       const col = box.classList.toggle("collapsed");
       mt.setAttribute("aria-expanded", String(!col));
       mt.textContent = col ? "Show map" : "Hide map";
-      if (!col) setTimeout(() => (S.map || SV.map || NB.map)?.invalidateSize(), 60);
+      if (!col) setTimeout(() => (S.map || SV.map || NB.map || VY.map)?.invalidateSize(), 60);
     }
     return;
   }
@@ -451,8 +454,9 @@ function baseTiles(map, dark) {
   L.tileLayer(url("Reference"), {maxZoom: 16}).addTo(map);
 }
 function mapSwitchHtml(mode) {
-  if (!(D?.neighborhoods || []).length) return "";
-  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a><a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a></div>`;
+  const hasVy = hasVoyages(), hasNb = (D?.neighborhoods || []).length > 0;
+  if (!hasVy && !hasNb) return "";
+  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a>${hasVy ? `<a href="#/voyages" class="${mode === "voyages" ? "on" : ""}">Atlantic voyages</a>` : ""}${hasNb ? `<a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a>` : ""}</div>`;
 }
 function buildJourneyShell() {
   current = "journey";
@@ -768,6 +772,7 @@ function showPerson(k) {
         ${onMap ? `<a class="btn ghost" href="#/map/${k}">See ${first} on the map</a>` : ""}
         <a class="btn ghost" href="#/kin/${k}">${first}'s family tree</a>
         ${relBtn}
+        ${personVoyages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/voyages/${encodeURIComponent(v.slug)}">${v.ship ? `Voyage of the ${esc(v.ship)}` : "Atlantic crossing"}</a>`).join("")}
         ${personNeighborhoods(k).slice(0, 3).map(h => `<a class="btn ghost" href="#/neighborhoods/${encodeURIComponent(h.slug)}/${h.stopIdx}">Walk ${esc(h.short)}</a>`).join("")}
         ${(D.service || []).some(x => x.person === k) ? `<a class="btn ghost" href="#/service/${k}">Military service</a>` : ""}
         <button class="btn ghost" type="button" data-print>Print this page</button>
@@ -2136,6 +2141,478 @@ function endNeighborhoods() {
   NB.obs = null; NB.map = null; NB.layers = null; NB.tileGroup = null; NB.marks = []; NB.i = -1;
 }
 
+// ---------- across the atlantic: immigrant ships, ports, and crossings ----------
+const VY = {map: null, obs: null, layers: null, focusLayer: null, items: [], filter: "", port: "", order: "chrono", allSides: false, slug: null, i: -1, lockUntil: 0, cache: null};
+const VY_SURE = {
+  manifest: {label: "Passenger list saved", badge: ["Original passenger list", "green", 1], solid: true},
+  ship_record: {label: "Named ship in record", badge: ["Named ship in record", "green", 0], solid: true},
+  probable_ship: {label: "Probable ship match", badge: ["Probable ship match", "amber", 1], solid: true},
+  emigration: {label: "Emigration or citizenship record", badge: ["Emigration or citizenship record", "blue", 0], solid: false},
+  sought: {label: "Ship still sought", badge: ["Ship manifest still sought", "amber", 0], solid: false},
+};
+const NA_PLACE_RE = /\b(USA|United States|British America|New Netherlands|New Amsterdam|New England|Canada|Pennsylvania|Virginia|Massachusetts|Connecticut|Maryland|North Carolina|South Carolina|Rhode Island|New Hampshire|New York|New Jersey|Delaware|Kentucky|Ohio|Indiana|Missouri|Wisconsin|Louisiana|Illinois|Nebraska|Iowa|Michigan|Minnesota|Texas|California|Georgia|Tennessee|West Virginia|New Orleans|Baltimore|Philadelphia|Boston)\b/i;
+const EU_PLACE_RE = /\b(Germany|Deutschland|France|Ireland|Scotland|England|Wales|Britain|United Kingdom|Poland|Polska|Prussia|Switzerland|Netherlands|Holland|Belgium|Sweden|Norway|Denmark|Italy|Austria|Bohemia|Heiliges|Westphalen|Westfalen|Kurhessen|Kurpfalz|Hannover|Hanover|Baden|Oldenburg|Sachsen|Mecklenburg|Hessen|Bayern|Pfalz|Palatinate|Alsace|Normandie|Europe)\b/i;
+const isNaPlace = pk => !!(pk && NA_PLACE_RE.test(pk));
+const isEuPlace = pk => !!(pk && !isNaPlace(pk) && EU_PLACE_RE.test(pk));
+
+function parseShipFromEvent(ev) {
+  const blob = [ev.tx || "", ...(ev.nt || []), ...(ev.src || [])].join(" ; ");
+  const m1 = /Ship name:\s*["']([^"']+)["']/i.exec(blob);
+  if (m1) return m1[1].trim();
+  const re = /\b(?:ship|bark|barque|brig|steamer|s\.s\.)\s+(?:the\s+)?([A-Z][A-Za-z0-9 &'’-]{1,26}?)(?=[,;.)"']|\s+(?:from|under|master|capt|arrived|qualif|bound|at\b|in\s+\d{4}|with\b|\d{4}))/gi;
+  for (let m; (m = re.exec(blob));) {
+    const cand = m[1].trim().replace(/\s+/g, " ");
+    if (!/^(?:list|lists|passenger|passengers|manifest|index|from|to|of|unknown|record|rolls?)\b/i.test(cand)) return cand;
+  }
+  return "";
+}
+function parseDepPortFromEvent(ev) {
+  const blob = [ev.pk || "", ev.tx || "", ...(ev.nt || []), ...(ev.src || [])].join(" ; ");
+  const mTo = /^(.+?,\s*(?:England|Scotland|Ireland|Wales|France|Germany|Netherlands))\s+to\s+/i.exec(ev.pk || "");
+  if (mTo) return mTo[1].trim();
+  const mFrom = /\b(?:from|departed|sailed from)\s+(Le Havre|Havre-de-Gr[aâ]ce|Havre|Bremen|Bremerhaven|Hamburg|Liverpool|Rotterdam|London|Ipswich|Plymouth|Bristol|Southampton)\b/i.exec(blob);
+  if (!mFrom) return "";
+  const raw = mFrom[1];
+  if (/havre/i.test(raw)) return "Le Havre, France";
+  if (/bremen/i.test(raw)) return "Bremen, Germany";
+  if (/hamburg/i.test(raw)) return "Hamburg, Germany";
+  if (/liverpool/i.test(raw)) return "Liverpool, England";
+  if (/rotterdam/i.test(raw)) return "Rotterdam, Netherlands";
+  if (/london/i.test(raw)) return "London, England";
+  if (/ipswich/i.test(raw)) return "Ipswich, Suffolk, England";
+  if (/plymouth/i.test(raw)) return "Plymouth, Devon, England";
+  if (/bristol/i.test(raw)) return "Bristol, Gloucestershire, England";
+  return raw;
+}
+function portLabelShort(s) {
+  if (!s) return "";
+  if (/New York/i.test(s)) return "New York";
+  if (/New Orleans/i.test(s)) return "New Orleans";
+  if (/Baltimore/i.test(s)) return "Baltimore";
+  if (/Philadelphia|Delaware River/i.test(s)) return "Philadelphia";
+  if (/Boston|Massachusetts Bay|Salem|Sandwich|Plymouth/i.test(s)) return "New England";
+  if (/Norfolk|Fort Germanna|Virginia/i.test(s)) return "Virginia";
+  if (/Maryland|St\. Mary/i.test(s)) return "Maryland";
+  return s.split(",")[0].trim();
+}
+function buildAllVoyages() {
+  if (VY.cache && VY.cacheD === D) return VY.cache;
+  VY.cacheD = D;
+  const curated = (D?.voyages || []).map(v => ({...v, auto: false}));
+  const covered = new Set(curated.flatMap(v => v.people || []));
+  // Synthesize crossings for any non-living transatlantic immigrant not already in curated voyages.json.
+  const rawAuto = [];
+  for (const k of Object.keys(P || {})) {
+    const p = P[k];
+    if (!p || p.lv || !p.n || covered.has(k)) continue;
+    const evs = p.ev || [];
+    const bEv = evs.find(e => /Born|Christened|Baptized/.test(e.t) && e.pk);
+    if (bEv && isNaPlace(bEv.pk)) continue;
+    const euEv = bEv && isEuPlace(bEv.pk) ? bEv : evs.find(e => isEuPlace(e.pk));
+    const imEv = evs.find(e => /Immigrated|Arrival/.test(e.t) && (isNaPlace(e.pk) || !e.pk));
+    const emEv = evs.find(e => e.t === "Emigrated" && isEuPlace(e.pk));
+    const naEv = imEv && isNaPlace(imEv.pk) ? imEv : evs.find(e => e.t !== "Military service" && isNaPlace(e.pk));
+    if (!((euEv && naEv) || (imEv && isNaPlace(imEv.pk)))) continue;
+    const ship = (imEv && parseShipFromEvent(imEv)) || (emEv && parseShipFromEvent(emEv)) || "";
+    const depPort = (imEv && parseDepPortFromEvent(imEv)) || (emEv && parseDepPortFromEvent(emEv)) || "";
+    const toPk = imEv && isNaPlace(imEv.pk) && !/\sto\s/i.test(imEv.pk) ? imEv.pk : "";
+    const settleEv = evs.find(e => !/Immigrated|Arrival|Military/.test(e.t) && isNaPlace(e.pk)) || naEv;
+    const settlePk = settleEv ? settleEv.pk : toPk;
+    const origPk = euEv ? euEv.pk : "";
+    const isLateOnly = !imEv && !emEv && naEv && (/Died|Buried|Will|Probate/.test(naEv.t) || (p.by && naEv.y && naEv.y - p.by > 42));
+    const y = (imEv && imEv.y) || (emEv && emEv.y) || (isLateOnly ? Math.min(naEv.y, (p.by || naEv.y - 35) + 28) : naEv?.y) || (p.by ? p.by + 25 : 1700);
+    const dateStr = (imEv && imEv.d) || (emEv && emEv.d) || (naEv && naEv.y ? `before ${Math.floor(naEv.y)}` : "");
+    const imgs = [...new Set((imEv?.src || []).flatMap(s => {
+      const m = s.match(/sources\/([^ ;),]+\.(?:jpe?g|png))/gi) || [];
+      return m.map(x => FILEKEY[x.replace(/^sources\//i, "")]).filter(Boolean);
+    }))];
+    const sure = imgs.length ? "manifest" : ship ? "ship_record" : (imEv || emEv) ? "emigration" : "sought";
+    const srcList = [...(imEv?.src || []), ...(emEv?.src || [])];
+    rawAuto.push({k, ship, depPort, toPk, settlePk, origPk, y, dateStr, sure, src: srcList[0] || "", files: imgs});
+  }
+  // Group auto-detected immigrants who crossed on the same named ship in the same year, or married couples / parent-child in the same family.
+  const groups = [], byShipKey = {};
+  const famKeyOf = r => {
+    if (r.ship) return `ship:${r.ship.toLowerCase()}:${Math.round(r.y)}`;
+    const fids = [...(P[r.k]?.fams || []), ...(P[r.k]?.famc || [])].sort();
+    const reg = portLabelShort(r.toPk || r.settlePk);
+    return fids.length ? `fam:${fids[0]}:${reg}:${Math.floor(r.y / 25)}` : `solo:${r.k}`;
+  };
+  for (const r of rawAuto) {
+    const gk = famKeyOf(r);
+    if (byShipKey[gk]) byShipKey[gk].members.push(r);
+    else { const g = {gk, members: [r]}; byShipKey[gk] = g; groups.push(g); }
+  }
+  const autoCards = groups.map(g => {
+    const ms = g.members.sort((a, b) => (P[a.k]?.by || 9999) - (P[b.k]?.by || 9999));
+    const lead = ms.find(m => m.ship) || ms.find(m => m.toPk) || ms[0];
+    const pids = ms.map(m => m.k);
+    const ship = lead.ship;
+    const origPk = lead.origPk || ms.find(m => m.origPk)?.origPk || "";
+    const dep = lead.depPort || ms.find(m => m.depPort)?.depPort || "";
+    const toPk = lead.toPk || ms.find(m => m.toPk)?.toPk || "";
+    const settlePk = lead.settlePk || ms.find(m => m.settlePk)?.settlePk || "";
+    const origLL = coords(origPk);
+    const fromLL = coords(dep) || (dep ? coords(dep + ", USA") : null);
+    const toLL = coords(toPk);
+    const settleLL = coords(settlePk);
+    const namesShort = pids.length === 1 ? P[pids[0]].n : pids.length === 2 ? `${P[pids[0]].n} & ${P[pids[1]].n}` : `${P[pids[0]].n} & family (${pids.length})`;
+    const title = ship ? `Ship ${ship}` : namesShort;
+    const origLabel = PL[origPk]?.name || (origPk ? origPk.replace(/, (USA|British America)$/, "") : "Europe");
+    const settleLabel = PL[settlePk]?.name || (settlePk ? settlePk.replace(/, (USA|British America)$/, "") : "North America");
+    const toLabel = PL[toPk]?.name || (toPk ? toPk.replace(/, (USA|British America)$/, "") : "");
+    const passengers = {};
+    ms.forEach(m => {
+      const by = P[m.k]?.by;
+      if (by && lead.y && lead.y - by >= 0 && lead.y - by < 95 && ship) passengers[m.k] = `age about ${Math.max(0, Math.floor(lead.y - by))}`;
+    });
+    const text = ship
+      ? `${namesShort} crossed from ${dep || origLabel} aboard the ${ship}${lead.dateStr ? " (" + lead.dateStr + ")" : ""}${toLabel ? ", arriving at " + toLabel : ""}${settleLabel && settleLabel !== toLabel ? " and settling in " + settleLabel : ""}.`
+      : `Records place ${namesShort} first in ${origLabel} and later in ${settleLabel}${lead.dateStr ? " (" + lead.dateStr + ")" : ""}; no passenger manifest has yet been matched.`;
+    return {
+      slug: `auto-${pids[0].toLowerCase()}`,
+      title,
+      ship,
+      date: lead.dateStr || (lead.y ? `about ${Math.floor(lead.y)}` : ""),
+      y: lead.y || 1750,
+      sure: lead.sure,
+      origin: origLabel !== "Europe" ? origLabel : "",
+      origin_ll: origLL,
+      from: dep ? dep.split(",")[0] + (dep.includes(",") ? "," + dep.split(",").slice(-1)[0] : "") : "",
+      from_ll: fromLL,
+      to: toLabel,
+      to_ll: toLL,
+      settle: settleLabel !== toLabel ? settleLabel : "",
+      settle_ll: settleLL,
+      people: pids,
+      passengers,
+      text,
+      src: lead.src,
+      files: [],
+      auto: true,
+    };
+  });
+  return (VY.cache = [...curated, ...autoCards].sort((a, b) => (a.y || 9999) - (b.y || 9999)));
+}
+function hasVoyages() {
+  return (D?.voyages || []).length > 0 || buildAllVoyages().length > 0;
+}
+function voyagesForSide(mode = SIDE, forceAll = false) {
+  const all = buildAllVoyages();
+  if (!all.length) return {list: [], total: 0, filtered: false};
+  if (forceAll) return {list: all, total: all.length, filtered: false};
+  const tset = treeSetForRoots(activeRoots(mode));
+  const matched = all.filter(v => (v.people || []).some(p => tset.has(p)));
+  if (!matched.length) return {list: all, total: all.length, filtered: false};
+  return {list: matched, total: all.length, filtered: matched.length < all.length};
+}
+function personVoyages(k) {
+  return buildAllVoyages().filter(v => (v.people || []).includes(k));
+}
+function voyageArc(a, b, offsetDeg = 0) {
+  const pts = [], n = 36, lift = Math.abs(b[1] - a[1]) * 0.16 + offsetDeg;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    pts.push([a[0] + (b[0] - a[0]) * t + Math.sin(Math.PI * t) * lift, a[1] + (b[1] - a[1]) * t]);
+  }
+  return pts;
+}
+function showVoyages(slug) {
+  endVoyages(); current = "voyages"; stop();
+  if (slug) {
+    const target = buildAllVoyages().find(v => v.slug === slug);
+    if (target && target.people?.length) {
+      const si = sideInfo();
+      if (si) {
+        const ownSet = treeSetForRoots([si.me]), spSet = treeSetForRoots([si.sp]);
+        const inOwn = target.people.some(p => ownSet.has(p)), inSp = target.people.some(p => spSet.has(p));
+        if (!inOwn && inSp && SIDE === "own") SIDE = "spouse";
+        else if (inOwn && !inSp && SIDE === "spouse") SIDE = "own";
+        else if (!inOwn && !inSp) VY.allSides = true;
+      }
+    }
+    VY.filter = ""; VY.port = "";
+  }
+  const {list: baseList, total, filtered} = voyagesForSide(SIDE, VY.allSides);
+  const ordered = VY.order === "recent" ? [...baseList].sort((a, b) => (b.y || 0) - (a.y || 0)) : [...baseList].sort((a, b) => (a.y || 9999) - (b.y || 9999));
+
+  const matchFilter = v => {
+    if (VY.filter === "ship" && !v.ship) return false;
+    if (VY.filter === "manifest" && !(v.files || []).some(fn => FILEKEY[fn] && IMG[FILEKEY[fn]])) return false;
+    if (VY.filter === "sought" && v.ship) return false;
+    if (VY.filter === "colonial" && (v.y || 9999) >= 1800) return false;
+    if (VY.filter === "1800s" && (v.y || 0) < 1800) return false;
+    if (VY.port && portLabelShort(v.to) !== VY.port) return false;
+    return true;
+  };
+  const vis = ordered.filter(matchFilter);
+  VY.items = vis;
+
+  // Stats across baseList for this side
+  const shipCount = baseList.filter(v => v.ship).length;
+  const relIds = new Set(baseList.flatMap(v => v.people || []).filter(known));
+  const ports = {};
+  baseList.forEach(v => {
+    const pt = portLabelShort(v.to);
+    if (pt && pt !== "North America") ports[pt] = (ports[pt] || 0) + 1;
+  });
+  const topPorts = Object.entries(ports).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const ys = baseList.map(v => Math.floor(v.y || 0)).filter(Boolean);
+  const spanText = ys.length ? `${Math.min(...ys)} – ${Math.max(...ys)}` : "";
+
+  const countF = f => {
+    if (f === "ship") return baseList.filter(v => v.ship).length;
+    if (f === "manifest") return baseList.filter(v => (v.files || []).some(fn => FILEKEY[fn] && IMG[FILEKEY[fn]])).length;
+    if (f === "sought") return baseList.filter(v => !v.ship).length;
+    if (f === "colonial") return baseList.filter(v => (v.y || 9999) < 1800).length;
+    if (f === "1800s") return baseList.filter(v => (v.y || 0) >= 1800).length;
+    return baseList.length;
+  };
+  const filterDefs = [
+    ["", `All (${baseList.length})`],
+    ["ship", `Named ship (${countF("ship")})`],
+    ["manifest", `Manifest image (${countF("manifest")})`],
+    ["1800s", `1800s (${countF("1800s")})`],
+    ["colonial", `1600s–1700s (${countF("colonial")})`],
+    ["sought", `Ship sought (${countF("sought")})`],
+  ].filter(([id]) => !id || countF(id) > 0);
+
+  $("#view").innerHTML = `<div class="story voyages">
+    <div class="storytext vytext">
+      <div class="nbtopbar vytopbar">${mapSwitchHtml("voyages")}${sideSwitchHtml()}</div>
+      <header class="storyhead vyhead">
+        <h1>Across the Atlantic</h1>
+        <p>Every known ocean crossing on ${esc(VY.allSides ? "all branches of the family" : sideWhosePlain() + " side")}: the home parishes left behind, the European and American ports, the ships and captains where records survive, and the crossings still being searched.</p>
+        <div class="vystats">
+          <div class="vystat"><b>${shipCount}</b><span>named vessels</span></div>
+          <div class="vystat"><b>${relIds.size}</b><span>immigrant relatives</span></div>
+          <div class="vystat"><b>${Object.keys(ports).length}</b><span>arrival ports</span></div>
+          ${spanText ? `<div class="vystat"><b>${esc(spanText)}</b><span>years of migration</span></div>` : ""}
+        </div>
+      </header>
+      <div class="vycontrols">
+        <div class="chips vychips" role="group" aria-label="Filter crossings">
+          ${filterDefs.map(([id, lab]) => `<button type="button" data-vyf="${id}" aria-pressed="${String(VY.filter === id)}">${esc(lab)}</button>`).join("")}
+        </div>
+        <div class="vyrow2">
+          ${topPorts.length > 1 ? `<div class="chips vyports" role="group" aria-label="Filter by arrival port">
+            <button type="button" data-vyport="" aria-pressed="${String(!VY.port)}">All ports</button>
+            ${topPorts.map(([pt, n]) => `<button type="button" data-vyport="${esc(pt)}" aria-pressed="${String(VY.port === pt)}">${esc(pt)} (${n})</button>`).join("")}
+          </div>` : ""}
+          <div class="treeswitch vyorder" role="group" aria-label="Sort order">
+            <button type="button" data-vyord="chrono" class="${VY.order === "chrono" ? "on" : ""}">Oldest first</button>
+            <button type="button" data-vyord="recent" class="${VY.order === "recent" ? "on" : ""}">Newest first</button>
+          </div>
+        </div>
+      </div>
+      <ol class="nbstops vylane">${vis.map((vy, i) => {
+        const meta = VY_SURE[vy.sure] || VY_SURE.sought;
+        const who = (vy.people || []).filter(known);
+        const imgs = [...new Set((vy.files || []).map(fn => FILEKEY[fn]).filter(k => k && IMG[k]))];
+        const stops = [];
+        if (vy.origin) stops.push(`<span class="vystop"><small>Left</small> ${esc(vy.origin)}</span>`);
+        if (vy.from) stops.push(`<span class="vystop"><small>Sailed</small> ${esc(vy.from)}${vy.via ? ` <em class="vyvia">(via ${esc(vy.via)})</em>` : ""}</span>`);
+        if (vy.to) stops.push(`<span class="vystop"><small>Landed</small> ${esc(vy.to)}${vy.days ? ` <em class="vyvia">(${vy.days} days at sea)</em>` : ""}</span>`);
+        if (vy.settle) stops.push(`<span class="vystop"><small>Settled</small> ${esc(vy.settle)}</span>`);
+        const hasRoute = (vy.from_ll || vy.origin_ll) && (vy.to_ll || vy.settle_ll);
+        return `<li class="nbstop vycard${hasRoute ? " placed" : ""}" id="vy-${esc(vy.slug)}" data-i="${i}" data-slug="${esc(vy.slug)}">
+          <div class="vycardtop">
+            <span class="vydate">${esc(vy.date || Math.floor(vy.y || 0))}</span>
+            ${evBadge(meta.badge)}
+          </div>
+          <h2>${vy.ship ? `${esc(vy.vessel_kind ? vy.vessel_kind[0].toUpperCase() + vy.vessel_kind.slice(1) : "Ship")} <i>${esc(vy.ship)}</i>` : esc(vy.title)}</h2>
+          ${vy.master ? `<div class="nbaddr">Master: ${esc(vy.master)}</div>` : ""}
+          ${stops.length ? `<div class="vyroute">${stops.join('<span class="vyarr" aria-hidden="true">&rarr;</span>')}</div>` : ""}
+          ${who.length ? `<div class="nbwho vywho">${who.map(p => {
+            const rl = relLabel(p);
+            const rlCap = rl ? rl[0].toUpperCase() + rl.slice(1) : "";
+            const paxNote = vy.passengers && vy.passengers[p] ? vy.passengers[p] : "";
+            return `<a class="nbperson vyperson" href="#/p/${p}"><b>${esc(P[p].n)}</b>${paxNote ? `<em class="vypax">${esc(paxNote)}</em>` : ""}${rlCap ? `<span>${esc(rlCap)}</span>` : ""}</a>`;
+          }).join("")}</div>` : ""}
+          ${vy.companions ? `<p class="vycomp">${esc(vy.companions)}</p>` : ""}
+          <p class="nbbody">${esc(vy.text || "")}</p>
+          ${imgs.length ? `<div class="grid nbimgs">${imgs.map(recCard).join("")}</div>` : ""}
+          ${vy.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(vy.src)}</p></details>` : ""}
+        </li>`;
+      }).join("") || `<li class="nbstop"><p class="nbbody">No crossings match that filter. <button type="button" class="btn ghost" id="vyreset">Show all crossings</button></p></li>`}</ol>
+      ${filtered ? `<p style="margin-top:16px"><button type="button" class="btn ghost" id="vyallsides">Show all ${total} crossings across every branch</button></p>` : ""}
+      <p class="foot">Solid ocean arcs connect documented or probable ports; dashed lines show crossings whose exact vessel or port is still sought, or overland routes from home parish to port and from port to settlement.</p>
+    </div>
+    <div class="storymap vymap">
+      <button class="maptoggle" type="button" data-maptoggle aria-expanded="true">Hide map</button>
+      <div class="nbmapbar vymapbar">
+        <button type="button" class="btn ghost nbfit" id="vyfit">All crossings</button>
+      </div>
+      <div class="map" id="vymap"></div>
+      <div class="yearbig" id="vyyear"></div>
+    </div>
+  </div>`;
+
+  VY.map = L.map("vymap", {zoomControl: true, scrollWheelZoom: false});
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
+  baseTiles(VY.map, dark);
+  VY.layers = L.layerGroup().addTo(VY.map);
+  VY.focusLayer = L.layerGroup().addTo(VY.map);
+
+  // Fan out parallel arcs sharing the same rounded start/end coordinates so every ship is visible and clickable.
+  const pairBuckets = {};
+  vis.forEach((vy, i) => {
+    const a = vy.from_ll || vy.origin_ll, b = vy.to_ll || vy.settle_ll;
+    if (!a || !b) return;
+    const key = `${Math.round(a[0])},${Math.round(a[1])}->${Math.round(b[0])},${Math.round(b[1])}`;
+    (pairBuckets[key] ||= []).push(i);
+  });
+  const offsetFor = (i, a, b) => {
+    const key = `${Math.round(a[0])},${Math.round(a[1])}->${Math.round(b[0])},${Math.round(b[1])}`;
+    const arr = pairBuckets[key] || [i];
+    if (arr.length <= 1) return 0;
+    const pos = arr.indexOf(i);
+    return (pos - (arr.length - 1) / 2) * 1.3;
+  };
+
+  VY.arcs = [];
+  const allBoundsPts = [];
+  const portPins = {};
+  const addPortPin = (ll, name, isEu) => {
+    if (!ll || !name) return;
+    const k = `${ll[0].toFixed(2)},${ll[1].toFixed(2)}`;
+    if (portPins[k]) return;
+    portPins[k] = L.circleMarker(ll, {
+      radius: 5,
+      color: css(isEu ? "--map-europe" : "--map-america"),
+      weight: 2,
+      fillColor: css("--surface"),
+      fillOpacity: 1,
+    }).bindTooltip(esc(name), {direction: "top"}).addTo(VY.layers);
+  };
+
+  vis.forEach((vy, i) => {
+    const a = vy.from_ll || vy.origin_ll, b = vy.to_ll || vy.settle_ll;
+    if (!a || !b) return;
+    allBoundsPts.push(a, b);
+    if (vy.origin_ll) allBoundsPts.push(vy.origin_ll);
+    if (vy.settle_ll) allBoundsPts.push(vy.settle_ll);
+    const meta = VY_SURE[vy.sure] || VY_SURE.sought;
+    const pts = voyageArc(a, b, offsetFor(i, a, b));
+    const col = css(meta.solid ? "--accent" : "--map-europe");
+    const line = L.polyline(pts, {
+      color: col,
+      weight: meta.solid ? 2.4 : 1.8,
+      opacity: meta.solid ? 0.68 : 0.45,
+      dashArray: meta.solid ? null : "5 7",
+    }).bindTooltip(`${vy.ship ? "Ship " + esc(vy.ship) : esc(vy.title)} (${esc(vy.date || Math.floor(vy.y || 0))})`, {sticky: true}).addTo(VY.layers);
+    line.on("click", () => vyFocus(i, true, true));
+    VY.arcs[i] = {line, a, b, pts, col, meta, vy};
+    if (vy.from_ll) addPortPin(vy.from_ll, vy.from || "Departure port", true);
+    else if (vy.origin_ll) addPortPin(vy.origin_ll, vy.origin || "Origin", true);
+    if (vy.to_ll) addPortPin(vy.to_ll, vy.to || "Arrival port", false);
+    else if (vy.settle_ll) addPortPin(vy.settle_ll, vy.settle || "Settlement", false);
+  });
+
+  const fitAll = animate => {
+    const b = allBoundsPts.length >= 2 ? L.latLngBounds(allBoundsPts) : L.latLngBounds([[28, -95], [56, 18]]);
+    if (animate) VY.map.flyToBounds(b, {padding: [34, 34], maxZoom: 6, duration: 0.9});
+    else VY.map.fitBounds(b, {padding: [34, 34], maxZoom: 6});
+  };
+  fitAll(false);
+
+  $("#vyfit")?.addEventListener("click", () => {
+    VY.i = -1;
+    VY.focusLayer.clearLayers();
+    document.querySelectorAll(".vylane .vycard").forEach(li => li.classList.remove("on"));
+    VY.arcs.forEach(ar => { if (ar) ar.line.setStyle({opacity: ar.meta.solid ? 0.68 : 0.45, weight: ar.meta.solid ? 2.4 : 1.8}); });
+    const yEl = $("#vyyear"); if (yEl) yEl.textContent = "";
+    fitAll(true);
+  });
+  document.querySelectorAll(".vychips [data-vyf]").forEach(b => b.addEventListener("click", () => {
+    VY.filter = VY.filter === b.dataset.vyf ? "" : b.dataset.vyf;
+    VY.i = -1;
+    showVoyages(null);
+  }));
+  document.querySelectorAll(".vyports [data-vyport]").forEach(b => b.addEventListener("click", () => {
+    VY.port = VY.port === b.dataset.vyport ? "" : b.dataset.vyport;
+    VY.i = -1;
+    showVoyages(null);
+  }));
+  document.querySelectorAll(".vyorder [data-vyord]").forEach(b => b.addEventListener("click", () => {
+    VY.order = b.dataset.vyord;
+    VY.i = -1;
+    showVoyages(null);
+  }));
+  $("#vyreset")?.addEventListener("click", () => { VY.filter = ""; VY.port = ""; showVoyages(null); });
+  $("#vyallsides")?.addEventListener("click", () => { VY.allSides = true; showVoyages(null); });
+
+  document.querySelectorAll(".vylane .vycard").forEach(li => li.addEventListener("click", ev => {
+    if (ev.target.closest("a, button, summary, details, [data-img]")) return;
+    vyFocus(+li.dataset.i, false, true);
+  }));
+
+  VY.obs = new IntersectionObserver(es => es.forEach(e => {
+    if (Date.now() < VY.lockUntil) return;
+    if (e.isIntersecting) {
+      const idx = +e.target.dataset.i;
+      if (idx !== VY.i) vyFocus(idx, false, false);
+    }
+  }), {rootMargin: "-32% 0px -52% 0px"});
+  document.querySelectorAll(".vylane .vycard.placed").forEach(li => VY.obs.observe(li));
+
+  if (slug) {
+    const targetIdx = vis.findIndex(v => v.slug === slug);
+    if (targetIdx >= 0) {
+      VY.lockUntil = Date.now() + 1200;
+      setTimeout(() => vyFocus(targetIdx, true, true), 60);
+    }
+  }
+}
+function vyFocus(i, scroll, zoomTo) {
+  if (zoomTo) VY.lockUntil = Date.now() + 1000;
+  VY.i = i;
+  document.querySelectorAll(".vylane .vycard").forEach(li => li.classList.toggle("on", +li.dataset.i === i));
+  VY.focusLayer?.clearLayers();
+  VY.arcs.forEach((ar, idx) => {
+    if (!ar) return;
+    if (idx === i) {
+      ar.line.setStyle({opacity: 0.98, weight: 3.8});
+      ar.line.bringToFront();
+    } else {
+      ar.line.setStyle({opacity: 0.16, weight: 1.5});
+    }
+  });
+  const ar = VY.arcs[i];
+  if (ar && VY.map && VY.focusLayer) {
+    const vy = ar.vy, pts = [ar.a, ar.b];
+    if (vy.origin_ll && vy.from_ll) {
+      pts.push(vy.origin_ll);
+      L.polyline([vy.origin_ll, vy.from_ll], {color: css("--map-europe"), weight: 2.5, dashArray: "4 6", opacity: 0.9}).addTo(VY.focusLayer);
+    }
+    if (vy.to_ll && vy.settle_ll) {
+      pts.push(vy.settle_ll);
+      L.polyline([vy.to_ll, vy.settle_ll], {color: css("--map-america"), weight: 2.5, dashArray: "4 6", opacity: 0.9}).addTo(VY.focusLayer);
+    }
+    const addFocusPin = (ll, tag, place, colVar) => {
+      if (!ll || !place) return;
+      L.circleMarker(ll, {radius: 7, color: css(colVar), weight: 2.5, fillColor: css(colVar), fillOpacity: 1})
+        .bindTooltip(`<b>${esc(tag)}:</b> ${esc(place)}`, {direction: "top", offset: [0, -6]}).addTo(VY.focusLayer);
+    };
+    addFocusPin(vy.origin_ll, "Home", vy.origin, "--map-europe");
+    addFocusPin(vy.from_ll, "Sailed", vy.from, "--map-europe");
+    addFocusPin(vy.to_ll, "Landed", vy.to, "--map-america");
+    addFocusPin(vy.settle_ll, "Settled", vy.settle, "--map-america");
+    if (zoomTo && pts.length >= 2) {
+      VY.map.flyToBounds(L.latLngBounds(pts), {padding: [44, 44], maxZoom: 6, duration: 1.0});
+    }
+  }
+  const y = VY.items[i]?.y;
+  const yEl = $("#vyyear");
+  if (yEl) yEl.textContent = y ? Math.floor(y) : "";
+  if (scroll) document.querySelector(`.vylane .vycard[data-i="${i}"]`)?.scrollIntoView({behavior: "smooth", block: "center"});
+}
+function endVoyages() {
+  if (VY.obs) VY.obs.disconnect();
+  if (VY.map) VY.map.remove();
+  VY.obs = null; VY.map = null; VY.layers = null; VY.focusLayer = null; VY.arcs = []; VY.i = -1;
+}
+
 // ---------- numbers (stage 5): statistics and repeated names ----------
 const NAME_FORMS = {
   louis: "Louis", lewis: "Louis", ludwig: "Louis", ludovicus: "Louis", john: "John", johann: "John", johannes: "John", jean: "John", jan: "John",
@@ -3249,6 +3726,7 @@ function showHome() {
       <a class="tile2" href="#/tree"><b>Family tree</b><span>${linked ? "Everyone you descend from" : `Everyone ${esc(viewName())} descends from`}, in one picture.</span></a>
       <a class="tile2" href="#/timeline"><b>Timeline</b><span>Every ancestor's life, century by century, by family line.</span></a>
       <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
+      ${hasVoyages() ? `<a class="tile2" href="#/voyages"><b>Across the Atlantic</b><span>Ships, ports, and passenger lists for the ancestors who crossed from Europe.</span></a>` : ""}
       ${(D.neighborhoods || []).length ? `<a class="tile2" href="#/neighborhoods"><b>Old neighborhoods</b><span>Walk the streets, churches, and workplaces of ${(D.neighborhoods || []).length} family cities.</span></a>` : ""}
       <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people and see the link between them.</span></a>
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>

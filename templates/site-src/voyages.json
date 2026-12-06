@@ -1,0 +1,4 @@
+{
+ "_note": "Transatlantic and ocean immigrant crossings for the website's Across the Atlantic view (#/voyages). Each entry in 'voyages' has slug, title, optional ship, optional vessel_kind, optional master, date, y, optional days, sure (manifest, ship_record, probable_ship, emigration, or sought), optional origin and origin_place, optional from and from_place, optional via, optional to and to_place, optional settle and settle_place, people (non-living IDs without @), optional passengers ({pid: note}), optional companions, text, src, and optional files (basenames of saved images in sources/). Living people must never appear here.",
+ "voyages": []
+}

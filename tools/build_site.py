@@ -224,7 +224,7 @@ KINDS = [
     (r"obituary|funeral", "Deaths and burials", "Obituary"),
     (r"burial", "Deaths and burials", "Burial record"),
     (r"death", "Deaths and burials", "Death record"),
-    (r"passenger", "Arrivals and citizenship", "Passenger list"),
+    (r"passenger|arrival|manifest", "Arrivals and citizenship", "Passenger list"),
     (r"naturalization|oath", "Arrivals and citizenship", "Naturalization record"),
     (r"draft", "Military", "Draft card"),
     (r"muster", "Military", "Muster roll"),
@@ -899,9 +899,51 @@ def main():
         nb_copy["stops"] = stops_out
         blob_low = json.dumps(nb_copy, ensure_ascii=False).lower()
         for lnm in living_only_names:
-            if lnm.lower() in blob_low:
+            if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
                 raise SystemExit(f"neighborhoods.json: {lnm} is living and may not appear")
         neighborhoods.append(nb_copy)
+
+    # Immigrant crossings (site-src/voyages.json): only non-living people may appear.
+    voyages = []
+    for vy in read_json(os.path.join(SRC, "voyages.json"), {}).get("voyages", []):
+        vy_copy = dict(vy)
+        valid_pids = []
+        for pid in vy.get("people", []):
+            pid = str(pid).strip("@")
+            if pid not in people:
+                story_problems.append(f"voyages.json: no such person {pid}")
+            elif pid in living:
+                raise SystemExit(f"voyages.json: {pid} is living and may not appear")
+            else:
+                valid_pids.append(pid)
+        vy_copy["people"] = valid_pids
+        if isinstance(vy.get("passengers"), dict):
+            pax_out = {}
+            for pid, note in vy["passengers"].items():
+                pid = str(pid).strip("@")
+                if pid in living:
+                    raise SystemExit(f"voyages.json: {pid} is living and may not appear")
+                if pid in people:
+                    pax_out[pid] = note
+                else:
+                    story_problems.append(f"voyages.json: no such person {pid}")
+            vy_copy["passengers"] = pax_out
+        for slot in ("origin", "from", "to", "settle"):
+            pl_key = vy_copy.get(f"{slot}_place")
+            ll_key = f"{slot}_ll"
+            if vy_copy.get(ll_key) is None and pl_key:
+                r = places_raw.get(pl_key)
+                if r and r.get("precision") == "place":
+                    vy_copy[ll_key] = [r["lat"], r["lon"]]
+                    if not vy_copy.get(slot):
+                        vy_copy[slot] = short_place(r.get("label") or pl_key)
+                else:
+                    story_problems.append(f"voyages.json: place not on the map: {pl_key}")
+        blob_low = json.dumps(vy_copy, ensure_ascii=False).lower()
+        for lnm in living_only_names:
+            if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
+                raise SystemExit(f"voyages.json: {lnm} is living and may not appear")
+        voyages.append(vy_copy)
 
     joined_meta = [
         {
@@ -915,7 +957,7 @@ def main():
                                       "request_example", "regions", "countries")}
     public = {"built": date.today().isoformat(), "root": root, "site": site, "joined": joined_meta, "people": pub_people, "fams": pub_fams,
               "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": chapters, "service": service,
-              "neighborhoods": neighborhoods}
+              "neighborhoods": neighborhoods, "voyages": voyages}
     private = {"built": public["built"], "people": priv_people, "fams": priv_fams, "images": priv_imgs,
                "graph": graph, "living": sorted(living),
                "audience": {k: audience[k] for k in priv_people if k not in living and audience.get(k)},
@@ -943,6 +985,8 @@ def main():
     print(f"{len(service)} service records")
     if neighborhoods:
         print(f"{len(neighborhoods)} neighborhood tours")
+    if voyages:
+        print(f"{len(voyages)} immigrant voyages")
     print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
     print(f"stories matched to {len(stories)} people; {len(unmatched)} headings unmatched; {len(unplaced)} places not mapped")
     if persp_left:

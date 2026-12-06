@@ -56,6 +56,7 @@
     "templates/site-src/history-events.json": "site-src/history-events.json",
     "templates/site-src/service.json": "site-src/service.json",
     "templates/site-src/neighborhoods.json": "site-src/neighborhoods.json",
+    "templates/site-src/voyages.json": "site-src/voyages.json",
     "templates/site-src/places-overrides.json": "site-src/places-overrides.json",
     "templates/family-app/docker-compose.yml": "family-app/docker-compose.yml",
     "templates/family-app/family.env.example": "family-app/family.env.example",
