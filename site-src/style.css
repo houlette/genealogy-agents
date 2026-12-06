@@ -468,8 +468,8 @@ ol.svstops .src { font-size: .85rem; color: var(--muted); margin-top: 3px; }
 .nbcitypill { display: inline-flex; align-items: center; min-height: 38px; padding: 2px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); text-decoration: none; font-size: .88rem; font-weight: 600; }
 .nbcitypill:hover { border-color: var(--accent); }
 .nbcitypill.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.nbchips button { display: inline-flex; align-items: center; gap: 6px; }
-.nbchips button[aria-pressed="true"] .nbdot { box-shadow: 0 0 0 2px var(--accent-ink); }
+.nbchips button, .vlchips button { display: inline-flex; align-items: center; gap: 6px; }
+.nbchips button[aria-pressed="true"] .nbdot, .vlchips button[aria-pressed="true"] .nbdot { box-shadow: 0 0 0 2px var(--accent-ink); }
 ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; flex-direction: column; gap: 16px; }
 .nbstop { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 12px; padding: 16px 18px; transition: border-color .2s, box-shadow .2s; }
 .nbstop.placed { cursor: pointer; }
@@ -523,6 +523,36 @@ ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; f
 .vyperson em.vypax { font-style: normal; font-size: .84rem; color: var(--accent); font-weight: 600; }
 .vycomp { font-size: .9rem; color: var(--muted); margin: 4px 0 8px; font-style: italic; }
 .vymapbar { left: 56px; }
+
+/* Ancestral villages & godparent explorer (#/villages) */
+.vlbox { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 4px 0 22px; }
+.vlboxhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-bottom: 6px; }
+.vlboxhead h2 { margin: 0; font: 600 1.25rem/1.2 var(--serif); }
+.vlreset { padding: 3px 12px; min-height: 34px; font-size: .85rem; }
+.vlcirclewrap { display: flex; justify-content: center; overflow: hidden; }
+.vlcircle { width: 100%; max-width: 540px; height: auto; display: block; }
+.vlsnnode { cursor: pointer; }
+.vlsnnode circle { fill: var(--surface); stroke: var(--accent); stroke-width: 2.2; transition: r .15s, fill .15s; }
+.vlsnnode text { font: 600 14.5px/1 var(--sans); fill: var(--ink); }
+.vlcircle.dense .vlsnnode text { font-size: 13.5px; }
+.vlsnnode:hover circle, .vlsnnode.on circle { fill: var(--accent); }
+.vlsnnode:hover text, .vlsnnode.on text { fill: var(--accent); font-weight: 700; }
+.vlsnnode.dim { opacity: .28; }
+.vlkey { display: flex; flex-wrap: wrap; gap: 8px 14px; justify-content: center; font-size: .84rem; color: var(--muted); margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.vlkey span { display: inline-flex; align-items: center; gap: 6px; }
+.vlkey i { width: 14px; height: 3.5px; border-radius: 2px; display: inline-block; }
+.vlsech { font: 600 1.35rem/1.25 var(--serif); margin: 22px 0 10px; }
+.vlplace h3, .vltie h3 { font: 600 1.22rem/1.25 var(--serif); margin: 4px 0 6px; }
+.vldist { font-size: .84rem; color: var(--muted); }
+.vlcard .nbpills { gap: 5px 6px; }
+.vlcard .nbpill { padding: 2px 9px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); color: var(--ink); font-weight: 600; font-size: .82rem; }
+.vlsnpills, .vlfampills { margin: 6px 0 8px; align-items: center; gap: 6px; }
+.vlsnbtn { min-height: 34px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: 600 .86rem/1.2 var(--sans); cursor: pointer; transition: border-color .15s, background .15s, color .15s; }
+.vlsnbtn:hover { border-color: var(--accent); color: var(--accent); }
+.vlsnbtn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.vltiebadge { display: inline-flex; align-items: center; gap: 6px; font-size: .82rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--tc); color: var(--tc); background: var(--bg); }
+.vltiebadge i { width: 7px; height: 7px; border-radius: 50%; background: var(--tc); display: inline-block; }
+.vldisamb { margin-top: 22px; }
 
 /* Work & wealth */
 .work { padding: 24px 20px; max-width: 1100px; margin: 0 auto 60px; }
@@ -602,7 +632,7 @@ ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; f
   .yearbig { font-size: 2.2rem; bottom: 50px; }
   .story { display: flex; flex-direction: column-reverse; }
   .storymap { top: 0; height: 34vh; z-index: 900; border-bottom: 1px solid var(--line); overflow: hidden; }
-  .storymap.collapsed, .story.service .storymap.collapsed, .story.nbhood .storymap.collapsed, .story.voyages .storymap.collapsed { height: 52px; }
+  .storymap.collapsed, .story.service .storymap.collapsed, .story.nbhood .storymap.collapsed, .story.voyages .storymap.collapsed, .story.villages .storymap.collapsed { height: 52px; }
   .storymap.collapsed .map, .storymap.collapsed .yearbig, .storymap.collapsed .nbmapbar { display: none; }
   .maptoggle { display: inline-flex; align-items: center; position: absolute; top: 4px; right: 10px; z-index: 1000; min-height: var(--tap); padding: 0 14px; border-radius: 999px; border: 1px solid var(--muted); background: var(--surface); color: var(--ink); font-size: .85rem; font-weight: 600; cursor: pointer; box-shadow: var(--shadow); }
   .leaflet-control-attribution { max-width: 100vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px !important; }
@@ -613,7 +643,7 @@ ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; f
   .story.service .storymap, .story.nbhood .storymap, .story.voyages .storymap { height: 36vh; }
   .story.service .storytext, .story.nbhood .storytext, .story.voyages .storytext { padding: 14px 16px 48px; }
   .story.service .storyhead, .story.nbhood .storyhead, .story.voyages .storyhead { padding: 8px 0 12px; }
-  .story.nbhood .yearbig, .story.voyages .yearbig { display: none; }
+  .story.nbhood .yearbig, .story.voyages .yearbig, .story.villages .yearbig { display: none; }
   .nbmapbar { top: auto; bottom: 22px; left: 10px; max-width: calc(100% - 20px); }
   .nblayers button, .nbfit { min-height: 38px; padding: 0 10px; font-size: .85rem; }
   .cols2 { grid-template-columns: 1fr; }
@@ -637,7 +667,7 @@ ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; f
 @media print {
   html { font-size: 11pt; }
   body { background: #fff; color: #000; }
-  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols { display: none !important; }
+  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset { display: none !important; }
   .person, .storytext, .records, .numbers, .home, .work { max-width: none; padding: 0; }
   .story { display: block; }
   .step { min-height: 0; border: 0; padding: 0 0 10pt; }

@@ -945,6 +945,54 @@ def main():
                 raise SystemExit(f"voyages.json: {lnm} is living and may not appear")
         voyages.append(vy_copy)
 
+    # Ancestral village clusters & godparent/witness ties (site-src/villages.json): only non-living people may appear.
+    def _clean_pid_list(raw_pids, label):
+        out = []
+        for pid in raw_pids or []:
+            pid = str(pid).strip("@")
+            if pid not in people:
+                story_problems.append(f"{label}: no such person {pid}")
+            elif pid in living:
+                raise SystemExit(f"{label}: {pid} is living and may not appear")
+            else:
+                out.append(pid)
+        return out
+
+    villages = []
+    for vl in read_json(os.path.join(SRC, "villages.json"), {}).get("villages", []):
+        vl_copy = dict(vl)
+        places_out = []
+        for pl_item in vl.get("places", []):
+            pc = dict(pl_item)
+            pc["people"] = _clean_pid_list(pl_item.get("people"), "villages.json")
+            if (pc.get("lat") is None or pc.get("lon") is None) and pc.get("place"):
+                r = places_raw.get(pc["place"])
+                if r and r.get("precision") == "place":
+                    pc["lat"] = r["lat"]
+                    pc["lon"] = r["lon"]
+                else:
+                    story_problems.append(f"villages.json: place not on the map: {pc['place']}")
+            places_out.append(pc)
+        vl_copy["places"] = places_out
+        ties_out = []
+        for tie in vl.get("ties", []):
+            tc = dict(tie)
+            tc["people"] = _clean_pid_list(tie.get("people"), "villages.json")
+            ties_out.append(tc)
+        vl_copy["ties"] = ties_out
+        dis_out = []
+        for dis in vl.get("disambiguations", []):
+            dc = dict(dis)
+            dc["people"] = _clean_pid_list(dis.get("people"), "villages.json")
+            dis_out.append(dc)
+        if dis_out:
+            vl_copy["disambiguations"] = dis_out
+        blob_low = json.dumps(vl_copy, ensure_ascii=False).lower()
+        for lnm in living_only_names:
+            if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
+                raise SystemExit(f"villages.json: {lnm} is living and may not appear")
+        villages.append(vl_copy)
+
     joined_meta = [
         {
             "offset": entry.get("offset", 1000000 * (idx + 1)),
@@ -957,7 +1005,7 @@ def main():
                                       "request_example", "regions", "countries")}
     public = {"built": date.today().isoformat(), "root": root, "site": site, "joined": joined_meta, "people": pub_people, "fams": pub_fams,
               "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": chapters, "service": service,
-              "neighborhoods": neighborhoods, "voyages": voyages}
+              "neighborhoods": neighborhoods, "voyages": voyages, "villages": villages}
     private = {"built": public["built"], "people": priv_people, "fams": priv_fams, "images": priv_imgs,
                "graph": graph, "living": sorted(living),
                "audience": {k: audience[k] for k in priv_people if k not in living and audience.get(k)},
@@ -987,6 +1035,8 @@ def main():
         print(f"{len(neighborhoods)} neighborhood tours")
     if voyages:
         print(f"{len(voyages)} immigrant voyages")
+    if villages:
+        print(f"{len(villages)} ancestral village clusters")
     print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
     print(f"stories matched to {len(stories)} people; {len(unmatched)} headings unmatched; {len(unplaced)} places not mapped")
     if persp_left:

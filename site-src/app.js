@@ -314,7 +314,7 @@ function closeMenu() { $("#top").classList.remove("open"); const mb = $("#menubt
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -324,11 +324,13 @@ function route() {
   if (current === "story" && h[0] !== "story") endStory();
   if (current === "service") endService();
   if (current === "voyages" && h[0] !== "voyages") endVoyages();
+  if (current === "villages" && h[0] !== "villages") endVillages();
   if (current === "neighborhoods" && h[0] !== "neighborhoods") endNeighborhoods();
   if (current === "journey" && !journey) endJourney();
   if (!journey) window.scrollTo(0, 0);
   if (h[0] === "service") return showService(h[1] && P[h[1]] ? h[1] : null);
   if (h[0] === "voyages") return showVoyages(decodeURIComponent(h[1] || "") || null);
+  if (h[0] === "villages") return showVillages(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "neighborhoods") return showNeighborhoods(decodeURIComponent(h[1] || "") || null, h[2] != null && h[2] !== "" ? +h[2] : null);
   if (h[0] === "work") return showWork();
   if (h[0] === "stories") return showStories();
@@ -369,6 +371,7 @@ function viewClick(ev) {
     }
     if (current === "work") { WORK.line = ""; WORK.pick = null; WORK.ledgerN = 20; showWork(); return; }
     if (current === "voyages") { VY.allSides = false; VY.i = -1; showVoyages(null); return; }
+    if (current === "villages") { VL.allClusters = false; showVillages(VL.slug); return; }
     if (current === "neighborhoods") { NB.allCities = false; showNeighborhoods(NB.slug, null); return; }
     if (current === "numbers") { showNumbers(); return; }
   }
@@ -379,7 +382,7 @@ function viewClick(ev) {
       const col = box.classList.toggle("collapsed");
       mt.setAttribute("aria-expanded", String(!col));
       mt.textContent = col ? "Show map" : "Hide map";
-      if (!col) setTimeout(() => (S.map || SV.map || NB.map || VY.map)?.invalidateSize(), 60);
+      if (!col) setTimeout(() => (S.map || SV.map || NB.map || VY.map || VL.map)?.invalidateSize(), 60);
     }
     return;
   }
@@ -454,9 +457,9 @@ function baseTiles(map, dark) {
   L.tileLayer(url("Reference"), {maxZoom: 16}).addTo(map);
 }
 function mapSwitchHtml(mode) {
-  const hasVy = hasVoyages(), hasNb = (D?.neighborhoods || []).length > 0;
-  if (!hasVy && !hasNb) return "";
-  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a>${hasVy ? `<a href="#/voyages" class="${mode === "voyages" ? "on" : ""}">Atlantic voyages</a>` : ""}${hasNb ? `<a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a>` : ""}</div>`;
+  const hasVy = hasVoyages(), hasVl = (D?.villages || []).length > 0, hasNb = (D?.neighborhoods || []).length > 0;
+  if (!hasVy && !hasVl && !hasNb) return "";
+  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a>${hasVy ? `<a href="#/voyages" class="${mode === "voyages" ? "on" : ""}">Atlantic voyages</a>` : ""}${hasVl ? `<a href="#/villages" class="${mode === "villages" ? "on" : ""}">Ancestral villages</a>` : ""}${hasNb ? `<a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a>` : ""}</div>`;
 }
 function buildJourneyShell() {
   current = "journey";
@@ -773,6 +776,7 @@ function showPerson(k) {
         <a class="btn ghost" href="#/kin/${k}">${first}'s family tree</a>
         ${relBtn}
         ${personVoyages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/voyages/${encodeURIComponent(v.slug)}">${v.ship ? `Voyage of the ${esc(v.ship)}` : "Atlantic crossing"}</a>`).join("")}
+        ${personVillages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/villages/${encodeURIComponent(v.slug)}">${esc(v.short)} villages</a>`).join("")}
         ${personNeighborhoods(k).slice(0, 3).map(h => `<a class="btn ghost" href="#/neighborhoods/${encodeURIComponent(h.slug)}/${h.stopIdx}">Walk ${esc(h.short)}</a>`).join("")}
         ${(D.service || []).some(x => x.person === k) ? `<a class="btn ghost" href="#/service/${k}">Military service</a>` : ""}
         <button class="btn ghost" type="button" data-print>Print this page</button>
@@ -2613,6 +2617,391 @@ function endVoyages() {
   VY.obs = null; VY.map = null; VY.layers = null; VY.focusLayer = null; VY.arcs = []; VY.i = -1;
 }
 
+// ---------- ancestral villages: parish clusters & godparent / witness / neighbor ties ----------
+const VL = {slug: null, map: null, layers: null, tileGroup: null, tileMode: "topo", marks: [], surname: "", tieKind: "", allClusters: false, i: -1};
+const VL_TIE_KINDS = {
+  godparent: {id: "godparent", label: "Godparent / sponsor", plural: "Godparents & sponsors", color: "#a3471f", cls: "vl-godparent"},
+  witness: {id: "witness", label: "Witness / surety", plural: "Witnesses & bondsmen", color: "#355c8c", cls: "vl-witness"},
+  neighbor: {id: "neighbor", label: "Neighbors / survey", plural: "Neighbors & chain-carriers", color: "#9c6b19", cls: "vl-neighbor"},
+  marriage: {id: "marriage", label: "Intermarriage", plural: "Intermarriages", color: "#2e6b4e", cls: "vl-marriage"},
+};
+const VL_PLACE_CLS = {parish: "nb-church", village: "nb-home", creek: "nb-landmark", farm: "nb-work"};
+
+function haversineMiles(a, b) {
+  if (!a || !b) return null;
+  const R = 3958.8, toRad = d => d * Math.PI / 180;
+  const dLat = toRad(b[0] - a[0]), dLon = toRad(b[1] - a[1]);
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+function fmtMiles(mi) {
+  if (mi == null || !Number.isFinite(mi)) return "";
+  const km = mi * 1.60934;
+  return mi < 10 ? `${mi.toFixed(1)} mi (${km.toFixed(1)} km)` : `${Math.round(mi)} mi (${Math.round(km)} km)`;
+}
+function clusterPeopleIds(vl) {
+  return [...new Set([
+    ...(vl.places || []).flatMap(p => p.people || []),
+    ...(vl.ties || []).flatMap(t => t.people || []),
+    ...(vl.disambiguations || []).flatMap(d => d.people || []),
+  ])];
+}
+function villagesForSide(mode = SIDE, forceAll = false) {
+  const all = D?.villages || [];
+  if (!all.length) return {list: [], total: 0, filtered: false};
+  const tset = treeSetForRoots(activeRoots(mode));
+  const scored = all.map((vl, idx) => {
+    const hits = clusterPeopleIds(vl).filter(p => tset.has(p)).length;
+    return {vl, idx, hits};
+  });
+  if (forceAll) return {list: scored.sort((a, b) => b.hits - a.hits || a.idx - b.idx).map(x => x.vl), total: all.length, filtered: false};
+  const matched = scored.filter(x => x.hits > 0).sort((a, b) => b.hits - a.hits || a.idx - b.idx);
+  if (!matched.length) return {list: all, total: all.length, filtered: false};
+  return {list: matched.map(x => x.vl), total: all.length, filtered: matched.length < all.length};
+}
+function personVillages(k) {
+  const out = [];
+  for (const vl of (D?.villages || [])) {
+    if (clusterPeopleIds(vl).includes(k)) out.push({slug: vl.slug, short: vl.short || vl.title, title: vl.title});
+  }
+  return out;
+}
+function closestPeopleInVl(vl) {
+  const uniq = clusterPeopleIds(vl).filter(known);
+  const own = upMapC(ME.anchor), spMap = {};
+  for (const sp of spousesOf(ME.anchor)) Object.assign(spMap, upMapC(sp));
+  const rank = k => (k in own ? own[k] : k in spMap ? 50 + spMap[k] : relLabel(k) ? 120 : 999);
+  uniq.sort((a, b) => rank(a) - rank(b) || (P[b].by || 0) - (P[a].by || 0));
+  return uniq.slice(0, 2);
+}
+function setVlTiles() {
+  if (!VL.map) return;
+  $("#vlmap")?.parentElement?.classList.toggle("aerial", VL.tileMode === "aerial");
+  if (VL.tileGroup) VL.map.removeLayer(VL.tileGroup);
+  VL.tileGroup = L.layerGroup().addTo(VL.map);
+  if (VL.tileMode === "aerial") {
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+      maxZoom: 19, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics"
+    }).addTo(VL.tileGroup);
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {maxZoom: 19}).addTo(VL.tileGroup);
+  } else {
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}", {
+      maxZoom: 19, attribution: "Tiles &copy; Esri, HERE, Garmin, USGS, &copy; OpenStreetMap contributors"
+    }).addTo(VL.tileGroup);
+  }
+  VL.tileGroup.eachLayer(l => l.bringToBack && l.bringToBack());
+}
+function familyCircleSvg(vl, activeSn) {
+  const sns = vl.surnames || [];
+  if (sns.length < 2) return "";
+  const W = 540, H = 390, cx = W / 2, cy = H / 2, R = 128;
+  const idxOf = Object.fromEntries(sns.map((s, i) => [s, i]));
+  const ptOf = i => {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / sns.length;
+    return [cx + R * Math.cos(a), cy + R * Math.sin(a), a];
+  };
+  // Collect unique family-pair edges from documented ties, preferring godparent > witness > neighbor > marriage for chord color when multiple ties exist.
+  const rankKind = {godparent: 4, witness: 3, neighbor: 2, marriage: 1};
+  const pairs = {};
+  for (const t of (vl.ties || [])) {
+    const fs = (t.families || []).filter(f => f in idxOf);
+    for (let i = 0; i < fs.length; i++) {
+      for (let j = i + 1; j < fs.length; j++) {
+        const [u, v] = idxOf[fs[i]] < idxOf[fs[j]] ? [fs[i], fs[j]] : [fs[j], fs[i]];
+        const key = `${u}|${v}`;
+        if (!pairs[key]) pairs[key] = {u, v, kinds: new Set(), count: 0};
+        pairs[key].kinds.add(t.kind || "neighbor");
+        pairs[key].count++;
+      }
+    }
+  }
+  const connected = new Set();
+  if (activeSn) {
+    connected.add(activeSn);
+    Object.values(pairs).forEach(e => {
+      if (e.u === activeSn) connected.add(e.v);
+      if (e.v === activeSn) connected.add(e.u);
+    });
+  }
+  const chords = Object.values(pairs).map(e => {
+    const [x1, y1] = ptOf(idxOf[e.u]), [x2, y2] = ptOf(idxOf[e.v]);
+    const bestKind = [...e.kinds].sort((a, b) => (rankKind[b] || 0) - (rankKind[a] || 0))[0] || "neighbor";
+    const col = (VL_TIE_KINDS[bestKind] || VL_TIE_KINDS.neighbor).color;
+    const isHit = !activeSn || e.u === activeSn || e.v === activeSn;
+    const op = !activeSn ? 0.52 : isHit ? 0.92 : 0.08;
+    const sw = (isHit && activeSn ? 3.2 : 2.1) + Math.min(1.5, (e.count - 1) * 0.5);
+    const tipText = `${e.u} & ${e.v}: ${e.count} documented ${e.count === 1 ? "tie" : "ties"}`;
+    return `<path d="M${x1.toFixed(1)},${y1.toFixed(1)} Q${cx},${cy} ${x2.toFixed(1)},${y2.toFixed(1)}" fill="none" stroke="${col}" stroke-width="${sw.toFixed(1)}" stroke-opacity="${op}" stroke-linecap="round"><title>${esc(tipText)}</title></path>`;
+  }).join("");
+
+  const nodes = sns.map((s, i) => {
+    const [x, y, a] = ptOf(i);
+    const lx = cx + (R + 20) * Math.cos(a), ly = cy + (R + 20) * Math.sin(a);
+    const cos = Math.cos(a);
+    const anchor = Math.abs(cos) < 0.22 ? "middle" : cos > 0 ? "start" : "end";
+    const dy = Math.sin(a) > 0.82 ? 12 : Math.sin(a) < -0.82 ? -4 : 5;
+    const on = activeSn === s, dim = activeSn && !connected.has(s);
+    return `<g class="vlsnnode${on ? " on" : ""}${dim ? " dim" : ""}" data-vlsn="${esc(s)}" tabindex="0" role="button" aria-pressed="${String(on)}" aria-label="Filter by the ${esc(s)} family">
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${on ? 9 : 6.5}"></circle>
+      <text x="${lx.toFixed(1)}" y="${(ly + dy).toFixed(1)}" text-anchor="${anchor}">${esc(s)}</text>
+    </g>`;
+  }).join("");
+
+  return `<svg class="vlcircle${sns.length >= 14 ? " dense" : ""}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Network of family connections in ${esc(vl.title)}">
+    <circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 4"></circle>
+    ${chords}${nodes}
+  </svg>`;
+}
+function showVillages(slug) {
+  endVillages(); current = "villages"; stop();
+  const all = D.villages || [];
+  const rec = slug && all.find(x => x.slug === slug);
+  if (!rec) {
+    VL.slug = null;
+    const {list, total, filtered} = villagesForSide(SIDE, VL.allClusters);
+    $("#view").innerHTML = `<div class="records nbindex vlindex">
+      <div class="nbtopbar">${mapSwitchHtml("villages")}${sideSwitchHtml()}</div>
+      <h1>Ancestral villages &amp; parish circles</h1>
+      <p class="sub">Before modern cities, most marriages happened within a few miles' walk. Families in neighboring parishes stood at the baptismal font as godparents, witnessed weddings, carried the surveyor's chain on adjoining creeks, or worked adjacent farms for a generation or more before their children married. Open a region to explore its local map and family ties.</p>
+      <div class="storylist nblist">${list.map(vl => {
+        const sns = vl.surnames || [];
+        const pills = sns.slice(0, 9).map(s => `<span class="nbpill">${esc(s)}</span>`).join("") + (sns.length > 9 ? `<span class="nbpill">+${sns.length - 9} more</span>` : "");
+        const close = closestPeopleInVl(vl).map(k => {
+          const rl = relLabel(k);
+          return `${esc(P[k].n)}${rl ? ` (${esc(rl.toLowerCase())})` : ""}`;
+        });
+        return `<a class="storycard nbcard vlcard" href="#/villages/${encodeURIComponent(vl.slug)}">
+          <div class="k">${esc(vl.region || "")}${vl.span ? " · " + esc(vl.span) : ""} · ${(vl.places || []).length} places · ${(vl.ties || []).length} documented ties</div>
+          <h2>${esc(vl.title)}</h2>
+          <p>${esc(vl.subtitle || vl.summary || "")}</p>
+          <div class="nbpills">${pills}</div>
+          ${close.length ? `<div class="nbclose">Includes ${close.join(" and ")}</div>` : ""}
+        </a>`;
+      }).join("") || "<p>No ancestral village clusters yet.</p>"}</div>
+      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="vlall">Show all ${total} ancestral regions</button></p>` : ""}
+    </div>`;
+    $("#vlall")?.addEventListener("click", () => { VL.allClusters = true; showVillages(null); });
+    return;
+  }
+
+  if (VL.slug !== rec.slug) {
+    VL.slug = rec.slug;
+    VL.surname = "";
+    VL.tieKind = "";
+    VL.i = -1;
+  }
+  const places = rec.places || [];
+  const ties = rec.ties || [];
+  const anchorLL = places[0]?.lat != null ? [places[0].lat, places[0].lon] : null;
+  const anchorName = places[0]?.name || "the central parish";
+  const orderedTabs = villagesForSide(SIDE, true).list;
+  const otherTabs = orderedTabs.map(vl => `<a href="#/villages/${encodeURIComponent(vl.slug)}" class="nbcitypill${vl.slug === rec.slug ? " on" : ""}">${esc(vl.short || vl.title)}</a>`).join("");
+
+  const usedKinds = Object.values(VL_TIE_KINDS).filter(kd => ties.some(t => t.kind === kd.id));
+  const visTies = ties.filter(t => (!VL.surname || (t.families || []).includes(VL.surname)) && (!VL.tieKind || t.kind === VL.tieKind));
+
+  $("#view").innerHTML = `<div class="story nbhood villages">
+    <div class="storytext nbtext vltext">
+      <header class="storyhead nbhead vlhead">
+        <a href="#/villages" class="back">&lsaquo; All ancestral villages</a>
+        ${all.length > 1 ? `<nav class="nbcities" aria-label="Other ancestral regions">${otherTabs}</nav>` : ""}
+        <div class="stepmeta" style="margin-top:12px">${esc(rec.region || "")}${rec.span ? " · " + esc(rec.span) : ""}</div>
+        <h1>${esc(rec.title)}</h1>
+        <p>${esc(rec.summary || rec.subtitle || "")}</p>
+      </header>
+
+      <section class="vlbox" aria-label="Family connection circle">
+        <div class="vlboxhead">
+          <h2>How the families connected</h2>
+          ${VL.surname ? `<button type="button" class="btn ghost vlreset" id="vlsnclear">All families (clear ${esc(VL.surname)})</button>` : `<span class="hint">Tap any surname on the circle to filter</span>`}
+        </div>
+        <div class="vlcirclewrap">${familyCircleSvg(rec, VL.surname)}</div>
+        <div class="vlkey">${usedKinds.map(kd => `<span><i style="background:${kd.color}"></i>${esc(kd.plural)}</span>`).join("")}</div>
+      </section>
+
+      <h2 class="vlsech">Villages, parishes &amp; creeks (${places.length})</h2>
+      <ol class="nbstops vlplaces">${places.map((pl, i) => {
+        const placed = pl.lat != null && pl.lon != null;
+        const hiddenBySn = !!(VL.surname && !(pl.surnames || []).includes(VL.surname));
+        const dist = i > 0 && anchorLL && placed ? fmtMiles(haversineMiles(anchorLL, [pl.lat, pl.lon])) : "";
+        const who = (pl.people || []).filter(known);
+        const cls = VL_PLACE_CLS[pl.kind] || "nb-landmark";
+        const mapQ = encodeURIComponent(`${pl.lat},${pl.lon}`);
+        return `<li class="nbstop vlplace${placed ? " placed" : ""}" data-i="${i}"${hiddenBySn ? " hidden" : ""}>
+          <div class="nbstophead">
+            <span class="nbnum ${cls}">${i + 1}</span>
+            <span class="nbkind">${esc(pl.kind === "parish" ? "Parish" : pl.kind === "creek" ? "Creek & land" : pl.kind === "farm" ? "Farmstead" : "Village")}</span>
+            ${pl.years ? `<span class="when">· ${esc(pl.years)}</span>` : ""}
+            ${dist ? `<span class="vldist">· ${esc(dist)} from ${esc(anchorName.split(" ")[0])}</span>` : ""}
+          </div>
+          <h3>${esc(pl.name)}</h3>
+          ${(pl.surnames || []).length ? `<div class="nbpills vlsnpills">${pl.surnames.map(s => `<button type="button" class="nbpill vlsnbtn${VL.surname === s ? " on" : ""}" data-vlsn="${esc(s)}">${esc(s)}</button>`).join("")}</div>` : ""}
+          ${who.length ? `<div class="nbwho">${who.map(p => {
+            const rl = relLabel(p);
+            const rlCap = rl ? rl[0].toUpperCase() + rl.slice(1) : "";
+            return `<a class="nbperson" href="#/p/${p}"><b>${esc(P[p].n)}</b>${rlCap ? `<span>${esc(rlCap)}</span>` : ""}</a>`;
+          }).join("")}</div>` : ""}
+          <p class="nbbody">${esc(pl.text || "")}</p>
+          ${placed ? `<div class="nblinks"><a class="btn ghost nbsv" href="https://www.google.com/maps/search/?api=1&query=${mapQ}" target="_blank" rel="noopener">Open on Google Maps &#8599;</a></div>` : ""}
+        </li>`;
+      }).join("")}</ol>
+
+      <h2 class="vlsech" id="vltieshead">Godparents, witnesses &amp; neighbors in the records (${visTies.length})</h2>
+      <div class="chips vlchips" role="group" aria-label="Filter community ties">
+        <button type="button" data-vltie="" aria-pressed="${String(!VL.tieKind)}">All ties (${ties.filter(t => !VL.surname || (t.families || []).includes(VL.surname)).length})</button>
+        ${usedKinds.map(kd => {
+          const cnt = ties.filter(t => t.kind === kd.id && (!VL.surname || (t.families || []).includes(VL.surname))).length;
+          return cnt ? `<button type="button" data-vltie="${kd.id}" aria-pressed="${String(VL.tieKind === kd.id)}"><i class="nbdot" style="background:${kd.color}"></i>${esc(kd.plural)} (${cnt})</button>` : "";
+        }).join("")}
+      </div>
+      <ol class="nbstops vlties">${visTies.map((t, ti) => {
+        const kd = VL_TIE_KINDS[t.kind] || VL_TIE_KINDS.neighbor;
+        const who = (t.people || []).filter(known);
+        const imgs = [...new Set((t.files || []).map(fn => FILEKEY[fn]).filter(k => k && IMG[k]))];
+        const plName = t.place_idx != null && places[t.place_idx] ? places[t.place_idx].name : "";
+        return `<li class="nbstop vltie" data-ti="${ti}" data-pidx="${t.place_idx != null ? t.place_idx : ""}">
+          <div class="vycardtop">
+            <span class="vydate">${esc(t.date || t.y || "")}${plName ? ` · ${esc(plName)}` : ""}</span>
+            <span class="vltiebadge" style="--tc:${kd.color}"><i></i>${esc(kd.label)}</span>
+          </div>
+          <h3>${esc(t.title)}</h3>
+          <div class="nbpills vlfampills">${(t.families || []).map(s => `<button type="button" class="nbpill vlsnbtn${VL.surname === s ? " on" : ""}" data-vlsn="${esc(s)}">${esc(s)}</button>`).join('<span class="vyarr" aria-hidden="true">&harr;</span>')}</div>
+          ${who.length ? `<div class="nbwho">${who.map(p => {
+            const rl = relLabel(p);
+            const rlCap = rl ? rl[0].toUpperCase() + rl.slice(1) : "";
+            return `<a class="nbperson" href="#/p/${p}"><b>${esc(P[p].n)}</b>${rlCap ? `<span>${esc(rlCap)}</span>` : ""}</a>`;
+          }).join("")}</div>` : ""}
+          <p class="nbbody">${esc(t.text || "")}</p>
+          ${imgs.length ? `<div class="grid nbimgs">${imgs.map(recCard).join("")}</div>` : ""}
+          ${t.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(t.src)}</p></details>` : ""}
+        </li>`;
+      }).join("") || `<li class="nbstop"><p class="nbbody">No documented ties match that filter.</p></li>`}</ol>
+
+      ${(rec.disambiguations || []).length ? `<details class="notes vldisamb"><summary>How same-name neighbors were sorted out (${rec.disambiguations.length})</summary>
+        <p class="hint">In rural parishes where cousins shared the same given names, signatures, house marks, godparents, and land boundaries keep same-name neighbors apart.</p>
+        ${rec.disambiguations.map(d => {
+          const who = (d.people || []).filter(known);
+          return `<div class="note"><b>${esc(d.title)}</b><div class="nt" style="margin-top:4px">${esc(d.text)}</div>
+            ${who.length ? `<div class="nbwho" style="margin-top:6px">${who.map(p => `<a class="nbperson" href="#/p/${p}"><b>${esc(P[p].n)}</b><span>${esc(yearsOf(p))}</span></a>`).join("")}</div>` : ""}</div>`;
+        }).join("")}</details>` : ""}
+      <p class="foot">Tap any surname on the circle, village card, or numbered pin on the map to trace that family across the parish cluster.</p>
+    </div>
+    <div class="storymap nbmap vlmap">
+      <button class="maptoggle" type="button" data-maptoggle aria-expanded="true">Hide map</button>
+      <div class="nbmapbar">
+        <div class="treeswitch nblayers" role="group" aria-label="Map style">
+          <button type="button" data-vllayer="topo" class="${VL.tileMode === "topo" ? "on" : ""}">Topo &amp; roads</button>
+          <button type="button" data-vllayer="aerial" class="${VL.tileMode === "aerial" ? "on" : ""}">Aerial photo</button>
+        </div>
+        <button type="button" class="btn ghost nbfit" id="vlfit">All villages</button>
+      </div>
+      <div class="map" id="vlmap"></div>
+      <div class="yearbig" id="vlyear"></div>
+    </div>
+  </div>`;
+
+  VL.map = L.map("vlmap", {zoomControl: true, scrollWheelZoom: false});
+  setVlTiles();
+  VL.layers = L.layerGroup().addTo(VL.map);
+
+  // Draw walking/parish links and numbered village pins
+  (rec.links || []).forEach(([aIdx, bIdx, note]) => {
+    const pa = places[aIdx], pb = places[bIdx];
+    if (!pa || !pb || pa.lat == null || pb.lat == null) return;
+    const mi = haversineMiles([pa.lat, pa.lon], [pb.lat, pb.lon]);
+    const tipTxt = `${esc(note || (pa.name + " to " + pb.name))}${mi != null ? " · " + esc(fmtMiles(mi)) : ""}`;
+    L.polyline([[pa.lat, pa.lon], [pb.lat, pb.lon]], {
+      color: css("--accent"), weight: 2.4, opacity: 0.65, dashArray: "5 7"
+    }).bindTooltip(tipTxt, {sticky: true}).addTo(VL.layers);
+  });
+
+  VL.marks = [];
+  const visLLs = [];
+  places.forEach((pl, i) => {
+    if (pl.lat == null || pl.lon == null) return;
+    const matchSn = !VL.surname || (pl.surnames || []).includes(VL.surname);
+    const ll = [pl.lat, pl.lon];
+    if (matchSn) visLLs.push(ll);
+    const cls = VL_PLACE_CLS[pl.kind] || "nb-landmark";
+    const icon = L.divIcon({
+      className: "nbpinwrap",
+      html: `<div class="nbpin ${cls}${VL.i === i ? " on" : ""}" style="${matchSn ? "" : "opacity:.32"}" data-pini="${i}">${i + 1}</div>`,
+      iconSize: [30, 30],
+      iconAnchor: [15, 15],
+    });
+    const m = L.marker(ll, {icon, zIndexOffset: VL.i === i ? 1000 : (matchSn ? 100 : 0)})
+      .bindTooltip(`${i + 1}. ${esc(pl.name)}${pl.surnames?.length ? "<br><small>" + esc(pl.surnames.join(", ")) + "</small>" : ""}`, {direction: "top", offset: [0, -14]})
+      .addTo(VL.layers);
+    m.on("click", () => vlFocus(i, true));
+    VL.marks[i] = {m, ll, pl};
+  });
+
+  const allLLs = VL.marks.filter(Boolean).map(x => x.ll);
+  const fitPts = visLLs.length ? visLLs : allLLs;
+  if (fitPts.length >= 2) VL.map.fitBounds(L.latLngBounds(fitPts), {padding: [44, 44], maxZoom: 13});
+  else if (fitPts.length === 1) VL.map.setView(fitPts[0], 13);
+
+  document.querySelectorAll(".nbmapbar [data-vllayer]").forEach(b => b.addEventListener("click", () => {
+    VL.tileMode = b.dataset.vllayer;
+    document.querySelectorAll(".nbmapbar [data-vllayer]").forEach(x => x.classList.toggle("on", x.dataset.vllayer === VL.tileMode));
+    setVlTiles();
+  }));
+  $("#vlfit")?.addEventListener("click", () => {
+    VL.i = -1;
+    document.querySelectorAll(".vlplaces .vlplace").forEach(li => li.classList.remove("on"));
+    VL.marks.forEach(mk => mk?.m.getElement()?.querySelector(".nbpin")?.classList.remove("on"));
+    if (allLLs.length >= 2) VL.map.flyToBounds(L.latLngBounds(allLLs), {padding: [44, 44], maxZoom: 13, duration: 0.9});
+  });
+
+  const toggleSurname = sn => {
+    VL.surname = VL.surname === sn ? "" : sn;
+    VL.i = -1;
+    const sc = window.scrollY;
+    showVillages(rec.slug);
+    window.scrollTo(0, sc);
+  };
+  document.querySelectorAll("[data-vlsn]").forEach(el => {
+    el.addEventListener("click", ev => { ev.stopPropagation(); toggleSurname(el.dataset.vlsn); });
+    if (el.tagName === "g") el.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggleSurname(el.dataset.vlsn); } });
+  });
+  $("#vlsnclear")?.addEventListener("click", () => toggleSurname(VL.surname));
+
+  document.querySelectorAll(".vlchips [data-vltie]").forEach(b => b.addEventListener("click", () => {
+    VL.tieKind = VL.tieKind === b.dataset.vltie ? "" : b.dataset.vltie;
+    const sc = window.scrollY;
+    showVillages(rec.slug);
+    window.scrollTo(0, sc);
+  }));
+  document.querySelectorAll(".vlplaces .vlplace").forEach(li => li.addEventListener("click", ev => {
+    if (ev.target.closest("a, button")) return;
+    vlFocus(+li.dataset.i, false);
+  }));
+  document.querySelectorAll(".vlties .vltie").forEach(li => li.addEventListener("click", ev => {
+    if (ev.target.closest("a, button, summary, details, [data-img]")) return;
+    const pidx = li.dataset.pidx;
+    if (pidx !== "" && VL.marks[+pidx]) vlFocus(+pidx, false);
+  }));
+}
+function vlFocus(i, scroll) {
+  VL.i = i;
+  document.querySelectorAll(".vlplaces .vlplace").forEach(li => li.classList.toggle("on", +li.dataset.i === i));
+  VL.marks.forEach((mk, idx) => {
+    if (!mk) return;
+    mk.m.setZIndexOffset(idx === i ? 1000 : 100);
+    mk.m.getElement()?.querySelector(".nbpin")?.classList.toggle("on", idx === i);
+  });
+  const mk = VL.marks[i];
+  if (mk && VL.map) {
+    VL.map.flyTo(mk.ll, Math.max(VL.map.getZoom(), 12), {duration: 0.9});
+    mk.m.openTooltip();
+  }
+  if (scroll) document.querySelector(`.vlplaces .vlplace[data-i="${i}"]`)?.scrollIntoView({behavior: "smooth", block: "center"});
+}
+function endVillages() {
+  if (VL.map) VL.map.remove();
+  VL.map = null; VL.layers = null; VL.tileGroup = null; VL.marks = []; VL.i = -1;
+}
+
 // ---------- numbers (stage 5): statistics and repeated names ----------
 const NAME_FORMS = {
   louis: "Louis", lewis: "Louis", ludwig: "Louis", ludovicus: "Louis", john: "John", johann: "John", johannes: "John", jean: "John", jan: "John",
@@ -3727,6 +4116,7 @@ function showHome() {
       <a class="tile2" href="#/timeline"><b>Timeline</b><span>Every ancestor's life, century by century, by family line.</span></a>
       <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
       ${hasVoyages() ? `<a class="tile2" href="#/voyages"><b>Across the Atlantic</b><span>Ships, ports, and passenger lists for the ancestors who crossed from Europe.</span></a>` : ""}
+      ${(D.villages || []).length ? `<a class="tile2" href="#/villages"><b>Ancestral villages</b><span>Neighboring parishes where our families stood as godparents, witnesses, and neighbors before marrying.</span></a>` : ""}
       ${(D.neighborhoods || []).length ? `<a class="tile2" href="#/neighborhoods"><b>Old neighborhoods</b><span>Walk the streets, churches, and workplaces of ${(D.neighborhoods || []).length} family cities.</span></a>` : ""}
       <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people and see the link between them.</span></a>
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>

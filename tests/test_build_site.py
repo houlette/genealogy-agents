@@ -561,6 +561,48 @@ A closing note.
         self.assertNotEqual(r2.returncode, 0)
         self.assertIn("Bernd Adler is living", r2.stderr)
 
+    def test_villages_records(self):
+        vl = {"villages": [{
+            "slug": "werra-valley",
+            "short": "Werra Valley",
+            "title": "Werra Valley Parishes",
+            "surnames": ["Brandt", "Schmidt"],
+            "places": [
+                {"name": "Springfield", "place": "Springfield, Ohio, USA", "kind": "parish", "people": ["I11", "I99"]},
+                {"name": "Musterdorf", "place": "Musterdorf, Hessen, Germany", "kind": "village", "people": ["I11"]},
+            ],
+            "ties": [
+                {"kind": "godparent", "families": ["Brandt", "Schmidt"], "people": ["I11", "I99"], "title": "1780 sponsorship"}
+            ],
+            "disambiguations": [
+                {"title": "Two Ludwig Brandts", "people": ["I11", "I99"], "text": "Sorted by baptismal sponsors."}
+            ],
+        }]}
+        site_project(self.p, files={"site-src/villages.json": vl, "site-src/places.json": self.PLACES})
+        r = build(self.p)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("villages.json: no such person I99", r.stdout)
+        self.assertIn("villages.json: place not on the map: Musterdorf, Hessen, Germany", r.stdout)
+        out = outputs(self.p)[0]["villages"][0]
+        self.assertEqual(out["places"][0]["people"], ["I11"])
+        self.assertEqual((out["places"][0]["lat"], out["places"][0]["lon"]), (39.92, -83.81))
+        self.assertEqual(out["ties"][0]["people"], ["I11"])
+        self.assertEqual(out["disambiguations"][0]["people"], ["I11"])
+
+    def test_village_of_a_living_person_stops_the_build(self):
+        site_project(self.p, files={"site-src/villages.json": {
+            "villages": [{"slug": "v", "title": "T", "places": [], "ties": [{"kind": "godparent", "people": ["I2"]}]}]
+        }})
+        r = build(self.p)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("I2 is living", r.stderr)
+        site_project(self.p, files={"site-src/villages.json": {
+            "villages": [{"slug": "v", "title": "T", "places": [], "ties": [{"kind": "godparent", "people": ["I11"], "text": "Sponsored by Bernd Adler."}]}]
+        }})
+        r2 = build(self.p)
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("Bernd Adler is living", r2.stderr)
+
     def test_voyages_records(self):
         vy = {"voyages": [{
             "slug": "goethe-1843",
@@ -593,6 +635,48 @@ A closing note.
         self.assertIn("I2 is living", r.stderr)
         site_project(self.p, files={"site-src/voyages.json": {
             "voyages": [{"slug": "v", "title": "T", "people": ["I11"], "text": "Sailed with Bernd Adler."}]
+        }})
+        r2 = build(self.p)
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("Bernd Adler is living", r2.stderr)
+
+    def test_villages_records(self):
+        vl = {"villages": [{
+            "slug": "werra-valley",
+            "short": "Werra Valley",
+            "title": "Werra Valley Parishes",
+            "surnames": ["Brandt", "Schmidt"],
+            "places": [
+                {"name": "Springfield", "place": "Springfield, Ohio, USA", "kind": "parish", "people": ["I11", "I99"]},
+                {"name": "Musterdorf", "place": "Musterdorf, Hessen, Germany", "kind": "village", "people": ["I11"]},
+            ],
+            "ties": [
+                {"kind": "godparent", "families": ["Brandt", "Schmidt"], "people": ["I11", "I99"], "title": "1780 sponsorship"}
+            ],
+            "disambiguations": [
+                {"title": "Two Ludwig Brandts", "people": ["I11", "I99"], "text": "Sorted by baptismal sponsors."}
+            ],
+        }]}
+        site_project(self.p, files={"site-src/villages.json": vl, "site-src/places.json": self.PLACES})
+        r = build(self.p)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("villages.json: no such person I99", r.stdout)
+        self.assertIn("villages.json: place not on the map: Musterdorf, Hessen, Germany", r.stdout)
+        out = outputs(self.p)[0]["villages"][0]
+        self.assertEqual(out["places"][0]["people"], ["I11"])
+        self.assertEqual((out["places"][0]["lat"], out["places"][0]["lon"]), (39.92, -83.81))
+        self.assertEqual(out["ties"][0]["people"], ["I11"])
+        self.assertEqual(out["disambiguations"][0]["people"], ["I11"])
+
+    def test_village_of_a_living_person_stops_the_build(self):
+        site_project(self.p, files={"site-src/villages.json": {
+            "villages": [{"slug": "v", "title": "T", "places": [], "ties": [{"kind": "godparent", "people": ["I2"]}]}]
+        }})
+        r = build(self.p)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("I2 is living", r.stderr)
+        site_project(self.p, files={"site-src/villages.json": {
+            "villages": [{"slug": "v", "title": "T", "places": [], "ties": [{"kind": "godparent", "people": ["I11"], "text": "Sponsored by Bernd Adler."}]}]
         }})
         r2 = build(self.p)
         self.assertNotEqual(r2.returncode, 0)
@@ -897,6 +981,67 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["pVy"], ["goethe-1843"])
         self.assertIn("Atlantic voyages", out["switchHtml"])
         self.assertIn("Old neighborhoods", out["switchHtml"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_village_side_filtering_and_family_circle(self):
+        out = self.run_app("""
+          D = {
+            root: "I1",
+            neighborhoods: [{slug: "lou", title: "Louisville", stops: []}],
+            voyages: [{slug: "goethe-1843", title: "Ship Goethe", people: ["I50"]}],
+            villages: [
+              {
+                slug: "werra", short: "Werra Valley", title: "Werra Valley",
+                surnames: ["Houlette", "Wiedemann", "Rauber"],
+                places: [{name: "Herda", lat: 50.916, lon: 10.088, people: ["I50"]}],
+                ties: [
+                  {kind: "godparent", families: ["Houlette", "Wiedemann"], people: ["I50"]},
+                  {kind: "witness", families: ["Wiedemann", "Rauber"], people: ["I50"]}
+                ]
+              },
+              {
+                slug: "rowan", short: "Rowan Creeks", title: "Rowan Creeks",
+                surnames: ["Trexler", "Morgan"],
+                places: [{name: "Dutch Second Creek", lat: 35.61, lon: -80.38, people: ["I60"]}],
+                ties: [{kind: "neighbor", families: ["Trexler", "Morgan"], people: ["I60"]}]
+              },
+              {
+                slug: "baden", short: "Baden & Palatinate", title: "Baden & Palatinate",
+                surnames: ["Kinberger", "Weiler"],
+                places: [{name: "Moersch", lat: 48.96, lon: 8.31, people: ["I50", "I60"]}],
+                ties: [{kind: "marriage", families: ["Kinberger", "Weiler"], people: ["I50", "I60"]}]
+              }
+            ]
+          };
+          P = {
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, famc: ["F1"], fams: []},
+            I2: {n: "Dad Houlette", sn: "Houlette", sx: "M", by: 1950, famc: ["F3"], fams: ["F1"]},
+            I3: {n: "Mom Trexler", sn: "Trexler", sx: "F", by: 1950, famc: ["F4"], fams: ["F1"]},
+            I50: {n: "Old Houlette", sn: "Houlette", sx: "M", by: 1800, dy: 1870, famc: [], fams: ["F3"]},
+            I60: {n: "Old Trexler", sn: "Trexler", sx: "M", by: 1800, dy: 1870, famc: [], fams: ["F4"]},
+          };
+          F = {
+            F1: {h: "I2", w: "I3", c: ["I1"]},
+            F3: {h: "I50", w: null, c: ["I2"]},
+            F4: {h: "I60", w: null, c: ["I3"]},
+          };
+          ME = {anchor: "I3", self: true};
+          JSON.stringify({
+            momOwn: villagesForSide("own").list.map(v => v.slug),
+            momSpouse: villagesForSide("spouse").list.map(v => v.slug),
+            momBoth: villagesForSide("both").list.map(v => v.slug),
+            pVl: personVillages("I50").map(v => v.slug),
+            svgActive: familyCircleSvg(D.villages[0], "Wiedemann"),
+            distMi: fmtMiles(haversineMiles([50.916, 10.088], [50.941, 10.068])),
+            switchHtml: mapSwitchHtml("villages"),
+          })""")
+        self.assertEqual(sorted(out["momOwn"]), ["baden", "rowan"])
+        self.assertEqual(sorted(out["momSpouse"]), ["baden", "werra"])
+        self.assertEqual(sorted(out["momBoth"]), ["baden", "rowan", "werra"])
+        self.assertEqual(sorted(out["pVl"]), ["baden", "werra"])
+        self.assertIn('data-vlsn="Wiedemann"', out["svgActive"])
+        self.assertIn("mi (", out["distMi"])
+        self.assertIn("Ancestral villages", out["switchHtml"])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

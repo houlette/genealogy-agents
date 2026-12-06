@@ -1,0 +1,4 @@
+{
+ "_note": "Ancestral parish and frontier community clusters for the website's Ancestral villages view (#/villages). Each entry in 'villages' has slug, title, short, region, span, subtitle, summary, surnames, places (each with name, optional place key in places.json, optional lat/lon, kind, years, surnames, people, text), optional links ([[fromIdx, toIdx, label]]), ties (each with y, date, kind: godparent|witness|neighbor|marriage, title, families, optional place_idx, people, text, src, optional files), and optional disambiguations (each with surname, title, optional people, text). Living people must never appear here.",
+ "villages": []
+}
