@@ -1037,6 +1037,17 @@ def main():
                 raise SystemExit(f"curiosities.json: {lnm} is living and may not appear")
         curiosities.append(cu_copy)
 
+    # Signatures, house marks, monograms & seals gallery (site-src/signatures.json): only non-living people may appear.
+    signatures = []
+    for sg in read_json(os.path.join(SRC, "signatures.json"), {}).get("signatures", []):
+        sg_copy = dict(sg)
+        sg_copy["people"] = _clean_pid_list(sg.get("people"), "signatures.json")
+        blob_low = json.dumps(sg_copy, ensure_ascii=False).lower()
+        for lnm in living_only_names:
+            if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
+                raise SystemExit(f"signatures.json: {lnm} is living and may not appear")
+        signatures.append(sg_copy)
+
     joined_meta = [
         {
             "offset": entry.get("offset", 1000000 * (idx + 1)),
@@ -1050,7 +1061,7 @@ def main():
     public = {"built": date.today().isoformat(), "root": root, "site": site, "joined": joined_meta, "people": pub_people, "fams": pub_fams,
               "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": chapters, "service": service,
               "neighborhoods": neighborhoods, "voyages": voyages, "villages": villages, "plats": plats,
-              "curiosities": curiosities}
+              "curiosities": curiosities, "signatures": signatures}
     private = {"built": public["built"], "people": priv_people, "fams": priv_fams, "images": priv_imgs,
                "graph": graph, "living": sorted(living),
                "audience": {k: audience[k] for k in priv_people if k not in living and audience.get(k)},
@@ -1086,6 +1097,8 @@ def main():
         print(f"{len(plats)} land plats")
     if curiosities:
         print(f"{len(curiosities)} curiosity scenes")
+    if signatures:
+        print(f"{len(signatures)} signatures and marks")
     print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
     print(f"stories matched to {len(stories)} people; {len(unmatched)} headings unmatched; {len(unplaced)} places not mapped")
     if persp_left:

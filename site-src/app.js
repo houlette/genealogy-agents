@@ -314,7 +314,7 @@ function closeMenu() { $("#top").classList.remove("open"); const mb = $("#menubt
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", service: "service", work: "work", records: "records", signatures: "records", numbers: "numbers"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -344,6 +344,7 @@ function route() {
   if (h[0] === "timeline") return showLives(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
   if (h[0] === "related") return showRelated(P[h[1]] ? h[1] : null, P[h[2]] ? h[2] : null);
   if (h[0] === "records") return showRecords();
+  if (h[0] === "signatures") return showSignatures(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "p" && P[h[1]]) return showPerson(h[1]);
   if (h[0] === "map") return showJourney({person: P[h[1]] ? h[1] : null});
   if (h[0] === "line") return showJourney({line: decodeURIComponent(h[1] || ""), person: h[2]});
@@ -378,6 +379,8 @@ function viewClick(ev) {
     if (current === "plats") { LP.allSides = false; LP.i = -1; showPlats(null); return; }
     if (current === "curiosities") { CU.allSides = false; CU.spot = ""; showCuriosities(null); return; }
     if (current === "stories") { showStories(); return; }
+    if (current === "signatures") { SG.allSides = false; SG.spot = ""; showSignatures(null); return; }
+    if (current === "records") { showRecords(); return; }
     if (current === "neighborhoods") { NB.allCities = false; showNeighborhoods(NB.slug, null); return; }
     if (current === "numbers") { showNumbers(); return; }
   }
@@ -789,6 +792,7 @@ function showPerson(k) {
         ${(D.service || []).some(x => x.person === k) ? `<a class="btn ghost" href="#/service/${k}">Military service</a>` : ""}
         <button class="btn ghost" type="button" data-print>Print this page</button>
       </div>
+      ${personSignaturesHtml(k, first)}
     </header>
     ${(p.story || []).length ? `<section><h2>${first}'s story</h2><div class="bio">${p.story.map(x => `<h4>${esc(x.head)}</h4>${x.html}`).join("")}</div></section>` : ""}
     ${famGroups.length ? `<section><h2>Family</h2>${famGroups.join("")}</section>` : ""}
@@ -1792,7 +1796,7 @@ function showCuriosities(slug) {
 
     <div class="cucontrols">
       <div class="chips cuchips" role="group" aria-label="Filter by kind of episode">
-        <button type="button" data-cukind="" aria-pressed="${String(!CU.kind)}">All scenes (${sideList.length})</button>
+        <button type="button" data-cukind="" aria-pressed="${String(!CU.kind && !CU.imgOnly)}">All scenes (${sideList.length})</button>
         ${usedKinds.map(kd => {
           const n = sideList.filter(c => c.kind === kd.id).length;
           return `<button type="button" data-cukind="${kd.id}" aria-pressed="${String(CU.kind === kd.id)}"><i class="nbdot" style="background:${kd.color}"></i>${esc(kd.label)} (${n})</button>`;
@@ -1880,7 +1884,8 @@ function showCuriosities(slug) {
   renderDeck();
 
   document.querySelectorAll(".cuchips [data-cukind]").forEach(b => b.addEventListener("click", () => {
-    CU.kind = CU.kind === b.dataset.cukind ? "" : b.dataset.cukind;
+    if (!b.dataset.cukind) { CU.kind = ""; CU.imgOnly = false; }
+    else CU.kind = CU.kind === b.dataset.cukind ? "" : b.dataset.cukind;
     CU.spot = "";
     showCuriosities(null);
   }));
@@ -4636,9 +4641,254 @@ function showWork() {
   $("#wq")?.addEventListener("input", e => { WORK.q = e.target.value; drawBrowse(); });
 }
 
-// ---------- records ----------
+// ---------- records & signatures ("In their own hand") ----------
 const REC = {group: "", q: "", n: 24, all: false, list: []};
 const REC_GROUPS = ["Births and baptisms", "Marriages", "Deaths and burials", "Censuses", "Arrivals and citizenship", "Military", "Other records"];
+const SG = {kind: "", order: "chrono", q: "", scanOnly: false, allSides: false, spot: ""};
+const SG_KINDS = {
+  french: {id: "french", label: "French script & paraphes", short: "French & paraphe", color: "#5c4b8a"},
+  kurrent: {id: "kurrent", label: "German Kurrent", short: "German Kurrent", color: "#2f6f9f"},
+  monogram: {id: "monogram", label: "Marks, monograms & seals", short: "Mark / monogram", color: "#a3471f"},
+  english: {id: "english", label: "English & American cursive", short: "English cursive", color: "#2e6b4e"},
+};
+function signaturesForSide(mode = SIDE, forceAll = false) {
+  const all = D?.signatures || [];
+  if (!all.length) return {list: [], total: 0, filtered: false};
+  const tset = treeSetForRoots(activeRoots(mode));
+  const scored = all.map((s, idx) => ({s, idx, hits: (s.people || []).filter(p => tset.has(p)).length}));
+  if (forceAll) return {list: scored.sort((a, b) => (a.s.y || 9999) - (b.s.y || 9999) || a.idx - b.idx).map(x => x.s), total: all.length, filtered: false};
+  const matched = scored.filter(x => x.hits > 0).sort((a, b) => (a.s.y || 9999) - (b.s.y || 9999) || a.idx - b.idx);
+  if (!matched.length) return {list: all, total: all.length, filtered: false};
+  return {list: matched.map(x => x.s), total: all.length, filtered: matched.length < all.length};
+}
+function personSignatures(k) {
+  return (D?.signatures || []).filter(s => (s.people || []).includes(k));
+}
+function recordSwitchHtml(mode, docCount) {
+  if (!(D?.signatures || []).length) return "";
+  const sgCnt = signaturesForSide(SIDE, SG.allSides).list.length;
+  const scope = familyScope();
+  const rcCnt = docCount != null ? docCount : Object.keys(IMG).filter(k => !(IMG[k].people || []).length || IMG[k].people.some(p => scope.has(p))).length;
+  return `<div class="treeswitch recswitch" role="group" aria-label="Records view"><a href="#/records" class="${mode === "records" ? "on" : ""}">Original documents (${rcCnt})</a><a href="#/signatures" class="${mode === "signatures" ? "on" : ""}">In their own hand (${sgCnt})</a></div>`;
+}
+function sigSpecimenHtml(s, compact = false) {
+  const imgKey = s.file && FILEKEY[s.file];
+  const im = imgKey && IMG[imgKey];
+  if (im && Array.isArray(s.crop) && s.crop.length === 4) {
+    const cx = (s.crop[0] / 100) * im.w, cy = (s.crop[1] / 100) * im.h;
+    const cw = Math.max(20, (s.crop[2] / 100) * im.w), ch = Math.max(16, (s.crop[3] / 100) * im.h);
+    return `<button type="button" class="sigcropbtn${compact ? " compact" : ""}" data-img="${imgKey}" aria-label="Open full original scan for ${esc(s.diplomatic || s.title)}">
+      <svg class="sigcropsvg" viewBox="0 0 ${cw.toFixed(1)} ${ch.toFixed(1)}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Handwritten signature or mark: ${esc(s.diplomatic || "")}">
+        <svg x="0" y="0" width="${cw.toFixed(1)}" height="${ch.toFixed(1)}" viewBox="${cx.toFixed(1)} ${cy.toFixed(1)} ${cw.toFixed(1)} ${ch.toFixed(1)}">
+          <image href="${esc(im.src)}" width="${im.w}" height="${im.h}"></image>
+        </svg>
+      </svg>
+      <span class="sigcrophint">Original scan · tap to open full document</span>
+    </button>`;
+  }
+  if (s.specimen_kind === "cauldron") {
+    return `<div class="sigplate sigplate-emblem${compact ? " compact" : ""}">
+      ${cuEmblemSvg("cauldron")}
+      <div>
+        <div class="sigdiplo">${esc(s.diplomatic || "")}</div>
+        <div class="sigplatecap">Registered blazon in d'Hozier's Armorial général</div>
+      </div>
+    </div>`;
+  }
+  if (s.specimen_kind === "mark") {
+    const pron = /^(Hannah|Naome|Glorin|Bridget)$/i.test(s.mark_left || "") ? "her" : /&/.test(s.mark_left || "") ? "their" : "his";
+    return `<div class="sigplate sigplate-mark${compact ? " compact" : ""}" aria-label="Transcribed mark: ${esc(s.diplomatic || "")}">
+      <div class="sigmarkrow">
+        <span class="sigclerk">${esc(s.mark_left || "")}</span>
+        <span class="sigmarkstack"><small>${pron}</small><strong class="sigmarkglyph">${esc(s.mark_symbol || "X")}</strong><small>mark</small></span>
+        <span class="sigclerk">${esc(s.mark_right || "")}</span>
+      </div>
+      <div class="sigplatecap">Transcribed mark layout from original record</div>
+    </div>`;
+  }
+  if (s.specimen_kind === "engraved") {
+    return `<div class="sigplate sigplate-engraved${compact ? " compact" : ""}">
+      <div class="sigengraved">${esc(s.diplomatic || "")}</div>
+      <div class="sigplatecap">Incised maker's signature on rifle barrel</div>
+    </div>`;
+  }
+  const cls = s.kind === "kurrent" ? "sig-kurrent" : s.kind === "french" ? "sig-french" : "sig-english";
+  const paraph = s.specimen_kind === "paraphe"
+    ? `<svg class="sigparaph" viewBox="0 0 120 18" width="110" height="16" aria-hidden="true"><path d="M4 11 C 32 3, 74 3, 108 10 C 86 16, 42 16, 22 9 C 46 6, 78 8, 114 13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`
+    : "";
+  return `<div class="sigplate ${cls}${compact ? " compact" : ""}">
+    <div class="sigdiplo">${esc(s.diplomatic || "")}</div>
+    ${paraph}
+    <div class="sigplatecap">Diplomatic spelling transcribed from original record</div>
+  </div>`;
+}
+function personSignaturesHtml(k, first) {
+  const list = personSignatures(k);
+  if (!list.length) return "";
+  return `<div class="psigs" aria-label="In ${first}'s own hand">
+    <div class="psigshead"><b>In ${first}'s own hand</b><a href="#/signatures/${encodeURIComponent(list[0].slug)}">All signatures &amp; marks &rsaquo;</a></div>
+    <div class="psiglist">${list.slice(0, 2).map(s => `<div class="psigitem">
+      ${sigSpecimenHtml(s, true)}
+      <div class="psigmeta"><a href="#/signatures/${encodeURIComponent(s.slug)}">${esc(s.short || s.title)}</a><span>${esc(s.region || "")}</span></div>
+    </div>`).join("")}</div>
+  </div>`;
+}
+function sigEraChartHtml(items) {
+  if (items.length < 4) return "";
+  const eras = [
+    {label: "Before 1700", test: y => y < 1700},
+    {label: "1700–1775", test: y => y >= 1700 && y <= 1775},
+    {label: "1776–1849", test: y => y >= 1776 && y <= 1849},
+    {label: "1850–1945", test: y => y >= 1850},
+  ];
+  const kinds = Object.values(SG_KINDS);
+  const rows = eras.map(er => {
+    const sub = items.filter(s => er.test(s.y || 0));
+    return {label: er.label, total: sub.length, counts: Object.fromEntries(kinds.map(kd => [kd.id, sub.filter(s => s.kind === kd.id).length]))};
+  }).filter(r => r.total > 0);
+  if (!rows.length) return "";
+  return `<section class="sigchart" aria-label="Script styles and marks across eras">
+    <div class="sigcharthead">
+      <h2>How penmanship &amp; scripts shifted across generations</h2>
+      <div class="vlkey sigkey">${kinds.map(kd => `<span><i style="background:${kd.color}"></i>${esc(kd.label)}</span>`).join("")}</div>
+    </div>
+    <div class="sigeras">${rows.map(r => `<div class="sigera">
+      <div class="sigeralab"><b>${esc(r.label)}</b><span>${r.total} ${r.total === 1 ? "record" : "records"}</span></div>
+      <div class="sigerabar">${kinds.filter(kd => r.counts[kd.id] > 0).map(kd => {
+        const pct = (r.counts[kd.id] / r.total * 100).toFixed(1);
+        return `<span class="sigeraseg" style="width:${pct}%;background:${kd.color}" title="${esc(kd.label)}: ${r.counts[kd.id]}">${r.counts[kd.id] >= 2 ? r.counts[kd.id] : ""}</span>`;
+      }).join("")}</div>
+    </div>`).join("")}</div>
+  </section>`;
+}
+function showSignatures(slug) {
+  current = "signatures"; stop();
+  if (slug) {
+    const target = (D?.signatures || []).find(x => x.slug === slug);
+    if (target) {
+      const ownHits = signaturesForSide("own").list.some(x => x.slug === slug);
+      const spHits = signaturesForSide("spouse").list.some(x => x.slug === slug);
+      if (!ownHits && spHits && SIDE === "own") SIDE = "spouse";
+      else if (!ownHits && !spHits) SG.allSides = true;
+      SG.kind = ""; SG.q = ""; SG.scanOnly = false; SG.spot = slug;
+    }
+  }
+  const {list: sideList, total: totalAll, filtered: sideFiltered} = signaturesForSide(SIDE, SG.allSides);
+  const hasScan = s => !!(s.file && FILEKEY[s.file] && IMG[FILEKEY[s.file]] && Array.isArray(s.crop));
+  const withScanCount = sideList.filter(hasScan).length;
+  const usedKinds = Object.values(SG_KINDS).filter(kd => sideList.some(s => s.kind === kd.id));
+  const yrs = sideList.map(s => s.y).filter(Boolean);
+  const spanTxt = yrs.length >= 2 ? `${Math.min(...yrs)}–${Math.max(...yrs)}` : "";
+
+  $("#view").innerHTML = `<div class="records cuview sgview">
+    <div class="nbtopbar">${recordSwitchHtml("signatures")}${sideSwitchHtml()}</div>
+    <h1>In their own hand</h1>
+    <p class="sub">Autograph signatures, house marks, monograms, and seals across the generations${spanTxt ? ` (${spanTxt})` : ""}. Trace how ancestors signed their names or made their marks, how scripts shifted from French secretary paraphes and German Kurrent to American cursive, and how distinctive marks sorted out same-name cousins.</p>
+
+    ${sigEraChartHtml(sideList)}
+
+    <div class="cucontrols sgcontrols">
+      <div class="chips cuchips sgchips" role="group" aria-label="Filter by script or mark kind">
+        <button type="button" data-sgkind="" aria-pressed="${String(!SG.kind && !SG.scanOnly)}">All (${sideList.length})</button>
+        ${usedKinds.map(kd => {
+          const n = sideList.filter(s => s.kind === kd.id).length;
+          return `<button type="button" data-sgkind="${kd.id}" aria-pressed="${String(SG.kind === kd.id)}"><i class="nbdot" style="background:${kd.color}"></i>${esc(kd.label)} (${n})</button>`;
+        }).join("")}
+        ${withScanCount ? `<button type="button" data-sgscan="1" aria-pressed="${String(SG.scanOnly)}">With original scan (${withScanCount})</button>` : ""}
+      </div>
+      <div class="curow2">
+        <input id="sgq" class="cusearch" type="search" placeholder="Search ancestor, spelling, or place..." aria-label="Search signatures and marks" value="${esc(SG.q)}">
+        <div class="treeswitch sgorder" role="group" aria-label="Sort order">
+          <button type="button" data-sgord="chrono" class="${SG.order === "chrono" ? "on" : ""}">Oldest first</button>
+          <button type="button" data-sgord="recent" class="${SG.order === "recent" ? "on" : ""}">Newest first</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="hint cucount" id="sgcount" aria-live="polite"></p>
+    <div class="cugrid sggrid" id="sggrid"></div>
+    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="sgallsides">Show all ${totalAll} signatures &amp; marks across both sides of the family</button></p>` : ""}
+  </div>`;
+
+  const renderGallery = () => {
+    const words = fold(SG.q).split(/\s+/).filter(Boolean);
+    let vis = sideList.filter(s => {
+      if (SG.kind && s.kind !== SG.kind) return false;
+      if (SG.scanOnly && !hasScan(s)) return false;
+      if (words.length) {
+        const pNames = (s.people || []).filter(known).map(k => P[k].n).join(" ");
+        const hay = fold(`${s.title} ${s.short || ""} ${s.diplomatic || ""} ${s.region || ""} ${s.date || ""} ${s.text || ""} ${pNames}`);
+        if (!words.every(w => hay.includes(w))) return false;
+      }
+      return true;
+    });
+    vis = [...vis].sort((a, b) => SG.order === "recent" ? (b.y || 0) - (a.y || 0) : (a.y || 9999) - (b.y || 9999));
+
+    const cntEl = $("#sgcount"), gridEl = $("#sggrid");
+    if (cntEl) {
+      cntEl.textContent = vis.length === sideList.length
+        ? `Showing all ${vis.length} signatures, marks, and seals.`
+        : `Showing ${vis.length} of ${sideList.length} entries.`;
+    }
+    if (!gridEl) return;
+    if (!vis.length) {
+      gridEl.innerHTML = `<div class="cuempty"><p>No signatures or marks match that filter.</p><button type="button" class="btn ghost" id="sgreset">Show all entries</button></div>`;
+      $("#sgreset")?.addEventListener("click", () => { SG.kind = ""; SG.q = ""; SG.scanOnly = false; const qEl = $("#sgq"); if (qEl) qEl.value = ""; renderGallery(); });
+      return;
+    }
+    gridEl.innerHTML = vis.map(s => {
+      const kd = SG_KINDS[s.kind] || SG_KINDS.english;
+      const who = (s.people || []).filter(known);
+      const isSpot = SG.spot === s.slug;
+      return `<article class="cucard sgcard${isSpot ? " spotlight" : ""}" data-slug="${esc(s.slug)}">
+        <div class="vycardtop cucardtop">
+          <span class="cudate">${esc(s.date || s.y || "")}${s.region ? ` · ${esc(s.region)}` : ""}</span>
+          <span class="vltiebadge cubadge" style="--tc:${kd.color}"><i></i>${esc(kd.short)}</span>
+        </div>
+        <h2>${esc(s.title)}</h2>
+        ${sigSpecimenHtml(s, false)}
+        ${who.length ? `<div class="nbwho">${who.map(k => {
+          const rl = relLabel(k);
+          const rlCap = rl ? rl[0].toUpperCase() + rl.slice(1) : "";
+          return `<a class="nbperson" href="#/p/${k}"><b>${esc(P[k].n)}</b>${rlCap ? `<span>${esc(rlCap)}</span>` : ""}</a>`;
+        }).join("")}</div>` : ""}
+        <p class="cubody">${esc(s.text || "")}</p>
+        ${(s.links || []).length ? `<div class="nblinks culinks">${s.links.map(lk => {
+          const ext = /^https?:/i.test(lk.href || "");
+          return ext
+            ? `<a class="btn ghost nbsv" href="${esc(lk.href)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`
+            : `<a class="btn ghost nbsv" href="${esc(lk.href)}">${esc(lk.label)} &rsaquo;</a>`;
+        }).join("")}</div>` : ""}
+        ${s.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(s.src)}</p></details>` : ""}
+      </article>`;
+    }).join("");
+  };
+
+  renderGallery();
+
+  document.querySelectorAll(".sgchips [data-sgkind]").forEach(b => b.addEventListener("click", () => {
+    if (!b.dataset.sgkind) { SG.kind = ""; SG.scanOnly = false; }
+    else SG.kind = SG.kind === b.dataset.sgkind ? "" : b.dataset.sgkind;
+    SG.spot = "";
+    showSignatures(null);
+  }));
+  document.querySelector(".sgchips [data-sgscan]")?.addEventListener("click", () => {
+    SG.scanOnly = !SG.scanOnly;
+    SG.spot = "";
+    showSignatures(null);
+  });
+  document.querySelectorAll(".sgorder [data-sgord]").forEach(b => b.addEventListener("click", () => {
+    SG.order = b.dataset.sgord;
+    document.querySelectorAll(".sgorder [data-sgord]").forEach(x => x.classList.toggle("on", x.dataset.sgord === SG.order));
+    renderGallery();
+  }));
+  $("#sgq")?.addEventListener("input", e => { SG.q = e.target.value; SG.spot = ""; renderGallery(); });
+  $("#sgallsides")?.addEventListener("click", () => { SG.allSides = true; showSignatures(null); });
+
+  if (slug && SG.spot === slug) {
+    setTimeout(() => document.querySelector(`.sgcard[data-slug="${CSS.escape(slug)}"]`)?.scrollIntoView({behavior: "smooth", block: "center"}), 60);
+  }
+}
 function showRecords() {
   current = "records"; stop(); REC.n = 24;
   const scope = familyScope();
@@ -4646,7 +4896,8 @@ function showRecords() {
   const mine = every.filter(k => !(IMG[k].people || []).length || IMG[k].people.some(p => scope.has(p)));
   const all = REC.all || mine.length === every.length ? every : mine;
   const count = g => all.filter(k => (IMG[k].group || "Other records") === g).length;
-  $("#view").innerHTML = `<div class="records"><h1>Records</h1><p class="sub">${all.length} images of original records, oldest first. Tap one to look at it closely.</p>
+  const hasSg = (D.signatures || []).length > 0;
+  $("#view").innerHTML = `<div class="records">${hasSg ? `<div class="nbtopbar">${recordSwitchHtml("records", all.length)}${sideSwitchHtml()}</div>` : ""}<h1>Records</h1><p class="sub">${all.length} images of original records, oldest first. Tap one to look at it closely.${hasSg ? ` Or explore <a href="#/signatures">In their own hand</a> to compare signatures, house marks, and scripts across generations.` : ""}</p>
     <div class="chips" role="group" aria-label="Kind of record"><button type="button" data-g="">All (${all.length})</button>${REC_GROUPS.filter(count).map(g => `<button type="button" data-g="${g}">${g} (${count(g)})</button>`).join("")}${mine.length < every.length ? `<button type="button" data-all="1" aria-pressed="${REC.all}">Include other branches (${every.length})</button>` : ""}</div>
     <input id="rq" type="search" placeholder="Search by name, place or year" aria-label="Search the records" value="${esc(REC.q)}">
     <p class="hint" id="rcount" role="status"></p>
@@ -4680,7 +4931,7 @@ function openImage(key, keepHistory) {
     LB.opener = document.activeElement;
     if (current === "records" && REC.list.includes(key)) LB.list = REC.list;
     else {
-      const dom = [...new Set([...$("#view").querySelectorAll(".grid [data-img]")].map(el => el.dataset.img))];
+      const dom = [...new Set([...$("#view").querySelectorAll(".grid [data-img], .sigcropbtn[data-img]")].map(el => el.dataset.img))];
       LB.list = dom.includes(key) ? dom : [key];
     }
   }
@@ -4848,6 +5099,7 @@ function showHome() {
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>
       <a class="tile2" href="#/work"><b>Work &amp; wealth</b><span>How the family made a living, and what they owned, across the centuries.</span></a>
       <a class="tile2" href="#/records"><b>Records</b><span>${recCount} original documents you can look at closely.</span></a>
+      ${(D.signatures || []).length ? `<a class="tile2" href="#/signatures"><b>In their own hand</b><span>${(D.signatures || []).length} ancestor signatures, monograms, house marks, and seals across four centuries.</span></a>` : ""}
       <a class="tile2" href="#/numbers"><b>Numbers</b><span>How long they lived, the names handed down, and more.</span></a>
     </div>
     <p style="margin-top:16px"><button class="btn" type="button" data-surprise>Surprise me: show me an ancestor</button></p></section>

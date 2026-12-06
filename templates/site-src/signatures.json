@@ -1,0 +1,4 @@
+{
+  "_note": "Curated chronological gallery of ancestors' signatures, house marks, monograms, and seals (site-src/signatures.json). Each entry in signatures[] has slug, short, title, kind ('french' | 'kurrent' | 'monogram' | 'english'), literate (bool), y, date, region, people (non-living @I@ IDs), diplomatic (exact spelling or mark form), optional file and crop ([xPct, yPct, wPct, hPct] on a public image), optional specimen_kind / mark_symbol / mark_left / mark_right, text, optional links ([{label, href}]), and src. Only non-living people may appear.",
+  "signatures": []
+}

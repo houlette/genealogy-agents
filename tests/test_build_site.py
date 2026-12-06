@@ -432,6 +432,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(self.pub["villages"], [])
         self.assertEqual(self.pub["plats"], [])
         self.assertEqual(self.pub["curiosities"], [])
+        self.assertEqual(self.pub["signatures"], [])
         self.assertEqual(self.pub["stories"], [])
         self.assertEqual(self.pub["places"], {})
 
@@ -745,6 +746,39 @@ A closing note.
         self.assertIn("I2 is living", r.stderr)
         site_project(self.p, files={"site-src/curiosities.json": {
             "curiosities": [{"slug": "c", "title": "T", "kind": "wills", "people": ["I11"], "text": "Witnessed by Bernd Adler."}]
+        }})
+        r2 = build(self.p)
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("Bernd Adler is living", r2.stderr)
+
+    def test_signatures_records(self):
+        sg = {"signatures": [{
+            "slug": "brandt-1900",
+            "short": "1900 signature",
+            "title": "Ludwig Brandt: 1900 signature",
+            "kind": "english",
+            "y": 1900,
+            "diplomatic": "Ludwig Brandt",
+            "people": ["I11", "I99"],
+            "text": "Signed the brickyard receipt.",
+        }]}
+        site_project(self.p, files={"site-src/signatures.json": sg})
+        r = build(self.p)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("signatures.json: no such person I99", r.stdout)
+        out = outputs(self.p)[0]["signatures"][0]
+        self.assertEqual(out["people"], ["I11"])
+        self.assertEqual(out["diplomatic"], "Ludwig Brandt")
+
+    def test_signature_of_a_living_person_stops_the_build(self):
+        site_project(self.p, files={"site-src/signatures.json": {
+            "signatures": [{"slug": "s", "title": "T", "kind": "english", "people": ["I2"], "text": "x"}]
+        }})
+        r = build(self.p)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("I2 is living", r.stderr)
+        site_project(self.p, files={"site-src/signatures.json": {
+            "signatures": [{"slug": "s", "title": "T", "kind": "english", "people": ["I11"], "text": "Signed alongside Bernd Adler."}]
         }})
         r2 = build(self.p)
         self.assertNotEqual(r2.returncode, 0)
@@ -1225,6 +1259,55 @@ class FrontEndTests(unittest.TestCase):
         self.assertIn("Cabinet of curiosities (1)", out["swHtml"])
         self.assertIn("Branch chapters (1)", out["swHtml"])
         self.assertIn('class="cuemblem"', out["embSvg"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_signatures_side_filtering_and_specimens(self):
+        out = self.run_app("""
+          D = {
+            root: "I1",
+            signatures: [
+              {slug: "houlette-1764", short: "1764 signature", title: "Louis Houlette", kind: "french", specimen_kind: "paraphe", y: 1764, diplomatic: "louis houlette", people: ["I50"]},
+              {slug: "trexler-1806", short: "1806 PT mark", title: "Peter Trexler", kind: "monogram", specimen_kind: "mark", mark_left: "Peter", mark_symbol: "PT", mark_right: "Trexler", y: 1806, diplomatic: "Peter [PT] Trexler", people: ["I60"]},
+              {slug: "morgan-1832", short: "1832 signature", title: "Nathan Morgan", kind: "english", y: 1832, diplomatic: "Nathan Morgan", file: "sources/1832-oath.jpg", crop: [50, 64, 41, 7.5], people: ["I60"]},
+              {slug: "wiedemann-1843", short: "1843 signature", title: "Christian Wiedemann", kind: "kurrent", y: 1843, diplomatic: "Christian Wiedemann", people: ["I50"]}
+            ]
+          };
+          IMG = {k1: {src: "img/oath.webp", w: 1000, h: 1400, file: "sources/1832-oath.jpg", people: ["I60"]}};
+          Object.assign(FILEKEY, {"sources/1832-oath.jpg": "k1"});
+          P = {
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, famc: ["F1"], fams: []},
+            I2: {n: "Dad Houlette", sn: "Houlette", sx: "M", by: 1950, famc: ["F3"], fams: ["F1"]},
+            I3: {n: "Mom Trexler", sn: "Trexler", sx: "F", by: 1950, famc: ["F4"], fams: ["F1"]},
+            I50: {n: "Old Houlette", sn: "Houlette", sx: "M", by: 1800, dy: 1870, famc: [], fams: ["F3"]},
+            I60: {n: "Old Trexler", sn: "Trexler", sx: "M", by: 1800, dy: 1870, famc: [], fams: ["F4"]},
+          };
+          F = {
+            F1: {h: "I2", w: "I3", c: ["I1"]},
+            F3: {h: "I50", w: null, c: ["I2"]},
+            F4: {h: "I60", w: null, c: ["I3"]},
+          };
+          ME = {anchor: "I3", self: true};
+          FAMSCOPE = null;
+          SIDE = "own";
+          JSON.stringify({
+            momOwn: signaturesForSide("own").list.map(s => s.slug),
+            momSpouse: signaturesForSide("spouse").list.map(s => s.slug),
+            momBoth: signaturesForSide("both").list.map(s => s.slug),
+            pSg: personSignatures("I60").map(s => s.slug),
+            recSw: recordSwitchHtml("signatures", 10),
+            cropHtml: sigSpecimenHtml(D.signatures[2]),
+            markHtml: sigSpecimenHtml(D.signatures[1]),
+            eraHtml: sigEraChartHtml(D.signatures),
+          })""")
+        self.assertEqual(out["momOwn"], ["trexler-1806", "morgan-1832"])
+        self.assertEqual(out["momSpouse"], ["houlette-1764", "wiedemann-1843"])
+        self.assertEqual(sorted(out["momBoth"]), ["houlette-1764", "morgan-1832", "trexler-1806", "wiedemann-1843"])
+        self.assertEqual(out["pSg"], ["trexler-1806", "morgan-1832"])
+        self.assertIn("Original documents (10)", out["recSw"])
+        self.assertIn("In their own hand (2)", out["recSw"])
+        self.assertIn('viewBox="500.0 896.0 410.0 105.0"', out["cropHtml"])
+        self.assertIn("PT", out["markHtml"])
+        self.assertIn("1700–1775", out["eraHtml"])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

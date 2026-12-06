@@ -624,6 +624,51 @@ ol.plchain li::before { content: ""; position: absolute; left: -19px; top: 8px; 
 .culinks { margin-top: 6px; }
 .cuempty { padding: 24px; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 
+/* In their own hand: signatures, house marks & seals (#/signatures & person pages) */
+.sigchart { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 4px 0 16px; }
+.sigcharthead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; margin-bottom: 10px; }
+.sigcharthead h2 { margin: 0; font: 600 1.18rem/1.25 var(--serif); }
+.sigkey { border-top: 0; margin-top: 0; padding-top: 0; justify-content: flex-start; }
+.sigkey i { width: 11px; height: 11px; border-radius: 3px; }
+.sigeras { display: flex; flex-direction: column; gap: 7px; }
+.sigera { display: grid; grid-template-columns: 168px minmax(0, 1fr); align-items: center; gap: 10px; }
+.sigeralab { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: .88rem; white-space: nowrap; }
+.sigeralab span { color: var(--muted); font-size: .8rem; }
+.sigerabar { display: flex; height: 22px; border-radius: 6px; overflow: hidden; background: var(--bg); border: 1px solid var(--line); }
+.sigeraseg { display: flex; align-items: center; justify-content: center; color: #fff; font: 700 .78rem/1 var(--sans); }
+.sigcropbtn { display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 8px 10px 6px; margin: 4px 0 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; text-align: left; transition: border-color .15s, box-shadow .15s; }
+.sigcropbtn:hover { border-color: var(--accent); box-shadow: var(--shadow); }
+.sigcropsvg { width: 100%; height: 84px; display: block; border-radius: 5px; background: #efe9dc; }
+.sigcropbtn.compact .sigcropsvg { height: 64px; }
+.sigcrophint { display: block; margin-top: 5px; font-size: .78rem; color: var(--accent); font-weight: 600; text-align: right; }
+.sigplate { margin: 4px 0 10px; padding: 12px 14px 9px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); text-align: center; }
+.sigplate.compact { padding: 8px 11px 6px; margin: 0; }
+.sigdiplo { font: italic 600 1.42rem/1.25 var(--serif); color: var(--ink); letter-spacing: .01em; }
+.sigplate.compact .sigdiplo { font-size: 1.18rem; }
+.sigplate.sig-kurrent .sigdiplo { font-style: normal; letter-spacing: .02em; }
+.sigparaph { display: block; margin: 2px auto 0; color: var(--muted); opacity: .8; }
+.sigplatecap { margin-top: 5px; font-size: .76rem; color: var(--muted); }
+.sigplate-emblem { display: flex; align-items: center; gap: 12px; text-align: left; }
+.sigmarkrow { display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
+.sigclerk { font: italic 400 1.25rem/1.2 var(--serif); color: var(--muted); }
+.sigplate.compact .sigclerk { font-size: 1.05rem; }
+.sigmarkstack { display: inline-flex; flex-direction: column; align-items: center; padding: 2px 10px; border-left: 1px dashed var(--line); border-right: 1px dashed var(--line); line-height: 1.05; }
+.sigmarkstack small { font-size: .72rem; color: var(--muted); font-style: italic; }
+.sigmarkglyph { font: 700 1.45rem/1.1 var(--serif); color: var(--accent); margin: 1px 0; }
+.sigplate.compact .sigmarkglyph { font-size: 1.2rem; }
+.sigplate-engraved { background: #2c2721; border-color: #6a5a44; }
+.sigengraved { font: 600 1.32rem/1.2 var(--serif); letter-spacing: .12em; color: #e8c77b; text-transform: uppercase; }
+.sigplate-engraved .sigplatecap { color: #c7bca9; }
+.psigs { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.psigshead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-bottom: 8px; font-size: .92rem; }
+.psigshead a { font-size: .86rem; font-weight: 600; }
+.psiglist { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.psigitem { display: flex; flex-direction: column; gap: 5px; }
+.psigitem .sigcropbtn { margin: 0; }
+.psigmeta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; font-size: .84rem; }
+.psigmeta a { font-weight: 600; }
+.psigmeta span { color: var(--muted); font-size: .8rem; }
+
 /* Work & wealth */
 .work { padding: 24px 20px; max-width: 1100px; margin: 0 auto 60px; }
 .workctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 18px; }
@@ -731,6 +776,9 @@ ol.plchain li::before { content: ""; position: absolute; left: -19px; top: 8px; 
   .home, .person, .records, .numbers, .related, .work { padding-left: 14px; padding-right: 14px; }
   .cugrid { grid-template-columns: 1fr; }
   .cudeal { width: 100%; justify-content: center; }
+  .sigera { grid-template-columns: 1fr; gap: 3px; }
+  .recswitch, .storyswitch { border-radius: 18px; }
+  .recswitch a, .storyswitch a { padding: 6px 10px; font-size: .84rem; }
   .actions .btn { flex: 1 1 100%; }
   .grid { grid-template-columns: 1fr 1fr; gap: 10px; }
   .rec img { height: 110px; }
@@ -740,7 +788,7 @@ ol.plchain li::before { content: ""; position: absolute; left: -19px; top: 8px; 
 @media print {
   html { font-size: 11pt; }
   body { background: #fff; color: #000; }
-  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall, .cucontrols, .cudeal { display: none !important; }
+  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall, .cucontrols, .cudeal, .sgcontrols { display: none !important; }
   .person, .storytext, .records, .numbers, .home, .work { max-width: none; padding: 0; }
   .story { display: block; }
   .step { min-height: 0; border: 0; padding: 0 0 10pt; }
