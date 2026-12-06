@@ -427,6 +427,7 @@ class BuildTests(unittest.TestCase):
     def test_missing_optional_inputs(self):
         self.assertEqual(self.pub["history"], [])
         self.assertEqual(self.pub["service"], [])
+        self.assertEqual(self.pub["neighborhoods"], [])
         self.assertEqual(self.pub["stories"], [])
         self.assertEqual(self.pub["places"], {})
 
@@ -528,6 +529,37 @@ A closing note.
         r = build(self.p)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("I2 is living", r.stderr)
+
+    def test_neighborhood_tours(self):
+        nb = {"neighborhoods": [{
+            "slug": "springfield", "title": "Springfield Walk",
+            "stops": [
+                {"title": "Brickyard", "place": "Springfield, Ohio, USA", "kind": "work", "people": ["I11", "I99"]},
+                {"title": "Unmapped", "place": "Musterdorf, Hessen, Germany", "kind": "home", "people": ["I11"]},
+            ]
+        }]}
+        site_project(self.p, files={"site-src/neighborhoods.json": nb, "site-src/places.json": self.PLACES})
+        r = build(self.p)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("neighborhoods.json: no such person I99", r.stdout)
+        self.assertIn("neighborhoods.json: place not on the map: Musterdorf, Hessen, Germany", r.stdout)
+        out = outputs(self.p)[0]["neighborhoods"][0]
+        self.assertEqual(out["stops"][0]["people"], ["I11"])
+        self.assertEqual((out["stops"][0]["lat"], out["stops"][0]["lon"]), (39.92, -83.81))
+
+    def test_neighborhood_of_a_living_person_stops_the_build(self):
+        site_project(self.p, files={"site-src/neighborhoods.json": {
+            "neighborhoods": [{"slug": "s", "title": "T", "stops": [{"title": "H", "lat": 1, "lon": 2, "people": ["I2"]}]}]
+        }})
+        r = build(self.p)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("I2 is living", r.stderr)
+        site_project(self.p, files={"site-src/neighborhoods.json": {
+            "neighborhoods": [{"slug": "s", "title": "T", "stops": [{"title": "H", "lat": 1, "lon": 2, "text": "Lived with Bernd Adler"}]}]
+        }})
+        r2 = build(self.p)
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("Bernd Adler is living", r2.stderr)
 
     def test_biography_sections_become_stories_for_public_people_only(self):
         bio = """# Biographies
@@ -732,6 +764,40 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["momSpouse"], "I2")
         self.assertEqual(out["momBoth"], "I1")
         self.assertFalse(out["momScopeHasJoined"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_neighborhood_side_filtering_and_person_links(self):
+        out = self.run_app("""
+          D = {
+            root: "I1",
+            neighborhoods: [
+              {slug: "lou", short: "Louisville", title: "Louisville", stops: [{title: "Ash St", people: ["I50"]}]},
+              {slug: "sal", short: "Salisbury", title: "Salisbury", stops: [{title: "Fisher St", people: ["I60"]}]},
+            ]
+          };
+          P = {
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, famc: ["F1"], fams: []},
+            I2: {n: "Dad Houlette", sn: "Houlette", sx: "M", by: 1950, famc: ["F3"], fams: ["F1"]},
+            I3: {n: "Mom Trexler", sn: "Trexler", sx: "F", by: 1950, famc: ["F4"], fams: ["F1"]},
+            I50: {n: "Old Houlette", sn: "Houlette", sx: "M", by: 1900, dy: 1970, famc: [], fams: ["F3"]},
+            I60: {n: "Old Trexler", sn: "Trexler", sx: "M", by: 1900, dy: 1970, famc: [], fams: ["F4"]},
+          };
+          F = {
+            F1: {h: "I2", w: "I3", c: ["I1"]},
+            F3: {h: "I50", w: null, c: ["I2"]},
+            F4: {h: "I60", w: null, c: ["I3"]},
+          };
+          ME = {anchor: "I3", self: true};
+          JSON.stringify({
+            momOwn: neighborhoodsForSide("own").list.map(x => x.slug),
+            momSpouse: neighborhoodsForSide("spouse").list.map(x => x.slug),
+            momBoth: neighborhoodsForSide("both").list.map(x => x.slug),
+            pLinks: personNeighborhoods("I50"),
+          })""")
+        self.assertEqual(out["momOwn"], ["sal"])
+        self.assertEqual(out["momSpouse"], ["lou"])
+        self.assertEqual(sorted(out["momBoth"]), ["lou", "sal"])
+        self.assertEqual(out["pLinks"], [{"slug": "lou", "short": "Louisville", "title": "Louisville", "stopIdx": 0}])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

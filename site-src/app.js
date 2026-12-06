@@ -314,7 +314,7 @@ function closeMenu() { $("#top").classList.remove("open"); const mb = $("#menubt
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -323,9 +323,11 @@ function route() {
   const journey = h[0] === "map" || h[0] === "line";
   if (current === "story" && h[0] !== "story") endStory();
   if (current === "service") endService();
+  if (current === "neighborhoods" && h[0] !== "neighborhoods") endNeighborhoods();
   if (current === "journey" && !journey) endJourney();
   if (!journey) window.scrollTo(0, 0);
   if (h[0] === "service") return showService(h[1] && P[h[1]] ? h[1] : null);
+  if (h[0] === "neighborhoods") return showNeighborhoods(decodeURIComponent(h[1] || "") || null, h[2] != null && h[2] !== "" ? +h[2] : null);
   if (h[0] === "work") return showWork();
   if (h[0] === "stories") return showStories();
   if (h[0] === "numbers") return showNumbers();
@@ -364,6 +366,7 @@ function viewClick(ev) {
       return;
     }
     if (current === "work") { WORK.line = ""; WORK.pick = null; WORK.ledgerN = 20; showWork(); return; }
+    if (current === "neighborhoods") { NB.allCities = false; showNeighborhoods(NB.slug, null); return; }
     if (current === "numbers") { showNumbers(); return; }
   }
   const mt = t.closest("[data-maptoggle]");
@@ -373,7 +376,7 @@ function viewClick(ev) {
       const col = box.classList.toggle("collapsed");
       mt.setAttribute("aria-expanded", String(!col));
       mt.textContent = col ? "Show map" : "Hide map";
-      if (!col) setTimeout(() => (S.map || SV.map)?.invalidateSize(), 60);
+      if (!col) setTimeout(() => (S.map || SV.map || NB.map)?.invalidateSize(), 60);
     }
     return;
   }
@@ -447,13 +450,17 @@ function baseTiles(map, dark) {
   L.tileLayer(url("Base"), {maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"}).addTo(map);
   L.tileLayer(url("Reference"), {maxZoom: 16}).addTo(map);
 }
+function mapSwitchHtml(mode) {
+  if (!(D?.neighborhoods || []).length) return "";
+  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a><a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a></div>`;
+}
 function buildJourneyShell() {
   current = "journey";
   $("#view").innerHTML = `
   <div class="journey">
     <section class="mapwrap" aria-label="Map">
       <div class="mapctl">
-        ${sideSwitchHtml()}
+        <div class="mapctlrow">${mapSwitchHtml("journey")}${sideSwitchHtml()}</div>
         <label class="linepick">Family line <select id="linesel">${myLines().map(l => `<option value="${esc(l.sn)}">${esc(l.sn)} (${l.gens} generations)</option>`).join("")}</select></label>
         <label class="linepick">Show <select id="allsel"><option value="">This family line only</option><option value="sel">Every ancestor of the person selected</option><option value="me">All ${esc(sideWhosePlain())} ancestors</option></select></label>
         <div class="allnote" id="allnote" hidden></div></div>
@@ -761,6 +768,7 @@ function showPerson(k) {
         ${onMap ? `<a class="btn ghost" href="#/map/${k}">See ${first} on the map</a>` : ""}
         <a class="btn ghost" href="#/kin/${k}">${first}'s family tree</a>
         ${relBtn}
+        ${personNeighborhoods(k).slice(0, 3).map(h => `<a class="btn ghost" href="#/neighborhoods/${encodeURIComponent(h.slug)}/${h.stopIdx}">Walk ${esc(h.short)}</a>`).join("")}
         ${(D.service || []).some(x => x.person === k) ? `<a class="btn ghost" href="#/service/${k}">Military service</a>` : ""}
         <button class="btn ghost" type="button" data-print>Print this page</button>
       </div>
@@ -1854,6 +1862,279 @@ function svFocus(i, scroll) {
   if (scroll) document.querySelector(`.svstops li[data-i="${i}"]`)?.scrollIntoView({behavior: "smooth", block: "center"});
 }
 function endService() { if (SV.obs) SV.obs.disconnect(); if (SV.map) SV.map.remove(); SV.obs = null; SV.map = null; SV.marks = []; SV.i = -1; }
+
+// ---------- old neighborhoods: street-level walks through historical family cities ----------
+const NB = {slug: null, map: null, obs: null, layers: null, marks: [], tileGroup: null, tileMode: "street", kind: "", allCities: false, i: -1, lockUntil: 0};
+const NB_KINDS = [
+  {id: "home", label: "Home", plural: "Homes", cls: "nb-home"},
+  {id: "church", label: "Church", plural: "Churches", cls: "nb-church"},
+  {id: "work", label: "Workplace or school", plural: "Work & schools", cls: "nb-work"},
+  {id: "cemetery", label: "Cemetery", plural: "Cemeteries", cls: "nb-cemetery"},
+  {id: "landmark", label: "Landmark", plural: "Landmarks", cls: "nb-landmark"},
+];
+const NB_KIND_BY_ID = Object.fromEntries(NB_KINDS.map(k => [k.id, k]));
+
+function treeSetForRoots(roots) {
+  const rootSet = new Set(roots), anc = {};
+  for (const r of roots) Object.assign(anc, upMapC(r));
+  const fams = Object.keys(F || {}).filter(f => F[f].h in anc || F[f].w in anc || rootSet.has(F[f].h) || rootSet.has(F[f].w));
+  return new Set([...roots, ...Object.keys(anc), ...fams.flatMap(f => [F[f].h, F[f].w, ...(F[f].c || [])]).filter(Boolean)]);
+}
+function neighborhoodsForSide(mode = SIDE, forceAll = false) {
+  const all = D?.neighborhoods || [];
+  if (!all.length) return {list: [], total: 0, filtered: false};
+  const tset = treeSetForRoots(activeRoots(mode));
+  const scored = all.map((nb, idx) => {
+    let hits = 0;
+    for (const st of (nb.stops || [])) if ((st.people || []).some(p => tset.has(p))) hits++;
+    return {nb, idx, hits};
+  });
+  if (forceAll) return {list: scored.sort((a, b) => b.hits - a.hits || a.idx - b.idx).map(x => x.nb), total: all.length, filtered: false};
+  const matched = scored.filter(x => x.hits > 0).sort((a, b) => b.hits - a.hits || a.idx - b.idx);
+  if (!matched.length) return {list: all, total: all.length, filtered: false};
+  return {list: matched.map(x => x.nb), total: all.length, filtered: matched.length < all.length};
+}
+function personNeighborhoods(k) {
+  const out = [];
+  for (const nb of (D?.neighborhoods || [])) {
+    let firstIdx = -1, count = 0, minY = 9999;
+    (nb.stops || []).forEach((st, idx) => {
+      if ((st.people || []).includes(k)) {
+        if (firstIdx < 0) firstIdx = idx;
+        count++;
+        if (st.y != null && st.y < minY) minY = st.y;
+      }
+    });
+    if (firstIdx >= 0) out.push({slug: nb.slug, short: nb.short || nb.city || nb.title, title: nb.title, stopIdx: firstIdx, count, minY});
+  }
+  out.sort((a, b) => b.count - a.count || a.minY - b.minY);
+  return out.map(({slug, short, title, stopIdx}) => ({slug, short, title, stopIdx}));
+}
+function closestPeopleInNb(nb) {
+  const uniq = [...new Set((nb.stops || []).flatMap(s => s.people || []))].filter(known);
+  const own = upMapC(ME.anchor), spMap = {};
+  for (const sp of spousesOf(ME.anchor)) Object.assign(spMap, upMapC(sp));
+  const rank = k => (k in own ? own[k] : k in spMap ? 50 + spMap[k] : relLabel(k) ? 120 : 999);
+  uniq.sort((a, b) => rank(a) - rank(b) || (P[b].by || 0) - (P[a].by || 0));
+  return uniq.slice(0, 2);
+}
+function setNbTiles() {
+  if (!NB.map) return;
+  $("#nbmap")?.parentElement?.classList.toggle("aerial", NB.tileMode === "aerial");
+  if (NB.tileGroup) NB.map.removeLayer(NB.tileGroup);
+  NB.tileGroup = L.layerGroup().addTo(NB.map);
+  if (NB.tileMode === "aerial") {
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+      maxZoom: 19, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics"
+    }).addTo(NB.tileGroup);
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}", {maxZoom: 19}).addTo(NB.tileGroup);
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {maxZoom: 19}).addTo(NB.tileGroup);
+  } else {
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+      maxZoom: 19, attribution: "Tiles &copy; Esri, HERE, Garmin, USGS, &copy; OpenStreetMap contributors"
+    }).addTo(NB.tileGroup);
+  }
+  NB.tileGroup.eachLayer(l => l.bringToBack && l.bringToBack());
+}
+function showNeighborhoods(slug, stopIdx) {
+  endNeighborhoods(); current = "neighborhoods"; stop();
+  const all = D.neighborhoods || [];
+  const rec = slug && all.find(x => x.slug === slug);
+  if (!rec) {
+    NB.slug = null;
+    const {list, total, filtered} = neighborhoodsForSide(SIDE, NB.allCities);
+    $("#view").innerHTML = `<div class="records nbindex">
+      <div class="nbtopbar">${mapSwitchHtml("neighborhoods")}${sideSwitchHtml()}</div>
+      <h1>Walking the old neighborhoods</h1>
+      <p class="sub">Follow the family block by block through the houses, churches, factories, schools, and cemeteries where they lived. Open a city to walk the street map, switch to an aerial view, or step onto the block in Google Street View today.</p>
+      <div class="storylist nblist">${list.map(nb => {
+        const counts = {};
+        (nb.stops || []).forEach(s => { counts[s.kind || "landmark"] = (counts[s.kind || "landmark"] || 0) + 1; });
+        const pills = NB_KINDS.filter(k => counts[k.id]).map(k => `<span class="nbpill"><i class="nbdot ${k.cls}"></i>${counts[k.id]} ${counts[k.id] === 1 ? k.label.toLowerCase() : k.plural.toLowerCase()}</span>`).join("");
+        const close = closestPeopleInNb(nb).map(k => {
+          const rl = relLabel(k);
+          return `${esc(P[k].n)}${rl ? ` (${esc(rl.toLowerCase().replace(/^your /, "your "))})` : ""}`;
+        });
+        return `<a class="storycard nbcard" href="#/neighborhoods/${encodeURIComponent(nb.slug)}">
+          <div class="k">${esc(nb.city || "")}${nb.span ? " · " + esc(nb.span) : ""} · ${(nb.stops || []).length} stops</div>
+          <h2>${esc(nb.title)}</h2>
+          <p>${esc(nb.subtitle || nb.summary || "")}</p>
+          <div class="nbpills">${pills}</div>
+          ${close.length ? `<div class="nbclose">Includes ${close.join(" and ")}</div>` : ""}
+        </a>`;
+      }).join("") || "<p>No neighborhood tours yet.</p>"}</div>
+      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="nballcities">Show all ${total} family cities</button></p>` : ""}
+    </div>`;
+    $("#nballcities")?.addEventListener("click", () => { NB.allCities = true; showNeighborhoods(null, null); });
+    return;
+  }
+
+  NB.slug = rec.slug;
+  NB.kind = "";
+  const stops = rec.stops || [];
+  const countKind = id => stops.filter(s => (s.kind || "landmark") === id).length;
+  const otherTabs = all.map(nb => `<a href="#/neighborhoods/${encodeURIComponent(nb.slug)}" class="nbcitypill${nb.slug === rec.slug ? " on" : ""}">${esc(nb.short || nb.title)}</a>`).join("");
+
+  $("#view").innerHTML = `<div class="story nbhood">
+    <div class="storytext nbtext">
+      <header class="storyhead nbhead">
+        <a href="#/neighborhoods" class="back">&lsaquo; All neighborhoods</a>
+        ${all.length > 1 ? `<nav class="nbcities" aria-label="Other neighborhoods">${otherTabs}</nav>` : ""}
+        <div class="stepmeta" style="margin-top:12px">${esc(rec.city || "")}${rec.span ? " · " + esc(rec.span) : ""}</div>
+        <h1>${esc(rec.title)}</h1>
+        <p>${esc(rec.summary || rec.subtitle || "")}</p>
+      </header>
+      <div class="chips nbchips" role="group" aria-label="Filter stops by kind">
+        <button type="button" data-nbkind="" aria-pressed="true">All (${stops.length})</button>
+        ${NB_KINDS.filter(k => countKind(k.id)).map(k => `<button type="button" data-nbkind="${k.id}" aria-pressed="false"><i class="nbdot ${k.cls}"></i>${esc(k.plural)} (${countKind(k.id)})</button>`).join("")}
+      </div>
+      <ol class="nbstops">${stops.map((st, i) => {
+        const kd = NB_KIND_BY_ID[st.kind] || NB_KIND_BY_ID.landmark;
+        const placed = st.lat != null && st.lon != null;
+        const who = (st.people || []).filter(known);
+        const imgs = [...new Set((st.files || []).map(fn => FILEKEY[fn]).filter(k => k && IMG[k]))];
+        const mapQ = encodeURIComponent(st.address || `${st.lat},${st.lon}`);
+        const hasSv = placed && st.streetview !== false && !st.approx;
+        return `<li class="nbstop${placed ? " placed" : ""}" data-i="${i}" data-kind="${esc(kd.id)}">
+          <div class="nbstophead">
+            <span class="nbnum ${kd.cls}">${i + 1}</span>
+            <span class="nbkind">${esc(kd.label)}</span>
+            ${st.years ? `<span class="when">· ${esc(st.years)}</span>` : ""}
+          </div>
+          <h2>${esc(st.title)}</h2>
+          ${st.address ? `<div class="nbaddr">${esc(st.address)}${st.approx ? ' <span class="badge">Approximate spot</span>' : ""}</div>` : ""}
+          ${who.length ? `<div class="nbwho">${who.map(p => {
+            const rl = relLabel(p);
+            const rlCap = rl ? rl[0].toUpperCase() + rl.slice(1) : "";
+            return `<a class="nbperson" href="#/p/${p}"><b>${esc(P[p].n)}</b>${rlCap ? `<span>${esc(rlCap)}</span>` : ""}</a>`;
+          }).join("")}</div>` : ""}
+          <p class="nbbody">${esc(st.text || "")}</p>
+          ${st.today ? `<p class="nbtoday"><strong>Today:</strong> ${esc(st.today)}</p>` : ""}
+          ${imgs.length ? `<div class="grid nbimgs">${imgs.map(recCard).join("")}</div>` : ""}
+          ${placed ? `<div class="nblinks">
+            ${hasSv ? `<a class="btn ghost nbsv" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${st.lat},${st.lon}" target="_blank" rel="noopener">Street View today &#8599;</a>` : ""}
+            <a class="btn ghost nbsv" href="https://www.google.com/maps/search/?api=1&query=${mapQ}" target="_blank" rel="noopener">${hasSv ? "Google Maps &#8599;" : "Open on Google Maps &#8599;"}</a>
+          </div>` : ""}
+          ${st.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(st.src)}</p></details>` : ""}
+        </li>`;
+      }).join("")}</ol>
+      <p class="foot">Tap any stop or numbered pin to zoom to that block. Street View and Google Maps open in a new tab.</p>
+    </div>
+    <div class="storymap nbmap">
+      <button class="maptoggle" type="button" data-maptoggle aria-expanded="true">Hide map</button>
+      <div class="nbmapbar">
+        <div class="treeswitch nblayers" role="group" aria-label="Map style">
+          <button type="button" data-nblayer="street" class="${NB.tileMode === "street" ? "on" : ""}">Street map</button>
+          <button type="button" data-nblayer="aerial" class="${NB.tileMode === "aerial" ? "on" : ""}">Aerial photo</button>
+        </div>
+        <button type="button" class="btn ghost nbfit" id="nbfit">All stops</button>
+      </div>
+      <div class="map" id="nbmap"></div>
+      <div class="yearbig" id="nbyear"></div>
+    </div>
+  </div>`;
+
+  window.scrollTo(0, 0);
+  NB.map = L.map("nbmap", {zoomControl: true, scrollWheelZoom: false});
+  setNbTiles();
+  NB.layers = L.layerGroup().addTo(NB.map);
+
+  const drawPins = fit => {
+    NB.layers.clearLayers();
+    NB.marks = [];
+    const vis = [];
+    stops.forEach((st, i) => {
+      if (st.lat == null || st.lon == null) return;
+      const kd = NB_KIND_BY_ID[st.kind] || NB_KIND_BY_ID.landmark;
+      if (NB.kind && kd.id !== NB.kind) return;
+      vis.push({i, ll: [st.lat, st.lon], st, kd});
+    });
+    if (!NB.kind && vis.length >= 2) {
+      L.polyline(vis.map(v => v.ll), {color: css("--accent"), weight: 2, opacity: .45, dashArray: "5 7"}).addTo(NB.layers);
+    }
+    vis.forEach(v => {
+      const icon = L.divIcon({
+        className: "nbpinwrap",
+        html: `<div class="nbpin ${v.kd.cls}${NB.i === v.i ? " on" : ""}" data-pini="${v.i}">${v.i + 1}</div>`,
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+      });
+      const m = L.marker(v.ll, {icon, zIndexOffset: NB.i === v.i ? 1000 : 0})
+        .bindTooltip(`${v.i + 1}. ${esc(v.st.title)}${v.st.years ? " (" + esc(v.st.years) + ")" : ""}`, {direction: "top", offset: [0, -14]})
+        .addTo(NB.layers);
+      m.on("click", () => nbFocus(v.i, true, true));
+      NB.marks[v.i] = {m, ll: v.ll, st: v.st, kd: v.kd};
+    });
+    if (fit) {
+      if (vis.length >= 2) NB.map.fitBounds(L.latLngBounds(vis.map(v => v.ll)), {padding: [42, 42], maxZoom: 15});
+      else if (vis.length === 1) NB.map.setView(vis[0].ll, 16);
+      else if (rec.center) NB.map.setView(rec.center.slice(0, 2), rec.center[2] || 13);
+    }
+  };
+  drawPins(true);
+
+  document.querySelectorAll(".nbmapbar [data-nblayer]").forEach(b => b.addEventListener("click", () => {
+    NB.tileMode = b.dataset.nblayer;
+    document.querySelectorAll(".nbmapbar [data-nblayer]").forEach(x => x.classList.toggle("on", x.dataset.nblayer === NB.tileMode));
+    setNbTiles();
+  }));
+  $("#nbfit")?.addEventListener("click", () => {
+    const pts = NB.marks.filter(Boolean).map(x => x.ll);
+    if (pts.length >= 2) NB.map.flyToBounds(L.latLngBounds(pts), {padding: [42, 42], maxZoom: 15, duration: .9});
+    else if (pts.length === 1) NB.map.flyTo(pts[0], 15, {duration: .9});
+  });
+  document.querySelectorAll(".nbchips [data-nbkind]").forEach(b => b.addEventListener("click", () => {
+    NB.kind = NB.kind === b.dataset.nbkind ? "" : b.dataset.nbkind;
+    document.querySelectorAll(".nbchips [data-nbkind]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.nbkind === NB.kind)));
+    document.querySelectorAll(".nbstops .nbstop").forEach(li => { li.hidden = !!(NB.kind && li.dataset.kind !== NB.kind); });
+    NB.i = -1;
+    drawPins(true);
+  }));
+  document.querySelectorAll(".nbstops .nbstop").forEach(li => li.addEventListener("click", ev => {
+    if (ev.target.closest("a, button, summary, details")) return;
+    nbFocus(+li.dataset.i, false, true);
+  }));
+
+  NB.obs = new IntersectionObserver(es => es.forEach(e => {
+    if (Date.now() < NB.lockUntil) return;
+    if (e.isIntersecting) {
+      const idx = +e.target.dataset.i;
+      if (idx !== NB.i) nbFocus(idx, false, false);
+    }
+  }), {rootMargin: "-32% 0px -52% 0px"});
+  document.querySelectorAll(".nbstops .nbstop.placed").forEach(li => NB.obs.observe(li));
+
+  if (stopIdx != null && Number.isFinite(stopIdx) && stops[stopIdx]) {
+    NB.lockUntil = Date.now() + 1100;
+    setTimeout(() => nbFocus(stopIdx, true, true), 60);
+  }
+}
+function nbFocus(i, scroll, fromClick) {
+  if (fromClick) NB.lockUntil = Date.now() + 950;
+  NB.i = i;
+  document.querySelectorAll(".nbstops .nbstop").forEach(li => li.classList.toggle("on", +li.dataset.i === i));
+  NB.marks.forEach((mk, idx) => {
+    if (!mk) return;
+    mk.m.setZIndexOffset(idx === i ? 1000 : 0);
+    const el = mk.m.getElement()?.querySelector(".nbpin");
+    if (el) el.classList.toggle("on", idx === i);
+  });
+  const mk = NB.marks[i];
+  if (mk && NB.map) {
+    const z = fromClick ? (mk.st.approx ? 15 : 17) : Math.max(NB.map.getZoom(), mk.st.approx ? 14 : 16);
+    NB.map.flyTo(mk.ll, z, {duration: 1.0});
+    mk.m.openTooltip();
+  }
+  const y = mk?.st?.y;
+  const yEl = $("#nbyear");
+  if (yEl) yEl.textContent = y ? Math.floor(y) : "";
+  if (scroll) document.querySelector(`.nbstops .nbstop[data-i="${i}"]`)?.scrollIntoView({behavior: "smooth", block: "center"});
+}
+function endNeighborhoods() {
+  if (NB.obs) NB.obs.disconnect();
+  if (NB.map) NB.map.remove();
+  NB.obs = null; NB.map = null; NB.layers = null; NB.tileGroup = null; NB.marks = []; NB.i = -1;
+}
 
 // ---------- numbers (stage 5): statistics and repeated names ----------
 const NAME_FORMS = {
@@ -2968,6 +3249,7 @@ function showHome() {
       <a class="tile2" href="#/tree"><b>Family tree</b><span>${linked ? "Everyone you descend from" : `Everyone ${esc(viewName())} descends from`}, in one picture.</span></a>
       <a class="tile2" href="#/timeline"><b>Timeline</b><span>Every ancestor's life, century by century, by family line.</span></a>
       <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
+      ${(D.neighborhoods || []).length ? `<a class="tile2" href="#/neighborhoods"><b>Old neighborhoods</b><span>Walk the streets, churches, and workplaces of ${(D.neighborhoods || []).length} family cities.</span></a>` : ""}
       <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people and see the link between them.</span></a>
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>
       <a class="tile2" href="#/work"><b>Work &amp; wealth</b><span>How the family made a living, and what they owned, across the centuries.</span></a>

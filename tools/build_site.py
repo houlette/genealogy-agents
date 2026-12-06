@@ -865,6 +865,44 @@ def main():
             raise SystemExit(f"service.json: {s['person']} is living and may not appear")
         else:
             service.append(s)
+
+    # Street-level neighborhood tours (site-src/neighborhoods.json): only non-living people may appear.
+    non_living_names = {names[k].strip().lower() for k in people if k not in living and names.get(k)}
+    living_only_names = [names[k].strip() for k in living if names.get(k) and len(names[k].strip()) > 3
+                         and names[k].strip().lower() not in non_living_names]
+    neighborhoods = []
+    for nb in read_json(os.path.join(SRC, "neighborhoods.json"), {}).get("neighborhoods", []):
+        nb_copy = dict(nb)
+        stops_out = []
+        for st in nb.get("stops", []):
+            st_copy = dict(st)
+            valid_pids = []
+            for pid in st.get("people", []):
+                pid = str(pid).strip("@")
+                if pid not in people:
+                    story_problems.append(f"neighborhoods.json: no such person {pid}")
+                elif pid in living:
+                    raise SystemExit(f"neighborhoods.json: {pid} is living and may not appear")
+                else:
+                    valid_pids.append(pid)
+            st_copy["people"] = valid_pids
+            if (st_copy.get("lat") is None or st_copy.get("lon") is None) and st_copy.get("place"):
+                r = places_raw.get(st_copy["place"])
+                if r and r.get("precision") == "place":
+                    st_copy["lat"] = r["lat"]
+                    st_copy["lon"] = r["lon"]
+                    if "approx" not in st_copy:
+                        st_copy["approx"] = bool(r.get("dropped")) or bool(r.get("approx"))
+                else:
+                    story_problems.append(f"neighborhoods.json: place not on the map: {st_copy['place']}")
+            stops_out.append(st_copy)
+        nb_copy["stops"] = stops_out
+        blob_low = json.dumps(nb_copy, ensure_ascii=False).lower()
+        for lnm in living_only_names:
+            if lnm.lower() in blob_low:
+                raise SystemExit(f"neighborhoods.json: {lnm} is living and may not appear")
+        neighborhoods.append(nb_copy)
+
     joined_meta = [
         {
             "offset": entry.get("offset", 1000000 * (idx + 1)),
@@ -876,7 +914,8 @@ def main():
     site = {k: SITE_CONF[k] for k in ("name", "owner_name", "root_name", "story_footer", "history_footer", "origins_note",
                                       "request_example", "regions", "countries")}
     public = {"built": date.today().isoformat(), "root": root, "site": site, "joined": joined_meta, "people": pub_people, "fams": pub_fams,
-              "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": chapters, "service": service}
+              "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": chapters, "service": service,
+              "neighborhoods": neighborhoods}
     private = {"built": public["built"], "people": priv_people, "fams": priv_fams, "images": priv_imgs,
                "graph": graph, "living": sorted(living),
                "audience": {k: audience[k] for k in priv_people if k not in living and audience.get(k)},
@@ -902,6 +941,8 @@ def main():
           f"{len(pub_imgs)} public images, {len(places)} mapped places, {len(lines)} lines, {len(history)} historical events")
     print(f"private/: {len(priv_people)} records, {len(priv_imgs)} private images")
     print(f"{len(service)} service records")
+    if neighborhoods:
+        print(f"{len(neighborhoods)} neighborhood tours")
     print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
     print(f"stories matched to {len(stories)} people; {len(unmatched)} headings unmatched; {len(unplaced)} places not mapped")
     if persp_left:

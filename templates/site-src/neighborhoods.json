@@ -1,0 +1,4 @@
+{
+ "_note": "Street-level historical neighborhood tours for the website's Old neighborhoods view (#/neighborhoods). Each entry in 'neighborhoods' has slug, title, short, city, span, lines, subtitle, summary, optional center [lat, lon, zoom], and stops, each with title, address, optional place (a key in places.json), kind (home, church, work, cemetery, or landmark), years, y, lat, lon, approx, streetview, people (non-living IDs without @), text, optional today, src, and optional files (basenames of saved images in sources/). Living people must never appear here.",
+ "neighborhoods": []
+}
