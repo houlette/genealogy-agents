@@ -1309,6 +1309,57 @@ class FrontEndTests(unittest.TestCase):
         self.assertIn("PT", out["markHtml"])
         self.assertIn("1700–1775", out["eraHtml"])
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_grouped_navbar_adapts_to_available_features(self):
+        out = self.run_app("""
+          P = {}; F = {}; PL = {};
+          D = {stories: [{slug: "s1"}]};
+          const minimalHtml = navHtml();
+          const minimalTabs = navGroups().map(g => [g.tab, g.label, g.items.length]);
+          D = {
+            neighborhoods: [{slug: "lou", stops: []}],
+            voyages: [{slug: "v1", people: []}],
+            villages: [{slug: "vl1", places: []}],
+            plats: [{slug: "pl1", courses: []}],
+            curiosities: [{slug: "c1"}],
+            service: [{person: "I1", stops: []}],
+            signatures: [{slug: "sg1"}],
+          };
+          const richHtml = navHtml();
+          const richTabs = navGroups().map(g => [g.tab, g.label, g.items.length]);
+          JSON.stringify({
+            minimalTabs,
+            richTabs,
+            minimalHasSingleMapLink: minimalHtml.includes('data-tab="map"') && !minimalHtml.includes('data-navbtn="map"'),
+            richHasAllDropdowns: ["tree", "map", "stories", "work", "records"].every(t => richHtml.includes(`data-navbtn="${t}"`)),
+            tabOfCuriosities: TAB_OF.curiosities,
+            tabOfService: TAB_OF.service,
+            tabOfNumbers: TAB_OF.numbers,
+            tabOfSignatures: TAB_OF.signatures,
+          })""")
+        self.assertEqual(out["minimalTabs"], [
+            ["home", "Home", 0],
+            ["tree", "Family tree", 4],
+            ["map", "Map", 1],
+            ["stories", "Stories", 1],
+            ["work", "Life & work", 2],
+            ["records", "Records", 1],
+        ])
+        self.assertEqual(out["richTabs"], [
+            ["home", "Home", 0],
+            ["tree", "Family tree", 4],
+            ["map", "Places & maps", 5],
+            ["stories", "Stories", 3],
+            ["work", "Life & work", 2],
+            ["records", "Records", 2],
+        ])
+        self.assertTrue(out["minimalHasSingleMapLink"])
+        self.assertTrue(out["richHasAllDropdowns"])
+        self.assertEqual(out["tabOfCuriosities"], "stories")
+        self.assertEqual(out["tabOfService"], "stories")
+        self.assertEqual(out["tabOfNumbers"], "work")
+        self.assertEqual(out["tabOfSignatures"], "records")
+
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")
 class DeepPedigreeTests(unittest.TestCase):

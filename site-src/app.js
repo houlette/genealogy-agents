@@ -301,25 +301,172 @@ function attachSearch(q, box, onPick, {keepValue = false} = {}) {
   box.addEventListener("click", e => { const a = e.target.closest("a[data-k]"); e.preventDefault(); if (a) pick(a.dataset.k); });
   document.addEventListener("click", e => { if (e.target !== q && !box.contains(e.target)) close(); });
 }
+function navGroups() {
+  const mapItems = [
+    {href: "#/map", routes: ["map", "line"], label: "Family journeys", sub: "Follow branches from Europe to America"},
+  ];
+  if ((D?.neighborhoods || []).length) mapItems.push({href: "#/neighborhoods", routes: ["neighborhoods"], label: "Old neighborhoods", sub: "Walk family streets, churches & homes"});
+  if (hasVoyages()) mapItems.push({href: "#/voyages", routes: ["voyages"], label: "Across the Atlantic", sub: "Immigrant ships, ports & manifests"});
+  if ((D?.villages || []).length) mapItems.push({href: "#/villages", routes: ["villages"], label: "Ancestral villages", sub: "Parishes, godparents & neighbors"});
+  if ((D?.plats || []).length) mapItems.push({href: "#/plats", routes: ["plats"], label: "Land & plats", sub: "Frontier land grants & survey maps"});
+
+  const storyItems = [
+    {href: "#/stories", routes: ["stories", "story"], label: "Branch chapters", sub: "Illustrated histories of each line"},
+  ];
+  if ((D?.curiosities || []).length) storyItems.push({href: "#/curiosities", routes: ["curiosities"], label: "Cabinet of curiosities", sub: "Short true scenes from old records"});
+  if ((D?.service || []).length) storyItems.push({href: "#/service", routes: ["service"], label: "Military service", sub: "Relatives' wartime routes on a map"});
+
+  const recItems = [
+    {href: "#/records", routes: ["records"], label: "Original documents", sub: "Saved censuses, registers & certificates"},
+  ];
+  if ((D?.signatures || []).length) recItems.push({href: "#/signatures", routes: ["signatures"], label: "In their own hand", sub: "Signatures, house marks & seals"});
+
+  return [
+    {tab: "home", label: "Home", href: "#/", routes: [""], items: []},
+    {
+      tab: "tree", label: "Family tree", href: "#/tree",
+      items: [
+        {href: "#/tree", routes: ["tree"], label: "Fan chart", sub: "All ancestors in one wheel"},
+        {href: "#/kin", routes: ["kin"], label: "Tree with siblings", sub: "Parents, brothers, and sisters"},
+        {href: "#/timeline", routes: ["timeline"], label: "Lifespan timeline", sub: "Every life century by century"},
+        {href: "#/related", routes: ["related"], label: "How are we related?", sub: "Connect any two family members"},
+      ],
+    },
+    {tab: "map", label: mapItems.length > 1 ? "Places & maps" : "Map", href: "#/map", items: mapItems},
+    {tab: "stories", label: "Stories", href: "#/stories", items: storyItems},
+    {
+      tab: "work", label: "Life & work", href: "#/work",
+      items: [
+        {href: "#/work", routes: ["work"], label: "Work & wealth", sub: "Trades, workplaces, farms & estates"},
+        {href: "#/numbers", routes: ["numbers"], label: "Numbers & patterns", sub: "Lifespans, given names & family stats"},
+      ],
+    },
+    {tab: "records", label: "Records", href: "#/records", items: recItems},
+  ];
+}
+function navHtml() {
+  const groups = navGroups();
+  const caret = `<svg class="navcaret" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>`;
+  return groups.map((g, gi) => {
+    if (g.items.length <= 1) {
+      const only = g.items[0];
+      const rts = (only ? only.routes : g.routes || []).join(",");
+      return `<a href="${esc(only ? only.href : g.href)}" data-tab="${esc(g.tab)}" data-routes="${esc(rts)}">${esc(g.label)}</a>`;
+    }
+    const alignRight = gi >= groups.length - 2 ? " align-right" : "";
+    return `<div class="navgroup" data-tab="${esc(g.tab)}">
+      <button type="button" class="navbtn" data-navbtn="${esc(g.tab)}" aria-expanded="false">${esc(g.label)}${caret}</button>
+      <div class="navdrop${alignRight}">
+        ${g.items.map(it => `<a href="${esc(it.href)}" data-routes="${esc(it.routes.join(","))}"><b>${esc(it.label)}</b><span>${esc(it.sub)}</span></a>`).join("")}
+      </div>
+    </div>`;
+  }).join("");
+}
+function closeNavGroups() {
+  document.querySelectorAll(".navgroup.open").forEach(g => {
+    g.classList.remove("open");
+    g.querySelector(".navbtn")?.setAttribute("aria-expanded", "false");
+  });
+}
+function syncNavActive(routeKey, tab) {
+  document.querySelectorAll(".tabs > a[data-tab], .tabs > .navgroup[data-tab]").forEach(el => {
+    const on = el.dataset.tab === tab;
+    el.classList.toggle("on", on);
+    if (el.tagName === "A") {
+      if (on) el.setAttribute("aria-current", "page");
+      else el.removeAttribute("aria-current");
+    }
+  });
+  document.querySelectorAll(".navdrop a[data-routes]").forEach(a => {
+    const on = (a.dataset.routes || "").split(",").includes(routeKey);
+    a.classList.toggle("on", on);
+    if (on) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+}
 function setupHeader() {
   searchIndex = Object.keys(P).filter(known).map(k => ({k, s: fold([P[k].n, ...(P[k].alt || [])].join(" "))}));
+  const tabsEl = $("#navtabs") || $(".tabs");
+  if (tabsEl) {
+    tabsEl.innerHTML = navHtml();
+    tabsEl.addEventListener("click", e => {
+      const btn = e.target.closest(".navbtn");
+      if (btn) {
+        const grp = btn.closest(".navgroup");
+        const wasOpen = grp.classList.contains("open");
+        closeNavGroups();
+        if (!wasOpen) {
+          grp.classList.add("open");
+          btn.setAttribute("aria-expanded", "true");
+        }
+        return;
+      }
+      if (e.target.closest("a")) closeMenu();
+    });
+    tabsEl.addEventListener("keydown", e => {
+      const grp = e.target.closest(".navgroup");
+      if (!grp) return;
+      const links = [...grp.querySelectorAll(".navdrop a")];
+      if (!links.length) return;
+      if (e.target.classList.contains("navbtn") && e.key === "ArrowDown") {
+        e.preventDefault();
+        closeNavGroups();
+        grp.classList.add("open");
+        e.target.setAttribute("aria-expanded", "true");
+        links[0].focus();
+      } else if (grp.classList.contains("open") && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        const idx = links.indexOf(e.target);
+        if (idx >= 0) {
+          e.preventDefault();
+          links[(idx + (e.key === "ArrowDown" ? 1 : links.length - 1)) % links.length].focus();
+        }
+      }
+    });
+  }
   attachSearch($("#q"), $("#qres"), k => { closeMenu(); location.hash = "#/p/" + k; });
   const top = $("#top"), mb = $("#menubtn");
-  mb.addEventListener("click", () => { const o = !top.classList.contains("open"); top.classList.toggle("open", o); mb.setAttribute("aria-expanded", String(o)); mb.textContent = o ? "Close" : "Menu"; });
-  $("#menu").addEventListener("click", e => { if (e.target.closest(".tabs a")) closeMenu(); });
-  document.addEventListener("click", e => { if (top.classList.contains("open") && !top.contains(e.target)) closeMenu(); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && top.classList.contains("open")) { closeMenu(); mb.focus(); } });
+  mb.addEventListener("click", () => {
+    const o = !top.classList.contains("open");
+    top.classList.toggle("open", o);
+    mb.setAttribute("aria-expanded", String(o));
+    mb.textContent = o ? "Close" : "Menu";
+    closeNavGroups();
+    if (o) {
+      const activeGrp = top.querySelector(".navgroup.on");
+      if (activeGrp) {
+        activeGrp.classList.add("open");
+        activeGrp.querySelector(".navbtn")?.setAttribute("aria-expanded", "true");
+      }
+    }
+  });
+  document.addEventListener("click", e => {
+    if (top.classList.contains("open") && !top.contains(e.target)) closeMenu();
+    else if (!top.classList.contains("open") && !e.target.closest(".navgroup")) closeNavGroups();
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      const openGrp = top.querySelector(".navgroup.open");
+      if (top.classList.contains("open")) { closeMenu(); mb.focus(); }
+      else if (openGrp) { const b = openGrp.querySelector(".navbtn"); closeNavGroups(); b?.focus(); }
+    }
+  });
 }
-function closeMenu() { $("#top").classList.remove("open"); const mb = $("#menubtn"); mb.setAttribute("aria-expanded", "false"); mb.textContent = "Menu"; }
+function closeMenu() {
+  closeNavGroups();
+  $("#top").classList.remove("open");
+  const mb = $("#menubtn");
+  mb.setAttribute("aria-expanded", "false");
+  mb.textContent = "Menu";
+}
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", service: "service", work: "work", records: "records", signatures: "records", numbers: "numbers"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", numbers: "work", records: "records", signatures: "records"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
   const tab = TAB_OF[h[0]] || "";
-  document.querySelectorAll(".tabs a").forEach(a => { const on = a.dataset.tab === tab; a.classList.toggle("on", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  syncNavActive(h[0] || "", tab);
   const journey = h[0] === "map" || h[0] === "line";
   if (current === "story" && h[0] !== "story") endStory();
   if (current === "service") endService();
