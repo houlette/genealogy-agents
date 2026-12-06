@@ -880,7 +880,8 @@ function renderPanel(k) {
 const recCard = k => {
   const r = IMG[k], who = [...new Set(r.people.filter(known).map(nameOf))];
   const names = who.slice(0, 3).join(", ") + (who.length > 3 ? ` and ${who.length - 3} more` : "");
-  return `<button class="rec" type="button" data-img="${k}"><img loading="lazy" src="${esc(r.th)}" alt=""><div><b>${esc(r.title || r.cite.split(",").slice(0, 2).join(","))}</b><span>${esc(names)}</span></div></button>`;
+  const lensTag = r.lens ? `<em class="reclens">Deciphered · ${esc(r.lens.lang || "Manuscript")}</em>` : "";
+  return `<button class="rec" type="button" data-img="${k}"><img loading="lazy" src="${esc(r.th)}" alt=""><div>${lensTag}<b>${esc(r.title || r.cite.split(",").slice(0, 2).join(","))}</b><span>${esc(names)}</span></div></button>`;
 };
 // A citation as HTML: saved files the site may show become links to the image, and web addresses become links.
 function citeHtml(t) {
@@ -4789,7 +4790,7 @@ function showWork() {
 }
 
 // ---------- records & signatures ("In their own hand") ----------
-const REC = {group: "", q: "", n: 24, all: false, list: []};
+const REC = {group: "", q: "", n: 24, all: false, lensOnly: false, list: []};
 const REC_GROUPS = ["Births and baptisms", "Marriages", "Deaths and burials", "Censuses", "Arrivals and citizenship", "Military", "Other records"];
 const SG = {kind: "", order: "chrono", q: "", scanOnly: false, allSides: false, spot: ""};
 const SG_KINDS = {
@@ -5043,21 +5044,24 @@ function showRecords() {
   const mine = every.filter(k => !(IMG[k].people || []).length || IMG[k].people.some(p => scope.has(p)));
   const all = REC.all || mine.length === every.length ? every : mine;
   const count = g => all.filter(k => (IMG[k].group || "Other records") === g).length;
+  const lensCount = all.filter(k => IMG[k].lens).length;
   const hasSg = (D.signatures || []).length > 0;
-  $("#view").innerHTML = `<div class="records">${hasSg ? `<div class="nbtopbar">${recordSwitchHtml("records", all.length)}${sideSwitchHtml()}</div>` : ""}<h1>Records</h1><p class="sub">${all.length} images of original records, oldest first. Tap one to look at it closely.${hasSg ? ` Or explore <a href="#/signatures">In their own hand</a> to compare signatures, house marks, and scripts across generations.` : ""}</p>
-    <div class="chips" role="group" aria-label="Kind of record"><button type="button" data-g="">All (${all.length})</button>${REC_GROUPS.filter(count).map(g => `<button type="button" data-g="${g}">${g} (${count(g)})</button>`).join("")}${mine.length < every.length ? `<button type="button" data-all="1" aria-pressed="${REC.all}">Include other branches (${every.length})</button>` : ""}</div>
+  $("#view").innerHTML = `<div class="records">${hasSg ? `<div class="nbtopbar">${recordSwitchHtml("records", all.length)}${sideSwitchHtml()}</div>` : ""}<h1>Records</h1><p class="sub">${all.length} images of original records, oldest first. Tap one to look at it closely${lensCount ? `, or use the Magic Lens on ${lensCount} deciphered manuscripts to read the original handwriting side by side with plain English` : ""}.${hasSg ? ` Explore <a href="#/signatures">In their own hand</a> to compare signatures, house marks, and scripts across generations.` : ""}</p>
+    <div class="chips" role="group" aria-label="Kind of record"><button type="button" data-g="">All (${all.length})</button>${REC_GROUPS.filter(count).map(g => `<button type="button" data-g="${g}">${g} (${count(g)})</button>`).join("")}${lensCount ? `<button type="button" data-lensonly="1" aria-pressed="${REC.lensOnly}">Deciphered manuscripts (${lensCount})</button>` : ""}${mine.length < every.length ? `<button type="button" data-all="1" aria-pressed="${REC.all}">Include other branches (${every.length})</button>` : ""}</div>
     <input id="rq" type="search" placeholder="Search by name, place or year" aria-label="Search the records" value="${esc(REC.q)}">
     <p class="hint" id="rcount" role="status"></p>
     <div class="grid" id="rgrid"></div><div class="morerow"><button class="btn ghost" id="rmore" type="button">Show more records</button></div></div>`;
   const draw = () => {
     const t = fold(REC.q).split(/\s+/).filter(Boolean);
     const list = all.filter(k => (!REC.group || (IMG[k].group || "Other records") === REC.group)
-      && (!t.length || t.every(w => fold(IMG[k].title + " " + IMG[k].cite + " " + IMG[k].people.map(nameOf).join(" ")).includes(w))));
+      && (!REC.lensOnly || !!IMG[k].lens)
+      && (!t.length || t.every(w => fold(IMG[k].title + " " + IMG[k].cite + " " + (IMG[k].tr || "") + " " + IMG[k].people.map(nameOf).join(" ")).includes(w))));
     REC.list = list;
     $("#rgrid").innerHTML = list.slice(0, REC.n).map(recCard).join("");
     $("#rcount").textContent = list.length === all.length ? "" : list.length ? `${list.length} record${list.length === 1 ? "" : "s"} found.` : "No records found. Try a surname or a year.";
     $("#rmore").hidden = list.length <= REC.n;
-    document.querySelectorAll(".chips button[data-g]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.g === REC.group)));
+    document.querySelectorAll(".chips button[data-g]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.g === "" ? (!REC.group && !REC.lensOnly) : b.dataset.g === REC.group)));
+    document.querySelector(".chips button[data-lensonly]")?.setAttribute("aria-pressed", String(REC.lensOnly));
   };
   draw();
   $("#rq").addEventListener("input", e => { REC.q = e.target.value; REC.n = 24; draw(); });
@@ -5065,13 +5069,133 @@ function showRecords() {
     const b = e.target.closest("button");
     if (!b) return;
     if (b.dataset.all) { REC.all = !REC.all; showRecords(); return; }
-    REC.group = b.dataset.g; REC.n = 24; draw();
+    if (b.dataset.lensonly) { REC.lensOnly = !REC.lensOnly; REC.n = 24; draw(); return; }
+    if (b.dataset.g === "") { REC.group = ""; REC.lensOnly = false; REC.n = 24; draw(); return; }
+    REC.group = REC.group === b.dataset.g ? "" : b.dataset.g; REC.n = 24; draw();
   });
   $("#rmore").addEventListener("click", () => { REC.n += 48; draw(); });
 }
 
 // ---------- record viewer: opening a record adds a history entry, so the Back button closes it ----------
-const LB = {key: null, list: [], z: 1, fitW: 0, opener: null};
+const LB = {key: null, list: [], z: 1, fitW: 0, opener: null, loupe: false, ink: false, tab: "both", hi: "", quizIdx: 0, quizPick: "", quizSolved: false, pin: null};
+
+function highlightOrigHtml(orig, spots, activeWord) {
+  const lines = String(orig || "").split("\n").filter(ln => ln.trim().length > 0);
+  if (!lines.length) return "";
+  const sortedSpots = [...(spots || [])].filter(s => s && s.w && s.w.length >= 2).sort((a, b) => b.w.length - a.w.length);
+  const actLow = String(activeWord || "").toLowerCase();
+  return `<ol class="lboriglines">${lines.map(ln => {
+    const lnLow = ln.toLowerCase();
+    const hits = [];
+    for (const sp of sortedSpots) {
+      const wLow = sp.w.toLowerCase();
+      let from = 0;
+      while (from < lnLow.length) {
+        const at = lnLow.indexOf(wLow, from);
+        if (at < 0) break;
+        const end = at + sp.w.length;
+        if (!hits.some(h => at < h.end && end > h.start)) hits.push({start: at, end, sp});
+        from = end;
+      }
+    }
+    hits.sort((a, b) => a.start - b.start);
+    let out = "", pos = 0;
+    for (const h of hits) {
+      out += esc(ln.slice(pos, h.start));
+      const isOn = actLow && h.sp.w.toLowerCase() === actLow;
+      out += `<mark class="lbmark${isOn ? " on" : ""}" data-spotw="${esc(h.sp.w)}" title="${esc(h.sp.m)}">${esc(ln.slice(h.start, h.end))}</mark>`;
+      pos = h.end;
+    }
+    out += esc(ln.slice(pos));
+    return `<li>${out}</li>`;
+  }).join("")}</ol>`;
+}
+
+function lensQuizChoices(spots, idx) {
+  if (!spots || spots.length < 2) return [];
+  const target = spots[idx % spots.length];
+  const others = spots.filter((_, j) => j !== (idx % spots.length)).map(s => s.w);
+  for (const fb of ["eodem die", "uxor eius", "filius legit."]) {
+    if (others.length >= 2) break;
+    if (fb.toLowerCase() !== target.w.toLowerCase() && !others.some(o => o.toLowerCase() === fb.toLowerCase())) others.push(fb);
+  }
+  const d1 = others[idx % others.length], d2 = others[(idx + 1) % others.length];
+  const distractors = d1 === d2 ? [d1] : [d1, d2];
+  const slot = (idx * 2 + 1) % (distractors.length + 1);
+  const res = [...distractors];
+  res.splice(slot, 0, target.w);
+  return res;
+}
+
+function lensPanelHtml(im) {
+  const lens = im.lens;
+  if (!lens) return im.tr ? `<p class="trans">${esc(im.tr)}</p><p class="hint">Reading or translation from the research notes.</p>` : "";
+  const spots = lens.spots || [];
+  const plain = lens.plain || im.tr || "";
+  const tab = (LB.tab === "words" && !spots.length) || (LB.tab === "quiz" && spots.length < 2) ? "both" : LB.tab;
+  const activeSp = spots.find(s => LB.hi && s.w.toLowerCase() === LB.hi.toLowerCase());
+  const spotKindLab = {date: "Date", person: "Person", term: "Archive term"};
+
+  let body = "";
+  if (tab === "both") {
+    body = `
+      ${lens.orig ? `<div class="lblensbox">
+        <div class="lblenscap"><b>As written in the manuscript</b>${spots.length ? `<span>Tap a highlighted phrase to decode</span>` : ""}</div>
+        ${highlightOrigHtml(lens.orig, spots, LB.hi)}
+        ${activeSp ? `<div class="lbspotexplain"><b>&ldquo;${esc(activeSp.w)}&rdquo;</b> &rarr; ${esc(activeSp.m)}</div>` : ""}
+      </div>` : ""}
+      ${plain ? `<div class="lblensbox plain">
+        <div class="lblenscap"><b>In plain English</b></div>
+        <p class="lbplain">${esc(plain)}</p>
+      </div>` : ""}
+      ${(lens.notes || []).length ? `<details class="lbnotes"><summary>Paleography notes (${lens.notes.length})</summary><ul>${lens.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
+      ${lens.alt ? `<details class="lbnotes"><summary>Compare second independent reading</summary><pre class="lbalt">${esc(lens.alt)}</pre></details>` : ""}`;
+  } else if (tab === "words") {
+    body = `
+      ${lens.orig ? `<div class="lblensbox compact">${highlightOrigHtml(lens.orig, spots, LB.hi)}</div>` : ""}
+      <div class="lbwordlist">${spots.map(sp => {
+        const on = LB.hi && sp.w.toLowerCase() === LB.hi.toLowerCase();
+        return `<button type="button" class="lbwordcard${on ? " on" : ""}" data-spotw="${esc(sp.w)}">
+          <div class="lbwordtop"><i>&ldquo;${esc(sp.w)}&rdquo;</i><span>${esc(spotKindLab[sp.k] || "Word")}</span></div>
+          <div class="lbwordmean">${esc(sp.m)}</div>
+        </button>`;
+      }).join("")}</div>`;
+  } else if (tab === "quiz") {
+    const idx = LB.quizIdx % spots.length;
+    const target = spots[idx];
+    const choices = lensQuizChoices(spots, idx);
+    const pickedWrong = LB.quizPick && !LB.quizSolved;
+    const wrongMatch = pickedWrong ? spots.find(s => s.w === LB.quizPick) : null;
+    body = `<div class="lbquiz">
+      <div class="lbquizprog">Word ${idx + 1} of ${spots.length}</div>
+      <p class="lbquizask">Scan the manuscript (try turning on <b>Magic lens</b> below the image) and spot how the scribe wrote:</p>
+      <div class="lbquizclue">${esc(target.m)}</div>
+      <div class="lbquizopts">${choices.map(ch => {
+        const isRight = LB.quizSolved && ch === target.w;
+        const isWrong = pickedWrong && ch === LB.quizPick;
+        return `<button type="button" class="lbquizbtn${isRight ? " right" : isWrong ? " wrong" : ""}" data-qpick="${esc(ch)}" ${LB.quizSolved ? "disabled" : ""}>&ldquo;${esc(ch)}&rdquo;</button>`;
+      }).join("")}</div>
+      ${LB.quizSolved ? `<div class="lbquizfb ok"><b>Spot on!</b> Written in the record as <i>&ldquo;${esc(target.w)}&rdquo;</i>.${lens.orig ? highlightOrigHtml(lens.orig, spots, target.w) : ""}
+        <button type="button" class="btn lbquiznext" id="lbquiznext">Next word &rsaquo;</button></div>`
+        : pickedWrong ? `<div class="lbquizfb try">Not quite: <i>&ldquo;${esc(LB.quizPick)}&rdquo;</i>${wrongMatch ? ` means ${esc(wrongMatch.m)}` : " belongs to another entry"}. Try another choice, or <button type="button" class="linkbtn" id="lbquizreveal">show me in the text</button>.</div>`
+        : `<button type="button" class="linkbtn lbquizskip" id="lbquizreveal">Show me in the text</button>`}
+    </div>`;
+  }
+
+  return `<div class="lblens">
+    <div class="lbbadgerow">
+      <span class="lblang">Magic Lens · ${esc(lens.lang || "Manuscript")}</span>
+      ${im.yr ? `<span class="lbyr">${im.yr}</span>` : ""}
+    </div>
+    <div class="treeswitch lbtabs" role="group" aria-label="Manuscript decoder mode">
+      <button type="button" data-lbtab="both" class="${tab === "both" ? "on" : ""}">Side by side</button>
+      ${spots.length ? `<button type="button" data-lbtab="words" class="${tab === "words" ? "on" : ""}">Key words (${spots.length})</button>` : ""}
+      ${spots.length >= 2 ? `<button type="button" data-lbtab="quiz" class="${tab === "quiz" ? "on" : ""}">Spot a word</button>` : ""}
+    </div>
+    ${body}
+  </div>`;
+}
+
 function openImage(key, keepHistory) {
   const im = IMG[key], lb = $("#lightbox"); if (!im) return;
   if (!keepHistory) {
@@ -5081,25 +5205,110 @@ function openImage(key, keepHistory) {
       const dom = [...new Set([...$("#view").querySelectorAll(".grid [data-img], .sigcropbtn[data-img]")].map(el => el.dataset.img))];
       LB.list = dom.includes(key) ? dom : [key];
     }
+    LB.tab = "both";
   }
-  LB.key = key; LB.z = 1;
+  LB.key = key; LB.z = 1; LB.hi = ""; LB.quizIdx = 0; LB.quizPick = ""; LB.quizSolved = false; LB.pin = null;
   const idx = LB.list.indexOf(key), hasNav = LB.list.length > 1 && idx >= 0;
   const title = im.title || im.cite.split(",").slice(0, 2).join(","), who = im.people.filter(known);
-  lb.innerHTML = `<div class="lbimg"><div class="imgbox"><img src="${esc(im.src)}" alt="${esc(title)}"></div>
+  const swapKey = im.crop_key && IMG[im.crop_key] ? im.crop_key : im.page_key && IMG[im.page_key] ? im.page_key : null;
+  const swapLab = im.crop_key && IMG[im.crop_key] ? "Entry close-up" : "Full page";
+
+  lb.classList.toggle("has-lens", !!im.lens);
+  lb.innerHTML = `<div class="lbimg">
+      <div class="imgbox"><img src="${esc(im.src)}" alt="${esc(title)}" class="${LB.ink ? "crisp" : ""}"></div>
+      <div class="lbloupe" id="lbloupe" hidden><div class="lbloupecap" id="lbloupecap"></div></div>
       <div class="lbtools">
         ${hasNav ? `<button type="button" data-nav="-1" ${idx === 0 ? "disabled" : ""} aria-label="Previous record">&lsaquo; Prev</button><span class="lbcount">${idx + 1} of ${LB.list.length}</span>` : ""}
         <button type="button" data-z="out" aria-label="Make the image smaller">&minus;</button><button type="button" data-z="fit">Fit</button><button type="button" data-z="in" aria-label="Make the image larger">+</button>
+        <button type="button" class="lblensbtn" data-lens="loupe" aria-pressed="${String(LB.loupe)}">Magic lens</button>
+        <button type="button" data-lens="ink" aria-pressed="${String(LB.ink)}">Crisp ink</button>
+        ${swapKey ? `<button type="button" data-swap="${swapKey}">${swapLab}</button>` : ""}
         ${hasNav ? `<button type="button" data-nav="1" ${idx === LB.list.length - 1 ? "disabled" : ""} aria-label="Next record">Next &rsaquo;</button>` : ""}
       </div></div>
     <div class="side"><button class="btn ghost lbclose" type="button">Close</button><h2>${esc(title)}</h2>
-      ${im.tr ? `<p class="trans">${esc(im.tr)}</p><p class="hint">Reading or translation from the research notes.</p>` : ""}
+      <div id="lblensmount"></div>
       ${who.length ? `<p class="who">In this record: ${who.map(x => `<a href="#/p/${x}">${esc(P[x].n)}</a>`).join(", ")}</p>` : ""}
       <details><summary>Where this record comes from</summary><p class="src">${citeHtml(im.cite).replace(/<button[^>]*>|<\/button>/g, "")}</p></details>
-      <p class="hint">Use + and − to change the size of the image, or tap it. When zoomed in, drag to move around.</p></div>`;
+      <p class="hint">Use <b>Magic lens</b> to glide a 2.6&times; reading glass over the handwriting (click the scan to pin it in place), or <b>Crisp ink</b> to darken faded strokes.</p></div>`;
+
+  const renderLensMount = () => {
+    const m = $("#lblensmount", lb);
+    if (!m) return;
+    m.innerHTML = lensPanelHtml(im);
+    m.querySelectorAll("[data-lbtab]").forEach(b => b.addEventListener("click", () => {
+      LB.tab = b.dataset.lbtab;
+      renderLensMount();
+    }));
+    m.querySelectorAll("[data-spotw]").forEach(el => el.addEventListener("click", () => {
+      const w = el.dataset.spotw;
+      LB.hi = LB.hi === w ? "" : w;
+      renderLensMount();
+    }));
+    m.querySelectorAll("[data-qpick]").forEach(b => b.addEventListener("click", () => {
+      const spots = im.lens?.spots || [];
+      const target = spots[LB.quizIdx % spots.length];
+      LB.quizPick = b.dataset.qpick;
+      if (target && b.dataset.qpick === target.w) {
+        LB.quizSolved = true;
+        LB.hi = target.w;
+      }
+      renderLensMount();
+    }));
+    $("#lbquizreveal", m)?.addEventListener("click", () => {
+      const spots = im.lens?.spots || [];
+      const target = spots[LB.quizIdx % spots.length];
+      if (target) { LB.quizSolved = true; LB.hi = target.w; renderLensMount(); }
+    });
+    $("#lbquiznext", m)?.addEventListener("click", () => {
+      LB.quizIdx++;
+      LB.quizPick = "";
+      LB.quizSolved = false;
+      LB.hi = "";
+      renderLensMount();
+    });
+  };
+  renderLensMount();
+
   lb.setAttribute("aria-label", title);
   lb.classList.add("on");
   lbFit();
-  const imgbox = $(".imgbox", lb), img = $(".imgbox img", lb);
+
+  const lbimg = $(".lbimg", lb), imgbox = $(".imgbox", lb), img = $(".imgbox img", lb), loupe = $("#lbloupe", lb), loupeCap = $("#lbloupecap", lb);
+  const MAG = 2.6;
+  const moveLoupeAt = (fx, fy) => {
+    if (!LB.loupe || !loupe) return;
+    loupe.hidden = false;
+    const LW = loupe.offsetWidth || 248, LH = loupe.offsetHeight || 144;
+    const sRect = lbimg.getBoundingClientRect(), iRect = img.getBoundingClientRect();
+    if (!iRect.width || !iRect.height) return;
+    fx = Math.max(0, Math.min(1, fx));
+    fy = Math.max(0, Math.min(1, fy));
+    const px = iRect.left + fx * iRect.width, py = iRect.top + fy * iRect.height;
+    const left = Math.max(8, Math.min(sRect.width - LW - 8, (px - sRect.left) - LW / 2));
+    const top = Math.max(8, Math.min(imgbox.clientHeight - LH - 8, (py - sRect.top) - LH / 2));
+    const bgW = Math.round(iRect.width * MAG), bgH = Math.round(iRect.height * MAG);
+    loupe.style.left = Math.round(left) + "px";
+    loupe.style.top = Math.round(top) + "px";
+    loupe.style.backgroundImage = `url("${im.src}")`;
+    loupe.style.backgroundSize = `${bgW}px ${bgH}px`;
+    loupe.style.backgroundPosition = `${Math.round(LW / 2 - fx * bgW)}px ${Math.round(LH / 2 - fy * bgH)}px`;
+    loupe.classList.toggle("pinned", !!LB.pin);
+    if (loupeCap) loupeCap.textContent = LB.pin ? "Pinned · click scan to move" : "2.6× Magic Lens · click to pin";
+  };
+  LB.recenterLoupe = () => { if (LB.loupe) moveLoupeAt(LB.pin ? LB.pin[0] : 0.5, LB.pin ? LB.pin[1] : 0.42); };
+  const updateLoupeFromEvent = (clientX, clientY) => {
+    const iRect = img.getBoundingClientRect();
+    if (!iRect.width || !iRect.height) return null;
+    const fx = (clientX - iRect.left) / iRect.width, fy = (clientY - iRect.top) / iRect.height;
+    if (fx < -0.04 || fx > 1.04 || fy < -0.04 || fy > 1.04) {
+      if (!LB.pin && loupe) loupe.hidden = true;
+      return null;
+    }
+    moveLoupeAt(fx, fy);
+    return [Math.max(0, Math.min(1, fx)), Math.max(0, Math.min(1, fy))];
+  };
+  if (LB.loupe) setTimeout(() => moveLoupeAt(0.5, 0.42), 30);
+
   let down = null, dragged = false;
   imgbox.addEventListener("pointerdown", ev => {
     if (ev.pointerType !== "mouse" || ev.button !== 0 || LB.z <= 1) return;
@@ -5108,25 +5317,68 @@ function openImage(key, keepHistory) {
     dragged = false;
   });
   imgbox.addEventListener("pointermove", ev => {
+    if (LB.loupe && !LB.pin && !down) updateLoupeFromEvent(ev.clientX, ev.clientY);
     if (!down) return;
     const dx = ev.clientX - down[0], dy = ev.clientY - down[1];
     if (Math.abs(dx) + Math.abs(dy) > 6) {
       if (!dragged) { dragged = true; imgbox.classList.add("dragging"); imgbox.setPointerCapture(ev.pointerId); }
       imgbox.scrollLeft = down[2] - dx; imgbox.scrollTop = down[3] - dy;
+      if (LB.pin) moveLoupeAt(LB.pin[0], LB.pin[1]);
     }
   });
+  imgbox.addEventListener("pointerleave", () => { if (LB.loupe && !LB.pin && loupe) loupe.hidden = true; });
+  imgbox.addEventListener("scroll", () => { if (LB.loupe && LB.pin) moveLoupeAt(LB.pin[0], LB.pin[1]); }, {passive: true});
+  img.addEventListener("touchmove", ev => {
+    if (!LB.loupe || ev.touches.length !== 1) return;
+    ev.preventDefault();
+    LB.pin = null;
+    updateLoupeFromEvent(ev.touches[0].clientX, ev.touches[0].clientY);
+  }, {passive: false});
   const endPan = () => { if (down) { down = null; imgbox.classList.remove("dragging"); } };
   imgbox.addEventListener("pointerup", endPan);
   imgbox.addEventListener("pointercancel", endPan);
-  img.addEventListener("click", () => { if (dragged) { dragged = false; return; } LB.z = LB.z > 1 ? 1 : 2.5; lbApply(); });
+  img.addEventListener("click", ev => {
+    if (dragged) { dragged = false; return; }
+    if (LB.loupe) {
+      if (LB.pin) { LB.pin = null; updateLoupeFromEvent(ev.clientX, ev.clientY); }
+      else {
+        const iRect = img.getBoundingClientRect();
+        LB.pin = [Math.max(0, Math.min(1, (ev.clientX - iRect.left) / (iRect.width || 1))), Math.max(0, Math.min(1, (ev.clientY - iRect.top) / (iRect.height || 1)))];
+        moveLoupeAt(LB.pin[0], LB.pin[1]);
+      }
+      return;
+    }
+    LB.z = LB.z > 1 ? 1 : 2.5;
+    lbApply();
+  });
   imgbox.addEventListener("click", e => { if (e.target === imgbox && !dragged) closeLightbox(); });
   $(".lbtools", lb).addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.nav) { const next = LB.list[idx + (+b.dataset.nav)]; if (next) openImage(next, true); return; }
+    if (b.dataset.swap) { openImage(b.dataset.swap, true); return; }
+    if (b.dataset.lens === "loupe") {
+      LB.loupe = !LB.loupe;
+      LB.pin = null;
+      b.setAttribute("aria-pressed", String(LB.loupe));
+      imgbox.classList.toggle("loupe-on", LB.loupe);
+      if (LB.loupe) moveLoupeAt(0.5, 0.42);
+      else if (loupe) loupe.hidden = true;
+      return;
+    }
+    if (b.dataset.lens === "ink") {
+      LB.ink = !LB.ink;
+      b.setAttribute("aria-pressed", String(LB.ink));
+      img.classList.toggle("crisp", LB.ink);
+      loupe?.classList.toggle("crisp", LB.ink);
+      return;
+    }
     const z = b.dataset.z; if (!z) return;
     LB.z = z === "fit" ? 1 : Math.max(1, Math.min(8, LB.z * (z === "in" ? 1.5 : 1 / 1.5)));
     lbApply();
+    if (LB.loupe && LB.pin) moveLoupeAt(LB.pin[0], LB.pin[1]);
   });
+  imgbox.classList.toggle("loupe-on", LB.loupe);
+  loupe?.classList.toggle("crisp", LB.ink);
   $(".lbclose", lb).addEventListener("click", closeLightbox);
   // A link to a person replaces the viewer's history entry, so Back does not return to a closed viewer.
   lb.querySelectorAll(".who a").forEach(a => a.addEventListener("click", e => { e.preventDefault(); hideLightbox(); location.replace(a.href); }));
@@ -5151,6 +5403,9 @@ function hideLightbox() {
   if (LB.opener && document.contains(LB.opener)) LB.opener.focus({preventScroll: true});
   LB.opener = null;
 }
+addEventListener("resize", () => {
+  if ($("#lightbox")?.classList.contains("on")) { lbFit(); LB.recenterLoupe?.(); }
+});
 addEventListener("keydown", e => {
   const lb = $("#lightbox"); if (!lb.classList.contains("on")) return;
   if (e.key === "Escape") return closeLightbox();

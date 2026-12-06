@@ -275,6 +275,285 @@ def _extract_sidecar_translation(text):
     return ""
 
 
+PALEO_GLOSS = [
+    (r"\b7bris\b|\bSeptembr\w*", "September (7th Roman month)"),
+    (r"\b8bris\b|\bOctobr\w*", "October (8th Roman month)"),
+    (r"\b9bris\b|\bNovembr\w*", "November (9th Roman month)"),
+    (r"\b10bris\b|\bXbris\b|\bDecembr\w*", "December (10th Roman month)"),
+    (r"\beodem\b", "on the same day (Latin)"),
+    (r"\bhuius\b|\beiusdem\b", "of the same month or place (Latin)"),
+    (r"\bbaptizavit\b|\bbaptizatus\b|\bbaptizata\b", "baptized (Latin)"),
+    (r"\bconiugi\b|\bconjugi\b|\buxor\w*|\bux\.", "wife / spouse (Latin)"),
+    (r"\bpatrin[ia]\w*|\blevant\w*|\bsuscept\w*", "godparents / sponsors (Latin)"),
+    (r"\bfilius\b|\bfilia\b|\bfamellam\b|\binfans\b", "son / daughter / child (Latin)"),
+    (r"\bcopulat\w*|\bmatrimoni\w*", "joined in marriage (Latin)"),
+    (r"\bsepult\w*|\bobijt\b|\bobiit\b", "buried / died (Latin)"),
+    (r"\bvidua\b|\bviduus\b", "widow / widower (Latin)"),
+    (r"\behel(?:ich\w*|\.)|\behl\.", "legitimate / lawful (German)"),
+    (r"\bTochter\b|\bTöchterlein\b", "daughter (German)"),
+    (r"\bSohn\b|\bSöhnlein\b", "son (German)"),
+    (r"\bEhefrau\b|\bHausfrau\b", "wife (German)"),
+    (r"\bWittib\b|\bWittwe\b|\bWittwer\b", "widow / widower (German)"),
+    (r"\bGevatter\w*|\bTaufzeug\w*|\bPaten\b", "godparents / sponsors (German)"),
+    (r"\bgetauft\b|\bgetaufft\b", "baptized (German)"),
+    (r"\bgeboren\b|\bgebohren\b", "born (German)"),
+    (r"\bgestorben\b|\bbegraben\b", "died / buried (German)"),
+    (r"\bbaptisé\w*|\bbaptizé\w*", "baptized (French)"),
+    (r"\bépouse\b|\bfemme\b", "wife (French)"),
+    (r"\bparoisse\b", "parish (French)"),
+]
+
+
+def _as_text(v):
+    if isinstance(v, list):
+        return "\n".join(str(x) for x in v if x is not None)
+    return str(v or "")
+
+
+def _pretty_iso_date(s):
+    s = (s or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", s)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return f"{int(m.group(3))} {MONTH_NAMES[int(m.group(2)) - 1]} {m.group(1)}"
+    m2 = re.match(r"^(\d{4})-(\d{2})$", s)
+    if m2 and 1 <= int(m2.group(2)) <= 12:
+        return f"{MONTH_NAMES[int(m2.group(2)) - 1]} {m2.group(1)}"
+    return s
+
+
+def _strip_nested_parens(s):
+    out = re.sub(r"\s*\([^()]*\)", "", s or "")
+    return re.sub(r"\s+", " ", out).strip(" ,;:")
+
+
+def _clean_paleo_note(s):
+    s = re.sub(r"\b(?:image[12]\.(?:jpg|png|webp)|argon|opus|neon|haiku|sonnet|claude|gemini|gpt)\b", "the scan", s or "", flags=re.I)
+    s = re.sub(r"\b(?:blind|informed)\s+reading\b", "reading", s, flags=re.I)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _norm_paleo_lang(raw, text=""):
+    raw_l = (raw or "").lower()
+    if "latin" in raw_l and "german" in raw_l:
+        return "Latin & German Kurrent"
+    if "latin" in raw_l:
+        return "Latin"
+    if "german" in raw_l:
+        return "German Kurrent"
+    if "french" in raw_l:
+        return "French"
+    if "polish" in raw_l:
+        return "Polish"
+    if "english" in raw_l:
+        return "Early English"
+    if re.search(r"\b(baptizavit|patrini|coniugi|uxor|filius|filia|7bris|8bris|9bris)\b", text, re.I):
+        return "Latin"
+    if re.search(r"\b(getauft|geboren|Tochter|Sohn|Gevatter|Ehefrau|Kirchenbuch)\b", text):
+        return "German Kurrent"
+    if re.search(r"\b(baptisé|épouse|paroisse|fils|fille)\b", text, re.I):
+        return "French"
+    return "Historical manuscript"
+
+
+def _match_in_orig(aw, orig):
+    aw = (aw or "").strip()
+    if not aw or not orig:
+        return aw
+    orig_l = orig.lower()
+    if aw.lower() in orig_l:
+        return aw
+    parts = [p.strip() for p in re.split(r"\s*(?:\.\.\.|…|/|\bor\b|\[.*?\])\s*", aw) if len(p.strip()) >= 3]
+    hits = [p for p in parts if p.lower() in orig_l]
+    return max(hits, key=len) if hits else aw
+
+
+def _extract_md_transcription(text):
+    for m in re.finditer(r"(?ms)^#{2,4}\s*([^\n]+)\n+(.+?)(?=\n#{1,4}\s|\Z)", text or ""):
+        head = m.group(1).strip()
+        body = m.group(2).strip()
+        if re.search(r"multi-vendor|two-vendor|dual-vendor|paleography readings", head, re.I):
+            continue
+        if re.search(r"^(?:Transcription|Household Transcription|Verbatim|Text|Original|Reading)\b", head, re.I):
+            lines = []
+            for ln in body.splitlines():
+                ln_s = ln.strip()
+                if not ln_s or ln_s.startswith("|"):
+                    continue
+                if re.match(r"^(?:First|Second|Third|Right|Left|Entry|Line)\b.*:$", ln_s) and len(ln_s) < 60:
+                    continue
+                ln_s = re.sub(r"^>\s*", "", ln_s).strip("`").strip()
+                if ln_s:
+                    lines.append(ln_s)
+            if lines:
+                return "\n".join(lines[:20])[:1400]
+    return ""
+
+
+def enrich_magic_lens(pub_imgs, living_only_names):
+    """Link full-page / close-up image pairs and attach pre-1901 paleography 'lens' data from readings.json and sidecars."""
+    by_base = {}
+    for key, im in pub_imgs.items():
+        stem = os.path.splitext(im["file"])[0]
+        is_crop = bool(re.search(r"[-_]crop(?:[-_][a-z0-9]+)?$", stem, flags=re.I))
+        base = re.sub(r"[-_](?:crop(?:[-_][a-z0-9]+)?|full|page)$", "", stem, flags=re.I)
+        by_base.setdefault(base, {"crops": [], "pages": []})["crops" if is_crop else "pages"].append(key)
+    for grp in by_base.values():
+        if grp["crops"] and grp["pages"]:
+            c0, p0 = grp["crops"][0], grp["pages"][0]
+            for pk in grp["pages"]:
+                pub_imgs[pk]["crop_key"] = c0
+            for ck in grp["crops"]:
+                pub_imgs[ck]["page_key"] = p0
+
+    readings_index = {}
+    if os.path.isdir("sources"):
+        for jpath in sorted(glob.glob(os.path.join("sources", "*readings*.json"))):
+            try:
+                with open(jpath, encoding="utf-8") as f:
+                    d = json.load(f)
+            except Exception:
+                continue
+            if not isinstance(d, dict) or not isinstance(d.get("readings"), list):
+                continue
+            for slot in ("crop", "page"):
+                val = d.get(slot) or (d.get("context") or {}).get(slot) or ""
+                bn = os.path.basename(val)
+                if bn and (bn not in readings_index or slot == "crop"):
+                    readings_index[bn] = d
+
+    lens_count = 0
+    for key, im in pub_imgs.items():
+        yr = im.get("yr")
+        if not yr or yr > 1900:
+            continue
+        fn = im["file"]
+        path = os.path.join("sources", fn)
+        rd_doc = readings_index.get(fn)
+        if not rd_doc:
+            stem = os.path.splitext(path)[0]
+            base = re.sub(r"[-_](?:crop(?:[-_][a-z0-9]+)?|full|page)$", "", stem, flags=re.I)
+            for cand in (stem + "-readings.json", base + "-readings.json"):
+                if os.path.exists(cand):
+                    rd_doc = read_json(cand, None)
+                    if isinstance(rd_doc, dict) and isinstance(rd_doc.get("readings"), list):
+                        break
+                    rd_doc = None
+
+        orig, alt, plain, lang = "", "", im.get("tr") or "", ""
+        spots, notes = [], []
+
+        if rd_doc:
+            ctx = rd_doc.get("context") or {}
+            scored = []
+            for r in (rd_doc.get("readings") or []):
+                b = r.get("blind")
+                if not isinstance(b, dict):
+                    continue
+                t = _as_text(b.get("transcription")).strip()
+                if not t:
+                    continue
+                inf_yes = sum(1 for ex in ((r.get("informed") or {}).get("expected") or []) if isinstance(ex, dict) and ex.get("found") == "yes")
+                sc = len(t) - 80 * t.lower().count("illegible") + 15 * len(b.get("persons") or []) + 25 * inf_yes
+                scored.append((sc, t, b))
+            scored.sort(key=lambda x: -x[0])
+            if scored:
+                _, orig, best = scored[0]
+                orig = orig[:1400]
+                if len(scored) >= 2:
+                    t2 = scored[1][1][:900]
+                    norm1 = re.sub(r"[\W_]+", "", orig.lower())
+                    norm2 = re.sub(r"[\W_]+", "", t2.lower())
+                    if norm2 and norm2 != norm1:
+                        alt = t2
+                lang = _norm_paleo_lang(ctx.get("language"), orig)
+                for dt in (best.get("dates") or []):
+                    if not isinstance(dt, dict):
+                        continue
+                    aw = _match_in_orig(dt.get("as_written"), orig)
+                    nm = _pretty_iso_date(dt.get("normalized"))
+                    wh = _strip_nested_parens(dt.get("what"))
+                    if aw and nm and aw.lower() != nm.lower() and len(aw) <= 60 and "illegible" not in aw.lower():
+                        spots.append({"w": aw, "m": nm + (f" ({wh})" if wh and len(wh) < 36 else ""), "k": "date"})
+                for p in (best.get("persons") or []):
+                    if not isinstance(p, dict):
+                        continue
+                    aw = _match_in_orig(p.get("name_as_written"), orig)
+                    nm = (p.get("name_normalized") or "").strip()
+                    rl = _strip_nested_parens(p.get("role"))
+                    occ = _strip_nested_parens(p.get("occupation_or_status"))
+                    if aw and len(aw) <= 55 and "illegible" not in aw.lower():
+                        desc = nm or aw
+                        extra = ", ".join(x for x in (rl, occ) if x and x.lower() not in desc.lower())
+                        if extra:
+                            desc = f"{desc} ({extra})"
+                        spots.append({"w": aw, "m": desc, "k": "person"})
+                if not plain:
+                    rels = []
+                    for rel in (best.get("relationships") or [])[:5]:
+                        if isinstance(rel, str) and rel.strip():
+                            rs = rel.strip()
+                            rels.append(rs if rs[-1] in ".!?" else rs + ".")
+                    if rels:
+                        plain = " ".join(rels)[:700]
+                for u in (best.get("uncertain") or [])[:3]:
+                    if isinstance(u, dict):
+                        fw = (u.get("field_or_word") or u.get("reading") or "").strip()
+                        nt = _clean_paleo_note(u.get("notes") or u.get("note") or "")
+                        alts = [a.strip() for a in (u.get("alternatives") or []) if isinstance(a, str) and a.strip()]
+                        if fw and (nt or alts):
+                            line = f"\"{fw}\": " + (f"also readable as {', '.join(alts[:3])}. " if alts else "") + nt
+                            notes.append(line.strip()[:240])
+                    elif isinstance(u, str) and u.strip() and len(u) < 220:
+                        notes.append(_clean_paleo_note(u))
+
+        side = sidecar_of(path)
+        if side and (not orig or not plain):
+            with open(side, encoding="utf-8") as f:
+                md_txt = f.read()
+            if not orig:
+                orig = _extract_md_transcription(md_txt)
+            if orig and not lang:
+                lang = _norm_paleo_lang("", orig + " " + im.get("cite", ""))
+
+        if orig:
+            seen_w = {sp["w"].lower() for sp in spots}
+            for pat, meaning in PALEO_GLOSS:
+                m = re.search(pat, orig, re.I)
+                if m and m.group(0).lower() not in seen_w and len(spots) < 8:
+                    seen_w.add(m.group(0).lower())
+                    spots.append({"w": m.group(0), "m": meaning, "k": "term"})
+
+        # Deduplicate spots while keeping up to 8
+        uniq_spots, seen_sp = [], set()
+        for sp in spots:
+            kl = sp["w"].strip().lower()
+            if kl and kl not in seen_sp:
+                seen_sp.add(kl)
+                uniq_spots.append(sp)
+            if len(uniq_spots) >= 8:
+                break
+
+        if len(orig) < 12 and len(uniq_spots) < 2:
+            continue
+
+        lens = {"lang": lang or "Historical manuscript", "orig": orig, "plain": plain, "spots": uniq_spots}
+        if alt:
+            lens["alt"] = alt
+        if notes:
+            lens["notes"] = notes
+
+        blob_low = json.dumps(lens, ensure_ascii=False).lower()
+        if any(re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low) for lnm in living_only_names):
+            continue
+
+        im["lens"] = lens
+        if plain and not im.get("tr"):
+            im["tr"] = plain[:450]
+        lens_count += 1
+
+    return lens_count
+
+
 def _has_crop_sibling(path):
     stem, _ = os.path.splitext(path)
     base_stem = re.sub(r"[-_](?:full|page)$", "", stem, flags=re.I)
@@ -870,6 +1149,7 @@ def main():
     non_living_names = {names[k].strip().lower() for k in people if k not in living and names.get(k)}
     living_only_names = [names[k].strip() for k in living if names.get(k) and len(names[k].strip()) > 3
                          and names[k].strip().lower() not in non_living_names]
+    lens_count = enrich_magic_lens(pub_imgs, living_only_names)
     neighborhoods = []
     for nb in read_json(os.path.join(SRC, "neighborhoods.json"), {}).get("neighborhoods", []):
         nb_copy = dict(nb)
@@ -1099,6 +1379,8 @@ def main():
         print(f"{len(curiosities)} curiosity scenes")
     if signatures:
         print(f"{len(signatures)} signatures and marks")
+    if lens_count:
+        print(f"{lens_count} deciphered manuscripts")
     print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
     print(f"stories matched to {len(stories)} people; {len(unmatched)} headings unmatched; {len(unplaced)} places not mapped")
     if persp_left:

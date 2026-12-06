@@ -784,6 +784,80 @@ A closing note.
         self.assertNotEqual(r2.returncode, 0)
         self.assertIn("Bernd Adler is living", r2.stderr)
 
+    def test_magic_lens_readings_pairing_and_privacy(self):
+        crop_img = "sources/1900-06-census-Springfield-Ludwig-Brandt-crop.jpg"
+        post_img = "sources/1910-04-census-Springfield-Ludwig-Brandt.jpg"
+        tree = tree_with_ludwig().replace(
+            "(sources/1900-06-census-Springfield-Ludwig-Brandt.jpg)",
+            "(sources/1900-06-census-Springfield-Ludwig-Brandt.jpg, sources/1900-06-census-Springfield-Ludwig-Brandt-crop.jpg, sources/1910-04-census-Springfield-Ludwig-Brandt.jpg)",
+        )
+        rd_1900 = {
+            "crop": crop_img,
+            "page": "sources/1900-06-census-Springfield-Ludwig-Brandt.jpg",
+            "context": {"language": "Latin and German"},
+            "readings": [
+                {
+                    "model": "a",
+                    "blind": {
+                        "dates": [{"what": "baptism", "as_written": "8. 7bris", "normalized": "1900-09-08"}],
+                        "persons": [{"role": "father (parens)", "name_as_written": "Ludovicus Brandt", "name_normalized": "Ludwig Brandt"}],
+                        "relationships": ["Ludwig Brandt was recorded with his household"],
+                        "transcription": "8. 7bris\nLudovicus Brandt et coniugi eius",
+                        "uncertain": [{"field_or_word": "Ludovicus", "alternatives": ["Ludwicus"], "note": "Read on image1.jpg by opus."}],
+                    },
+                },
+                {
+                    "model": "b",
+                    "blind": {"transcription": "8. 7bris\nLudwicus Brand et coniugi eius"},
+                },
+            ],
+        }
+        rd_1910 = {
+            "page": post_img,
+            "context": {"language": "English"},
+            "readings": [{"model": "a", "blind": {"transcription": "Post-1900 text with living neighbor"}}],
+        }
+        site_project(
+            self.p,
+            tree=tree,
+            extra_images=(crop_img, post_img),
+            files={
+                "sources/1900-06-census-Springfield-Ludwig-Brandt-readings.json": rd_1900,
+                "sources/1910-04-census-Springfield-Ludwig-Brandt-readings.json": rd_1910,
+            },
+        )
+        r = build(self.p)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2 deciphered manuscripts", r.stdout)
+        imgs = outputs(self.p)[0]["images"]
+        by_fn = {im["file"]: (k, im) for k, im in imgs.items()}
+        k_page, im_page = by_fn["1900-06-census-Springfield-Ludwig-Brandt.jpg"]
+        k_crop, im_crop = by_fn["1900-06-census-Springfield-Ludwig-Brandt-crop.jpg"]
+        _, im_1910 = by_fn["1910-04-census-Springfield-Ludwig-Brandt.jpg"]
+        self.assertEqual(im_page["crop_key"], k_crop)
+        self.assertEqual(im_crop["page_key"], k_page)
+        self.assertNotIn("lens", im_1910)
+        lens = im_crop["lens"]
+        self.assertEqual(lens["lang"], "Latin & German Kurrent")
+        self.assertIn("Ludwicus Brand", lens["alt"])
+        self.assertTrue(any(s["w"] == "8. 7bris" and "8 September 1900" in s["m"] for s in lens["spots"]))
+        self.assertTrue(any(s["w"] == "Ludovicus Brandt" and s["m"] == "Ludwig Brandt (father)" for s in lens["spots"]))
+        self.assertNotIn("opus", json.dumps(lens).lower())
+        self.assertNotIn("image1.jpg", json.dumps(lens).lower())
+
+        # If a sidecar reading names a living-only relative, lens is withheld from public.json.
+        rd_living = dict(rd_1900, readings=[{"model": "a", "blind": {"transcription": "Witnessed by Bernd Adler in the margin"}}])
+        site_project(
+            self.p,
+            tree=tree,
+            extra_images=(crop_img, post_img),
+            files={"sources/1900-06-census-Springfield-Ludwig-Brandt-readings.json": rd_living},
+        )
+        r2 = build(self.p)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        pub2, _ = outputs(self.p)
+        self.assertNotIn("Bernd Adler", json.dumps(pub2))
+
     def test_biography_sections_become_stories_for_public_people_only(self):
         bio = """# Biographies
 
@@ -1359,6 +1433,37 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["tabOfService"], "stories")
         self.assertEqual(out["tabOfNumbers"], "work")
         self.assertEqual(out["tabOfSignatures"], "records")
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_magic_lens_highlighting_and_word_spotter(self):
+        out = self.run_app("""
+          const spots = [
+            {w: "8. 7bris", m: "8 September 1671 (baptism)", k: "date"},
+            {w: "Diederich Morhauß", m: "Diederich Morhauss (father)", k: "person"},
+            {w: "Patrini", m: "godparents / sponsors (Latin)", k: "term"},
+          ];
+          const im = {
+            yr: 1671,
+            lens: {
+              lang: "Latin",
+              orig: "8. 7bris\\nDiederich Morhauß & Patrini",
+              plain: "Baptized on 8 September 1671.",
+              spots,
+              notes: ['"Morhauß": also readable as Morhaus.'],
+            },
+          };
+          LB.tab = "both"; LB.hi = "8. 7bris";
+          const bothHtml = lensPanelHtml(im);
+          LB.tab = "quiz"; LB.quizIdx = 0; LB.quizSolved = false; LB.quizPick = "";
+          const quizHtml = lensPanelHtml(im);
+          const choices = lensQuizChoices(spots, 0);
+          JSON.stringify({bothHtml, quizHtml, choices})""")
+        self.assertIn('<mark class="lbmark on" data-spotw="8. 7bris"', out["bothHtml"])
+        self.assertIn("Diederich Morhauß</mark> &amp; <mark", out["bothHtml"])
+        self.assertIn("In plain English", out["bothHtml"])
+        self.assertEqual(len(out["choices"]), 3)
+        self.assertIn("8. 7bris", out["choices"])
+        self.assertIn("8 September 1671 (baptism)", out["quizHtml"])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")
