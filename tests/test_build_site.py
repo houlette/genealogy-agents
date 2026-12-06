@@ -428,6 +428,9 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(self.pub["history"], [])
         self.assertEqual(self.pub["service"], [])
         self.assertEqual(self.pub["neighborhoods"], [])
+        self.assertEqual(self.pub["voyages"], [])
+        self.assertEqual(self.pub["villages"], [])
+        self.assertEqual(self.pub["plats"], [])
         self.assertEqual(self.pub["stories"], [])
         self.assertEqual(self.pub["places"], {})
 
@@ -640,47 +643,65 @@ A closing note.
         self.assertNotEqual(r2.returncode, 0)
         self.assertIn("Bernd Adler is living", r2.stderr)
 
-    def test_villages_records(self):
-        vl = {"villages": [{
-            "slug": "werra-valley",
-            "short": "Werra Valley",
-            "title": "Werra Valley Parishes",
-            "surnames": ["Brandt", "Schmidt"],
-            "places": [
-                {"name": "Springfield", "place": "Springfield, Ohio, USA", "kind": "parish", "people": ["I11", "I99"]},
-                {"name": "Musterdorf", "place": "Musterdorf, Hessen, Germany", "kind": "village", "people": ["I11"]},
-            ],
-            "ties": [
-                {"kind": "godparent", "families": ["Brandt", "Schmidt"], "people": ["I11", "I99"], "title": "1780 sponsorship"}
-            ],
-            "disambiguations": [
-                {"title": "Two Ludwig Brandts", "people": ["I11", "I99"], "text": "Sorted by baptismal sponsors."}
-            ],
-        }]}
-        site_project(self.p, files={"site-src/villages.json": vl, "site-src/places.json": self.PLACES})
+    def test_plats_records(self):
+        plats = {"plats": [
+            {
+                "slug": "littleton-390",
+                "short": "Littleton",
+                "title": "Nicholas Little: Littleton (390 acres)",
+                "tract_name": "Littleton",
+                "y": 1786,
+                "acres": 390,
+                "unit": "perches",
+                "place": "Springfield, Ohio, USA",
+                "people": ["I11", "I99"],
+                "courses": [
+                    {"dir": "N", "len": 100, "corner": "White Oak"},
+                    {"dir": "E", "len": 100, "corner": "Hickory"},
+                    {"dir": "S", "len": 100, "corner": "Post"},
+                    {"dir": "W", "len": 100, "corner": "Spanish Oak", "close": True},
+                ],
+                "transfers": [
+                    {"date": "1786", "kind": "Survey", "people": ["I11", "I99"], "summary": "Surveyed 390 acres."}
+                ],
+            },
+            {
+                "slug": "unmapped-plat",
+                "title": "Musterdorf Meadow",
+                "place": "Musterdorf, Hessen, Germany",
+                "people": ["I11"],
+                "courses": [],
+            },
+        ]}
+        site_project(self.p, files={"site-src/plats.json": plats, "site-src/places.json": self.PLACES})
         r = build(self.p)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("villages.json: no such person I99", r.stdout)
-        self.assertIn("villages.json: place not on the map: Musterdorf, Hessen, Germany", r.stdout)
-        out = outputs(self.p)[0]["villages"][0]
-        self.assertEqual(out["places"][0]["people"], ["I11"])
-        self.assertEqual((out["places"][0]["lat"], out["places"][0]["lon"]), (39.92, -83.81))
-        self.assertEqual(out["ties"][0]["people"], ["I11"])
-        self.assertEqual(out["disambiguations"][0]["people"], ["I11"])
+        self.assertIn("plats.json: no such person I99", r.stdout)
+        self.assertIn("plats.json: place not on the map: Musterdorf, Hessen, Germany", r.stdout)
+        out = outputs(self.p)[0]["plats"][0]
+        self.assertEqual(out["people"], ["I11"])
+        self.assertEqual((out["lat"], out["lon"]), (39.92, -83.81))
+        self.assertEqual(out["transfers"][0]["people"], ["I11"])
 
-    def test_village_of_a_living_person_stops_the_build(self):
-        site_project(self.p, files={"site-src/villages.json": {
-            "villages": [{"slug": "v", "title": "T", "places": [], "ties": [{"kind": "godparent", "people": ["I2"]}]}]
+    def test_plat_of_a_living_person_stops_the_build(self):
+        site_project(self.p, files={"site-src/plats.json": {
+            "plats": [{"slug": "p", "title": "T", "people": ["I2"], "courses": []}]
         }})
         r = build(self.p)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("I2 is living", r.stderr)
-        site_project(self.p, files={"site-src/villages.json": {
-            "villages": [{"slug": "v", "title": "T", "places": [], "ties": [{"kind": "godparent", "people": ["I11"], "text": "Sponsored by Bernd Adler."}]}]
+        site_project(self.p, files={"site-src/plats.json": {
+            "plats": [{"slug": "p", "title": "T", "people": ["I11"], "courses": [], "transfers": [{"date": "1800", "kind": "Deed", "people": ["I2"], "summary": "Deed"}]}]
         }})
         r2 = build(self.p)
         self.assertNotEqual(r2.returncode, 0)
-        self.assertIn("Bernd Adler is living", r2.stderr)
+        self.assertIn("I2 is living", r2.stderr)
+        site_project(self.p, files={"site-src/plats.json": {
+            "plats": [{"slug": "p", "title": "T", "people": ["I11"], "courses": [], "summary": "Patented by Bernd Adler."}]
+        }})
+        r3 = build(self.p)
+        self.assertNotEqual(r3.returncode, 0)
+        self.assertIn("Bernd Adler is living", r3.stderr)
 
     def test_biography_sections_become_stories_for_public_people_only(self):
         bio = """# Biographies
@@ -1042,6 +1063,80 @@ class FrontEndTests(unittest.TestCase):
         self.assertIn('data-vlsn="Wiedemann"', out["svgActive"])
         self.assertIn("mi (", out["distMi"])
         self.assertIn("Ancestral villages", out["switchHtml"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_plat_geometry_and_side_filtering(self):
+        out = self.run_app("""
+          D = {
+            root: "I1",
+            neighborhoods: [{slug: "lou", title: "Louisville", stops: []}],
+            voyages: [{slug: "goethe-1843", title: "Ship Goethe", people: ["I50"]}],
+            villages: [{slug: "werra", title: "Werra Valley", places: []}],
+            plats: [
+              {
+                slug: "littleton", short: "Littleton", tract_name: "Littleton", title: "Littleton (390a)",
+                y: 1786, acres: 390, unit: "perches", lat: 40.23, lon: -80.18,
+                people: ["I50"],
+                courses: [
+                  {dir: "N 30 E", len: 120, corner: "White Oak"},
+                  {dir: "S 60 E", len: 160, corner: "Hickory", water: true, by: "Chartiers Creek"},
+                  {dir: "S 30 W", len: 120, corner: "Black Oak"},
+                  {dir: "N 60 W", len: 160, corner: "Spanish Oak", close: true}
+                ],
+                transfers: [{date: "1788", kind: "Patent", people: ["I50"], summary: "Patented."}]
+              },
+              {
+                slug: "panther-creek", short: "Panther Creek", tract_name: "Panther Creek", title: "Panther Creek (346a)",
+                y: 1791, acres: 346, unit: "chains", lat: 35.61, lon: -80.38,
+                people: ["I60"],
+                courses: [
+                  {dir: "N", len: 58.8, corner: "Hickory"},
+                  {dir: "E", len: 58.8, corner: "White Oak"},
+                  {dir: "S", len: 58.8, corner: "Post"},
+                  {dir: "W", len: 58.8, corner: "Pine", close: true}
+                ],
+                transfers: [{date: "1806", kind: "Gift deed", people: ["I60"], summary: "PT gift deed."}]
+              }
+            ]
+          };
+          P = {
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, famc: ["F1"], fams: []},
+            I2: {n: "Dad Houlette", sn: "Houlette", sx: "M", by: 1950, famc: ["F3"], fams: ["F1"]},
+            I3: {n: "Mom Trexler", sn: "Trexler", sx: "F", by: 1950, famc: ["F4"], fams: ["F1"]},
+            I50: {n: "Old Houlette", sn: "Houlette", sx: "M", by: 1800, dy: 1870, famc: [], fams: ["F3"]},
+            I60: {n: "Old Trexler", sn: "Trexler", sx: "M", by: 1800, dy: 1870, famc: [], fams: ["F4"]},
+          };
+          F = {
+            F1: {h: "I2", w: "I3", c: ["I1"]},
+            F3: {h: "I50", w: null, c: ["I2"]},
+            F4: {h: "I60", w: null, c: ["I3"]},
+          };
+          ME = {anchor: "I3", self: true};
+          const g = platGeometry(D.plats[0]);
+          const lls = platGeoLatLngs(D.plats[0]);
+          JSON.stringify({
+            momOwn: platsForSide("own").list.map(p => p.slug),
+            momSpouse: platsForSide("spouse").list.map(p => p.slug),
+            momBoth: platsForSide("both").list.map(p => p.slug),
+            pPl: personPlats("I50").map(p => p.slug),
+            vertCount: g.verts.length,
+            edgeCount: g.edges.length,
+            llCount: lls.length,
+            svgFull: surveyPlatSvg(D.plats[0], false),
+            svgMini: surveyPlatSvg(D.plats[0], true),
+            switchHtml: mapSwitchHtml("plats"),
+          })""")
+        self.assertEqual(out["momOwn"], ["panther-creek"])
+        self.assertEqual(out["momSpouse"], ["littleton"])
+        self.assertEqual(sorted(out["momBoth"]), ["littleton", "panther-creek"])
+        self.assertEqual(out["pPl"], ["littleton"])
+        self.assertEqual(out["vertCount"], 4)
+        self.assertEqual(out["edgeCount"], 4)
+        self.assertEqual(out["llCount"], 4)
+        self.assertIn("Littleton", out["svgFull"])
+        self.assertIn("Creek / river line", out["svgFull"])
+        self.assertIn('class="plmini"', out["svgMini"])
+        self.assertIn("Land &amp; plats", out["switchHtml"])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

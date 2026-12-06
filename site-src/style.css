@@ -213,6 +213,9 @@ details.notes > summary { font: 600 1.15rem var(--serif); }
 .treeswitch { display: inline-flex; gap: 2px; background: var(--surface); border: 1px solid var(--muted); border-radius: 10px; padding: 2px; }
 .treeswitch a, .treeswitch button { display: flex; align-items: center; min-height: var(--tap); padding: 0 14px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); text-decoration: none; font-size: .95rem; font-weight: 600; cursor: pointer; }
 .treeswitch a.on, .treeswitch button.on { background: var(--accent); color: var(--accent-ink); }
+.treeswitch.mapswitch { flex-wrap: wrap; }
+.treeswitch.mapswitch a { padding: 0 11px; font-size: .9rem; }
+.story .treeswitch.mapswitch a { padding: 0 9px; font-size: .86rem; }
 .treebtns .btn { margin: 0 6px 6px 0; }
 .kindepth { display: flex; align-items: center; gap: 6px; font-size: .95rem; color: var(--ink); }
 .kindepth select { min-height: var(--tap); color: var(--ink); background: var(--surface); border: 1px solid var(--muted); border-radius: 8px; padding: 2px 8px; }
@@ -554,6 +557,41 @@ ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; f
 .vltiebadge i { width: 7px; height: 7px; border-radius: 50%; background: var(--tc); display: inline-block; }
 .vldisamb { margin-top: 22px; }
 
+/* Frontier land grants & survey plats (#/plats) */
+.plplatbox { margin: 10px 0 12px; padding: 11px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
+.plsvg { width: 100%; height: auto; display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.plcornerlab { font: 600 11.5px/1 var(--sans); fill: var(--ink); }
+.plintname { font: 600 italic 14.5px/1.2 var(--serif); fill: var(--ink); opacity: .84; }
+.plintacres { font: 600 11.5px/1 var(--sans); fill: var(--muted); }
+.plcompass text, .plscale text, .plwaterkey text { font: 600 11px/1 var(--sans); fill: var(--muted); }
+.plmeta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: .84rem; color: var(--muted); margin-top: 8px; }
+.plsplit { margin: 8px 0 0; padding: 7px 11px; border-radius: 7px; border-left: 3px solid var(--accent); background: var(--bg); font-size: .88rem; color: var(--ink); }
+.plcourses { margin-top: 6px; padding-top: 2px; }
+.plcalls { margin: 4px 0 2px; padding-left: 22px; font-size: .88rem; color: var(--ink); }
+.plcalls li { margin-bottom: 4px; }
+.plchainwrap { margin: 12px 0 10px; padding: 10px 13px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); }
+.plchainh { margin: 0 0 8px; font: 600 1.02rem/1.25 var(--serif); color: var(--ink); }
+ol.plchain { list-style: none; margin: 0; padding: 0 0 0 13px; border-left: 2px solid var(--line); }
+ol.plchain li { position: relative; padding: 2px 0 10px 11px; }
+ol.plchain li:last-child { padding-bottom: 2px; }
+ol.plchain li::before { content: ""; position: absolute; left: -19px; top: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg); }
+.plchaintop { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .88rem; }
+.plchainsum { font-size: .92rem; margin-top: 2px; color: var(--ink); }
+.plchainwho { font-size: .85rem; margin-top: 3px; }
+.pl-pin { background: var(--accent); }
+.plscalebadge { position: absolute; right: 12px; bottom: 26px; z-index: 620; padding: 4px 11px; border-radius: 999px; background: color-mix(in srgb, var(--surface) 92%, transparent); border: 1px solid var(--line); box-shadow: var(--shadow); font-size: .8rem; color: var(--muted); pointer-events: none; }
+.wplats { margin: 4px 0 16px; padding: 12px 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.wplatshead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 10px; }
+.wplatall { padding: 4px 14px; min-height: 36px; font-size: .88rem; }
+.wplatgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 10px; }
+.wplatcard { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); text-decoration: none; transition: border-color .15s; }
+.wplatcard:hover { border-color: var(--accent); }
+.wplatcard .k { font-size: .78rem; color: var(--accent); font-weight: 600; }
+.wplatcard b { display: block; font: 600 .98rem/1.2 var(--serif); margin: 1px 0; }
+.plmini { width: 78px; height: 62px; flex: 0 0 auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.wplatlink { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+.wplatlink:hover { background: var(--accent); color: var(--accent-ink); }
+
 /* Work & wealth */
 .work { padding: 24px 20px; max-width: 1100px; margin: 0 auto 60px; }
 .workctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 18px; }
@@ -632,8 +670,8 @@ ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; f
   .yearbig { font-size: 2.2rem; bottom: 50px; }
   .story { display: flex; flex-direction: column-reverse; }
   .storymap { top: 0; height: 34vh; z-index: 900; border-bottom: 1px solid var(--line); overflow: hidden; }
-  .storymap.collapsed, .story.service .storymap.collapsed, .story.nbhood .storymap.collapsed, .story.voyages .storymap.collapsed, .story.villages .storymap.collapsed { height: 52px; }
-  .storymap.collapsed .map, .storymap.collapsed .yearbig, .storymap.collapsed .nbmapbar { display: none; }
+  .storymap.collapsed, .story.service .storymap.collapsed, .story.nbhood .storymap.collapsed, .story.voyages .storymap.collapsed, .story.villages .storymap.collapsed, .story.plats .storymap.collapsed { height: 52px; }
+  .storymap.collapsed .map, .storymap.collapsed .yearbig, .storymap.collapsed .nbmapbar, .storymap.collapsed .plscalebadge { display: none; }
   .maptoggle { display: inline-flex; align-items: center; position: absolute; top: 4px; right: 10px; z-index: 1000; min-height: var(--tap); padding: 0 14px; border-radius: 999px; border: 1px solid var(--muted); background: var(--surface); color: var(--ink); font-size: .85rem; font-weight: 600; cursor: pointer; box-shadow: var(--shadow); }
   .leaflet-control-attribution { max-width: 100vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px !important; }
   .storytext { padding: 12px 16px 40vh 4px; justify-self: stretch; }
@@ -643,7 +681,8 @@ ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; f
   .story.service .storymap, .story.nbhood .storymap, .story.voyages .storymap { height: 36vh; }
   .story.service .storytext, .story.nbhood .storytext, .story.voyages .storytext { padding: 14px 16px 48px; }
   .story.service .storyhead, .story.nbhood .storyhead, .story.voyages .storyhead { padding: 8px 0 12px; }
-  .story.nbhood .yearbig, .story.voyages .yearbig, .story.villages .yearbig { display: none; }
+  .story.nbhood .yearbig, .story.voyages .yearbig, .story.villages .yearbig, .story.plats .yearbig { display: none; }
+  .plscalebadge { bottom: 66px; left: 10px; right: auto; font-size: .75rem; max-width: calc(100% - 20px); }
   .nbmapbar { top: auto; bottom: 22px; left: 10px; max-width: calc(100% - 20px); }
   .nblayers button, .nbfit { min-height: 38px; padding: 0 10px; font-size: .85rem; }
   .cols2 { grid-template-columns: 1fr; }
@@ -667,7 +706,7 @@ ol.nbstops { list-style: none; margin: 14px 0 20px; padding: 0; display: flex; f
 @media print {
   html { font-size: 11pt; }
   body { background: #fff; color: #000; }
-  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset { display: none !important; }
+  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall { display: none !important; }
   .person, .storytext, .records, .numbers, .home, .work { max-width: none; padding: 0; }
   .story { display: block; }
   .step { min-height: 0; border: 0; padding: 0 0 10pt; }

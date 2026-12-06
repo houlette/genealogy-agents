@@ -314,7 +314,7 @@ function closeMenu() { $("#top").classList.remove("open"); const mb = $("#menubt
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", service: "service", work: "work", records: "records", numbers: "numbers"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -325,12 +325,14 @@ function route() {
   if (current === "service") endService();
   if (current === "voyages" && h[0] !== "voyages") endVoyages();
   if (current === "villages" && h[0] !== "villages") endVillages();
+  if (current === "plats" && h[0] !== "plats") endPlats();
   if (current === "neighborhoods" && h[0] !== "neighborhoods") endNeighborhoods();
   if (current === "journey" && !journey) endJourney();
   if (!journey) window.scrollTo(0, 0);
   if (h[0] === "service") return showService(h[1] && P[h[1]] ? h[1] : null);
   if (h[0] === "voyages") return showVoyages(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "villages") return showVillages(decodeURIComponent(h[1] || "") || null);
+  if (h[0] === "plats") return showPlats(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "neighborhoods") return showNeighborhoods(decodeURIComponent(h[1] || "") || null, h[2] != null && h[2] !== "" ? +h[2] : null);
   if (h[0] === "work") return showWork();
   if (h[0] === "stories") return showStories();
@@ -372,6 +374,7 @@ function viewClick(ev) {
     if (current === "work") { WORK.line = ""; WORK.pick = null; WORK.ledgerN = 20; showWork(); return; }
     if (current === "voyages") { VY.allSides = false; VY.i = -1; showVoyages(null); return; }
     if (current === "villages") { VL.allClusters = false; showVillages(VL.slug); return; }
+    if (current === "plats") { LP.allSides = false; LP.i = -1; showPlats(null); return; }
     if (current === "neighborhoods") { NB.allCities = false; showNeighborhoods(NB.slug, null); return; }
     if (current === "numbers") { showNumbers(); return; }
   }
@@ -382,7 +385,7 @@ function viewClick(ev) {
       const col = box.classList.toggle("collapsed");
       mt.setAttribute("aria-expanded", String(!col));
       mt.textContent = col ? "Show map" : "Hide map";
-      if (!col) setTimeout(() => (S.map || SV.map || NB.map || VY.map || VL.map)?.invalidateSize(), 60);
+      if (!col) setTimeout(() => (S.map || SV.map || NB.map || VY.map || VL.map || LP.map)?.invalidateSize(), 60);
     }
     return;
   }
@@ -457,9 +460,9 @@ function baseTiles(map, dark) {
   L.tileLayer(url("Reference"), {maxZoom: 16}).addTo(map);
 }
 function mapSwitchHtml(mode) {
-  const hasVy = hasVoyages(), hasVl = (D?.villages || []).length > 0, hasNb = (D?.neighborhoods || []).length > 0;
-  if (!hasVy && !hasVl && !hasNb) return "";
-  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a>${hasVy ? `<a href="#/voyages" class="${mode === "voyages" ? "on" : ""}">Atlantic voyages</a>` : ""}${hasVl ? `<a href="#/villages" class="${mode === "villages" ? "on" : ""}">Ancestral villages</a>` : ""}${hasNb ? `<a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a>` : ""}</div>`;
+  const hasVy = hasVoyages(), hasVl = (D?.villages || []).length > 0, hasLp = (D?.plats || []).length > 0, hasNb = (D?.neighborhoods || []).length > 0;
+  if (!hasVy && !hasVl && !hasLp && !hasNb) return "";
+  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a>${hasVy ? `<a href="#/voyages" class="${mode === "voyages" ? "on" : ""}">Atlantic voyages</a>` : ""}${hasVl ? `<a href="#/villages" class="${mode === "villages" ? "on" : ""}">Ancestral villages</a>` : ""}${hasLp ? `<a href="#/plats" class="${mode === "plats" ? "on" : ""}">Land &amp; plats</a>` : ""}${hasNb ? `<a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a>` : ""}</div>`;
 }
 function buildJourneyShell() {
   current = "journey";
@@ -777,6 +780,7 @@ function showPerson(k) {
         ${relBtn}
         ${personVoyages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/voyages/${encodeURIComponent(v.slug)}">${v.ship ? `Voyage of the ${esc(v.ship)}` : "Atlantic crossing"}</a>`).join("")}
         ${personVillages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/villages/${encodeURIComponent(v.slug)}">${esc(v.short)} villages</a>`).join("")}
+        ${personPlats(k).slice(0, 2).map(pl => `<a class="btn ghost" href="#/plats/${encodeURIComponent(pl.slug)}">Survey plat: ${esc(pl.short || pl.title)}</a>`).join("")}
         ${personNeighborhoods(k).slice(0, 3).map(h => `<a class="btn ghost" href="#/neighborhoods/${encodeURIComponent(h.slug)}/${h.stopIdx}">Walk ${esc(h.short)}</a>`).join("")}
         ${(D.service || []).some(x => x.person === k) ? `<a class="btn ghost" href="#/service/${k}">Military service</a>` : ""}
         <button class="btn ghost" type="button" data-print>Print this page</button>
@@ -3002,6 +3006,507 @@ function endVillages() {
   VL.map = null; VL.layers = null; VL.tileGroup = null; VL.marks = []; VL.i = -1;
 }
 
+// ---------- frontier land grants, metes-and-bounds survey plats & chains of title ----------
+const LP = {map: null, obs: null, layers: null, tileGroup: null, tileMode: "topo", marks: [], items: [], reg: "", order: "chrono", allSides: false, i: -1, lockUntil: 0};
+
+function parseBearingRad(raw) {
+  if (!raw) return 0;
+  const s = String(raw).trim().toUpperCase().replace(/°/g, " ").replace(/\s+/g, " ");
+  if (s === "N" || s === "NORTH") return 0;
+  if (s === "E" || s === "EAST") return Math.PI / 2;
+  if (s === "S" || s === "SOUTH") return Math.PI;
+  if (s === "W" || s === "WEST") return 3 * Math.PI / 2;
+  if (s === "NE") return Math.PI / 4;
+  if (s === "SE") return 3 * Math.PI / 4;
+  if (s === "SW") return 5 * Math.PI / 4;
+  if (s === "NW") return 7 * Math.PI / 4;
+  const m = /^([NS])\s*([0-9]+(?:\.[0-9]+)?)\s*([EW])$/.exec(s);
+  if (!m) return 0;
+  const rad = parseFloat(m[2]) * Math.PI / 180;
+  if (m[1] === "N" && m[3] === "E") return rad;
+  if (m[1] === "S" && m[3] === "E") return Math.PI - rad;
+  if (m[1] === "S" && m[3] === "W") return Math.PI + rad;
+  return 2 * Math.PI - rad;
+}
+function platPeopleIds(pl) {
+  return [...new Set([
+    ...(pl.people || []),
+    ...(pl.transfers || []).flatMap(t => t.people || []),
+  ])];
+}
+function platsForSide(mode = SIDE, forceAll = false) {
+  const all = D?.plats || [];
+  if (!all.length) return {list: [], total: 0, filtered: false};
+  const tset = treeSetForRoots(activeRoots(mode));
+  const scored = all.map((pl, idx) => ({pl, idx, hits: platPeopleIds(pl).filter(p => tset.has(p)).length}));
+  if (forceAll) return {list: scored.sort((a, b) => (a.pl.y || 9999) - (b.pl.y || 9999) || a.idx - b.idx).map(x => x.pl), total: all.length, filtered: false};
+  const matched = scored.filter(x => x.hits > 0).sort((a, b) => (a.pl.y || 9999) - (b.pl.y || 9999) || a.idx - b.idx);
+  if (!matched.length) return {list: all, total: all.length, filtered: false};
+  return {list: matched.map(x => x.pl), total: all.length, filtered: matched.length < all.length};
+}
+function personPlats(k) {
+  const out = [];
+  for (const pl of (D?.plats || [])) {
+    if (platPeopleIds(pl).includes(k)) out.push({slug: pl.slug, short: pl.short || pl.tract_name || pl.title, title: pl.title});
+  }
+  return out;
+}
+function platRegionTag(pl) {
+  const r = pl.region || "";
+  if (/Pennsylvania/i.test(r)) return "Pennsylvania";
+  if (/North Carolina/i.test(r)) return "North Carolina";
+  if (/Germany|Sachsen/i.test(r)) return "Germany";
+  return r.split(",").pop().trim() || "Other";
+}
+function unitFeet(len, unit) {
+  if (!Number.isFinite(len)) return null;
+  if (unit === "chains") return Math.round(len * 66);
+  if (unit === "poles" || unit === "perches") return Math.round(len * 16.5);
+  if (unit === "ruthen") return Math.round(len * 15);
+  return null;
+}
+function platGeometry(pl) {
+  const cs = pl.courses || [];
+  if (cs.length < 3) return null;
+  const verts = [{x: 0, y: 0, corner: cs[0].corner || "Beginning"}];
+  const edges = [];
+  let x = 0, y = 0;
+  for (let i = 0; i < cs.length; i++) {
+    const c = cs[i];
+    const p0 = {x, y};
+    if (i === cs.length - 1 && c.close) {
+      x = 0; y = 0;
+    } else {
+      const az = parseBearingRad(c.dir), ln = +c.len || 0;
+      x += ln * Math.sin(az);
+      y += ln * Math.cos(az);
+      verts.push({x, y, corner: cs[i + 1]?.corner || ""});
+    }
+    edges.push({x1: p0.x, y1: p0.y, x2: x, y2: y, c, idx: i});
+  }
+  if (Math.hypot(x, y) > 0.05) {
+    edges.push({x1: x, y1: y, x2: 0, y2: 0, c: {dir: "Closing line", len: Math.round(Math.hypot(x, y) * 10) / 10}, idx: edges.length});
+  }
+  const xs = verts.map(v => v.x), ys = verts.map(v => v.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  return {verts, edges, minX, maxX, minY, maxY, spanX: Math.max(1, maxX - minX), spanY: Math.max(1, maxY - minY), cx, cy};
+}
+function shortCornerLabel(s) {
+  if (!s) return "";
+  return String(s).replace(/\s*\([^)]*\)/g, "").replace(/\b(?:in|on|at|by|next)\s+.*$/i, "").trim().slice(0, 24);
+}
+function surveyPlatSvg(pl, mini = false) {
+  const g = platGeometry(pl);
+  if (!g) return "";
+  if (mini) {
+    const W = 112, H = 88, pad = 10;
+    const sc = Math.min((W - 2 * pad) / g.spanX, (H - 2 * pad) / g.spanY);
+    const sx = x => W / 2 + (x - g.cx) * sc, sy = y => H / 2 - (y - g.cy) * sc;
+    const polyPts = g.verts.map(v => `${sx(v.x).toFixed(1)},${sy(v.y).toFixed(1)}`).join(" ");
+    const segs = g.edges.map(e => `<line x1="${sx(e.x1).toFixed(1)}" y1="${sy(e.y1).toFixed(1)}" x2="${sx(e.x2).toFixed(1)}" y2="${sy(e.y2).toFixed(1)}" stroke="${e.c.water ? "#2f6f9f" : "var(--accent)"}" stroke-width="${e.c.water ? 2.4 : 1.8}" stroke-linecap="round"></line>`).join("");
+    return `<svg class="plmini" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polygon points="${polyPts}" fill="rgba(181,86,47,0.12)" stroke="none"></polygon>${segs}<circle cx="${sx(0).toFixed(1)}" cy="${sy(0).toFixed(1)}" r="2.8" fill="var(--accent)"></circle></svg>`;
+  }
+  const W = 540, H = 330, padX = 86, padY = 42;
+  const sc = Math.min((W - 2 * padX) / g.spanX, (H - 2 * padY) / g.spanY);
+  const sx = x => W / 2 + (x - g.cx) * sc, sy = y => H / 2 - (y - g.cy) * sc;
+  const polyPts = g.verts.map(v => `${sx(v.x).toFixed(1)},${sy(v.y).toFixed(1)}`).join(" ");
+  const segs = g.edges.map(e => {
+    const ft = unitFeet(+e.c.len, pl.unit);
+    const tipTxt = `Course ${e.idx + 1}: ${e.c.dir || ""} · ${e.c.len || ""} ${pl.unit || ""}${ft ? ` (${ft.toLocaleString()} ft)` : ""}${e.c.by ? " · " + e.c.by : ""}`;
+    return `<line x1="${sx(e.x1).toFixed(1)}" y1="${sy(e.y1).toFixed(1)}" x2="${sx(e.x2).toFixed(1)}" y2="${sy(e.y2).toFixed(1)}" stroke="${e.c.water ? "#2f6f9f" : "var(--accent)"}" stroke-width="${e.c.water ? 3.2 : 2.3}" ${e.c.water ? "" : ""} stroke-linecap="round"><title>${esc(tipTxt)}</title></line>`;
+  }).join("");
+
+  // Find widest open spot inside polygon (pole of inaccessibility) for interior tract title
+  const scrVerts = g.verts.map(v => [sx(v.x), sy(v.y)]);
+  const scrEdges = g.edges.map(e => [sx(e.x1), sy(e.y1), sx(e.x2), sy(e.y2)]);
+  const ptInPoly = (px, py) => {
+    let ins = false;
+    for (let i = 0, j = scrVerts.length - 1; i < scrVerts.length; j = i++) {
+      const [xi, yi] = scrVerts[i], [xj, yj] = scrVerts[j];
+      if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-9) + xi)) ins = !ins;
+    }
+    return ins;
+  };
+  const segClear = (px, py) => {
+    let m = Infinity;
+    for (const [x1, y1, x2, y2] of scrEdges) {
+      const dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l2)) : 0;
+      const qx = x1 + t * dx, qy = y1 + t * dy;
+      const d = Math.hypot((px - qx) * 0.52, py - qy);
+      if (d < m) m = d;
+    }
+    return m;
+  };
+  let bestX = W / 2, bestY = H / 2, bestClear = ptInPoly(W / 2, H / 2) ? segClear(W / 2, H / 2) : -1;
+  for (let gx = padX - 10; gx <= W - padX + 10; gx += 16) {
+    for (let gy = padY; gy <= H - padY; gy += 14) {
+      if (!ptInPoly(gx, gy)) continue;
+      const c = segClear(gx, gy);
+      if (c > bestClear) { bestClear = c; bestX = gx; bestY = gy; }
+    }
+  }
+  const intName = pl.tract_name || pl.short || "";
+  const intAcres = pl.acres ? pl.acres + (pl.unit === "ruthen" ? " Acker" : " acres") : "";
+  const intHalfW = Math.max(54, intName.length * 4.4 + 10);
+  const topLeftTitle = bestClear < 20;
+
+  // Place non-overlapping corner witness-tree labels radially outward from the tract center
+  const hasWater = g.edges.some(e => e.c.water);
+  const placedBoxes = [
+    {x1: W - 56, y1: 6, x2: W - 6, y2: 64},                // reserve compass rose box
+    {x1: W - 150, y1: H - 34, x2: W - 6, y2: H},           // reserve scale bar box
+    topLeftTitle
+      ? {x1: 10, y1: 6, x2: Math.min(W - 64, 18 + intHalfW * 2), y2: 44}
+      : {x1: bestX - intHalfW, y1: bestY - 19, x2: bestX + intHalfW, y2: bestY + 20},
+  ];
+  if (hasWater) placedBoxes.push({x1: 8, y1: H - 28, x2: 148, y2: H});
+  for (const [vx, vy] of scrVerts) placedBoxes.push({x1: vx - 6, y1: vy - 6, x2: vx + 6, y2: vy + 6});
+
+  const cornerMarks = g.verts.map((v, idx) => {
+    const px = sx(v.x), py = sy(v.y);
+    const dx = px - W / 2, dy = py - H / 2, d = Math.hypot(dx, dy) || 1;
+    const ux = dx / d, uy = dy / d;
+    const lab = shortCornerLabel(v.corner);
+    let labelSvg = "";
+    if (lab) {
+      const lx = px + ux * 13, ly = py + uy * 12 + 4;
+      const anchor = Math.abs(ux) < 0.28 ? "middle" : ux > 0 ? "start" : "end";
+      const estW = lab.length * 6.5 + 6, estH = 15;
+      const bx1 = anchor === "start" ? lx : anchor === "end" ? lx - estW : lx - estW / 2;
+      const bx2 = bx1 + estW, by1 = ly - 12, by2 = by1 + estH;
+      const inBounds = bx1 >= 6 && bx2 <= W - 6 && by1 >= 6 && by2 <= H - 8;
+      const collides = placedBoxes.some(b => bx1 < b.x2 && bx2 > b.x1 && by1 < b.y2 && by2 > b.y1);
+      if (inBounds && !collides) {
+        placedBoxes.push({x1: bx1 - 3, y1: by1 - 2, x2: bx2 + 3, y2: by2 + 2});
+        labelSvg = `<text class="plcornerlab" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}">${esc(lab)}</text>`;
+      }
+    }
+    const dot = idx === 0
+      ? `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="6.5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"></circle><circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3" fill="var(--accent)"><title>Beginning corner: ${esc(v.corner || "Start")}</title></circle>`
+      : `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.6" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.8"><title>Corner ${idx + 1}: ${esc(v.corner || "")}</title></circle>`;
+    return `<g>${dot}${labelSvg}</g>`;
+  }).join("");
+
+  // Scale bar
+  const niceSteps = [10, 20, 25, 40, 50, 80, 100];
+  const targetUnits = 84 / sc;
+  const barU = niceSteps.reduce((a, b) => Math.abs(b - targetUnits) < Math.abs(a - targetUnits) ? b : a, 20);
+  const barPx = Math.min(130, Math.max(32, barU * sc));
+  const barFt = unitFeet(barU, pl.unit);
+  const unitShort = pl.unit === "chains" ? "ch" : pl.unit === "ruthen" ? "R." : "ps";
+  const barLabel = `${barU} ${unitShort}${barFt ? ` (${barFt.toLocaleString()} ft)` : ""}`;
+
+  return `<svg class="plsvg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Survey plat of ${esc(pl.tract_name || pl.title)}">
+    <polygon points="${polyPts}" fill="rgba(181,86,47,0.09)" stroke="none"></polygon>
+    ${segs}
+    <g class="plintlabel" pointer-events="none">
+      ${topLeftTitle
+        ? `<text x="14" y="21" text-anchor="start" class="plintname">${esc(intName)}</text><text x="14" y="37" text-anchor="start" class="plintacres">${esc(intAcres)}</text>`
+        : `<text x="${bestX.toFixed(0)}" y="${(bestY - 4).toFixed(0)}" text-anchor="middle" class="plintname">${esc(intName)}</text><text x="${bestX.toFixed(0)}" y="${(bestY + 13).toFixed(0)}" text-anchor="middle" class="plintacres">${esc(intAcres)}</text>`}
+    </g>
+    ${cornerMarks}
+    <g class="plcompass" transform="translate(${W - 28}, 34)" aria-hidden="true">
+      <line x1="0" y1="14" x2="0" y2="-12" stroke="var(--muted)" stroke-width="1.5"></line>
+      <polygon points="0,-16 -4,-6 0,-9 4,-6" fill="var(--ink)"></polygon>
+      <text x="0" y="-19" text-anchor="middle">N</text>
+    </g>
+    <g class="plscale" transform="translate(${W - 16 - barPx}, ${H - 14})" aria-hidden="true">
+      <line x1="0" y1="0" x2="${barPx.toFixed(1)}" y2="0" stroke="var(--muted)" stroke-width="2"></line>
+      <line x1="0" y1="-4" x2="0" y2="4" stroke="var(--muted)" stroke-width="1.5"></line>
+      <line x1="${barPx.toFixed(1)}" y1="-4" x2="${barPx.toFixed(1)}" y2="4" stroke="var(--muted)" stroke-width="1.5"></line>
+      <text x="${(barPx / 2).toFixed(1)}" y="-6" text-anchor="middle">${esc(barLabel)}</text>
+    </g>
+    ${hasWater ? `<g class="plwaterkey" transform="translate(14, ${H - 14})" aria-hidden="true"><line x1="0" y1="-4" x2="18" y2="-4" stroke="#2f6f9f" stroke-width="3" stroke-linecap="round"></line><text x="23" y="0">Creek / river line</text></g>` : ""}
+  </svg>`;
+}
+function platGeoLatLngs(pl) {
+  if (pl.lat == null || pl.lon == null) return null;
+  const g = platGeometry(pl);
+  if (!g) return null;
+  const uMeters = pl.unit === "chains" ? 20.1168 : pl.unit === "ruthen" ? 4.53 : 5.0292;
+  const cosLat = Math.cos(pl.lat * Math.PI / 180) || 0.8;
+  return g.verts.map(v => {
+    const dxM = (v.x - g.cx) * uMeters, dyM = (v.y - g.cy) * uMeters;
+    return [pl.lat + dyM / 111320, pl.lon + dxM / (111320 * cosLat)];
+  });
+}
+function setLpTiles() {
+  if (!LP.map) return;
+  $("#plmap")?.parentElement?.classList.toggle("aerial", LP.tileMode === "aerial");
+  if (LP.tileGroup) LP.map.removeLayer(LP.tileGroup);
+  LP.tileGroup = L.layerGroup().addTo(LP.map);
+  if (LP.tileMode === "aerial") {
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+      maxZoom: 19, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics"
+    }).addTo(LP.tileGroup);
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {maxZoom: 19}).addTo(LP.tileGroup);
+  } else {
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}", {
+      maxZoom: 19, attribution: "Tiles &copy; Esri, HERE, Garmin, USGS, &copy; OpenStreetMap contributors"
+    }).addTo(LP.tileGroup);
+  }
+  LP.tileGroup.eachLayer(l => l.bringToBack && l.bringToBack());
+  const pCol = LP.tileMode === "aerial" ? "#f6b756" : css("--accent");
+  (LP.marks || []).forEach((mk, idx) => {
+    if (!mk?.poly) return;
+    const on = LP.i === idx;
+    mk.poly.setStyle({color: pCol, fillColor: pCol, weight: on ? 3.2 : (LP.i < 0 ? 2.2 : 1.8), opacity: on ? 0.98 : (LP.i < 0 ? 0.85 : 0.55), fillOpacity: on ? 0.24 : (LP.i < 0 ? 0.16 : 0.10)});
+  });
+}
+function showPlats(slug) {
+  endPlats(); current = "plats"; stop();
+  if (slug) {
+    const target = (D?.plats || []).find(x => x.slug === slug);
+    if (target) {
+      const ownHits = platsForSide("own").list.some(x => x.slug === slug);
+      const spHits = platsForSide("spouse").list.some(x => x.slug === slug);
+      if (!ownHits && spHits && SIDE === "own") SIDE = "spouse";
+      else if (!ownHits && !spHits) LP.allSides = true;
+      LP.reg = "";
+    }
+  }
+  const {list: sideList, total: totalAll, filtered: sideFiltered} = platsForSide(SIDE, LP.allSides);
+  const regCounts = {};
+  sideList.forEach(pl => { const r = platRegionTag(pl); regCounts[r] = (regCounts[r] || 0) + 1; });
+  let vis = sideList.filter(pl => !LP.reg || platRegionTag(pl) === LP.reg);
+  if (LP.order === "acres") vis = [...vis].sort((a, b) => (b.acres || 0) - (a.acres || 0));
+  else vis = [...vis].sort((a, b) => (a.y || 9999) - (b.y || 9999));
+  LP.items = vis;
+
+  const totalAcres = Math.round(sideList.reduce((s, p) => s + (p.unit === "ruthen" ? 0 : (p.acres || 0)), 0));
+  const totalTransfers = sideList.reduce((s, p) => s + (p.transfers || []).length, 0);
+  const unitNote = u => u === "chains" ? "1 Gunter's chain = 66 ft (4 poles); 10 sq. chains = 1 acre" : u === "ruthen" ? "Thuringian Acker & Ruthen (ducal meadow measure)" : "1 pole (perch) = 16.5 ft; 160 sq. perches = 1 acre";
+
+  $("#view").innerHTML = `<div class="story nbhood voyages plats">
+    <div class="storytext nbtext vytext pltext">
+      <header class="storyhead nbhead vyhead plhead">
+        <div class="nbtopbar vytopbar">${mapSwitchHtml("plats")}${sideSwitchHtml()}</div>
+        <h1>Frontier land grants &amp; survey plats</h1>
+        <p>Before rectangular grids, frontier surveyors walked boundaries with a magnetic compass and a 66-foot iron chain, blazing witness trees (White Oak, Hickory, Black Jack, Sugar Tree) at each corner. Each diagram below is drawn to scale from the courses in our saved warrants, patents, and deeds, and projected at true acreage scale onto the modern map.</p>
+        <div class="vystats">
+          <div class="vystat"><b>${sideList.length}</b><span>surveyed homesteads</span></div>
+          <div class="vystat"><b>${totalAcres.toLocaleString()}</b><span>frontier acres mapped</span></div>
+          <div class="vystat"><b>${totalTransfers}</b><span>recorded title steps</span></div>
+        </div>
+      </header>
+
+      <div class="vycontrols plcontrols">
+        <div class="chips plregs" role="group" aria-label="Filter by region">
+          <button type="button" data-plreg="" aria-pressed="${String(!LP.reg)}">All regions (${sideList.length})</button>
+          ${Object.entries(regCounts).map(([r, n]) => `<button type="button" data-plreg="${esc(r)}" aria-pressed="${String(LP.reg === r)}">${esc(r)} (${n})</button>`).join("")}
+        </div>
+        <div class="vyrow2">
+          <div class="treeswitch vyorder plorder" role="group" aria-label="Sort order">
+            <button type="button" data-plord="chrono" class="${LP.order === "chrono" ? "on" : ""}">Earliest survey</button>
+            <button type="button" data-plord="acres" class="${LP.order === "acres" ? "on" : ""}">Largest acreage</button>
+          </div>
+        </div>
+      </div>
+
+      <ol class="nbstops vylane pllane">${vis.map((pl, i) => {
+        const placed = pl.lat != null && pl.lon != null;
+        const who = (pl.people || []).filter(known);
+        const football = pl.acres && pl.unit !== "ruthen" ? Math.round(pl.acres * 0.757) : 0;
+        const sqMi = pl.acres && pl.unit !== "ruthen" ? (pl.acres / 640).toFixed(2) : "";
+        const mapQ = placed ? encodeURIComponent(`${pl.lat},${pl.lon}`) : "";
+        return `<li class="nbstop vycard plcard${placed ? " placed" : ""}" data-i="${i}" data-slug="${esc(pl.slug)}">
+          <div class="vycardtop">
+            <span class="vydate">${esc(pl.span || pl.y || "")} · ${esc(pl.creek || "")}</span>
+            <span class="vltiebadge" style="--tc:var(--accent)"><i></i>${esc(pl.acres_label || (pl.acres + " acres"))}</span>
+          </div>
+          <h2>${esc(pl.title)}</h2>
+          <div class="nbaddr">${esc(pl.region || "")}</div>
+          ${who.length ? `<div class="nbwho">${who.map(k => {
+            const rl = relLabel(k);
+            const rlCap = rl ? rl[0].toUpperCase() + rl.slice(1) : "";
+            return `<a class="nbperson" href="#/p/${k}"><b>${esc(P[k].n)}</b>${rlCap ? `<span>${esc(rlCap)}</span>` : ""}</a>`;
+          }).join("")}</div>` : ""}
+
+          <div class="plplatbox">
+            ${surveyPlatSvg(pl, false)}
+            <div class="plmeta">
+              <span>${esc(unitNote(pl.unit))}</span>
+              ${football >= 5 ? `<span>· ~${football.toLocaleString()} football fields (${sqMi} sq. mi.)</span>` : ""}
+            </div>
+            ${pl.schematic_note ? `<p class="hint" style="margin:6px 0 0">${esc(pl.schematic_note)}</p>` : ""}
+            ${pl.split_note ? `<p class="plsplit">${esc(pl.split_note)}</p>` : ""}
+            ${(pl.courses || []).length ? `<details class="srcnote plcourses"><summary>Read all ${pl.courses.length} surveyor's calls &amp; witness trees</summary>
+              <ol class="plcalls">${pl.courses.map(c => {
+                const ft = unitFeet(+c.len, pl.unit);
+                return `<li><b>${esc(c.dir)} · ${esc(c.len)} ${esc(pl.unit)}</b>${ft ? ` <span class="hint">(${ft.toLocaleString()} ft)</span>` : ""}${c.corner ? ` · corner: <em>${esc(c.corner)}</em>` : ""}${c.by ? ` · along ${esc(c.by)}` : ""}</li>`;
+              }).join("")}</ol></details>` : ""}
+          </div>
+
+          <p class="nbbody">${esc(pl.summary || "")}</p>
+          ${pl.surveyor || (pl.chain_carriers || []).length ? `<p class="vycomp">${pl.surveyor ? `<b>Surveyor:</b> ${esc(pl.surveyor)}` : ""}${pl.surveyor && (pl.chain_carriers || []).length ? " · " : ""}${(pl.chain_carriers || []).length ? `<b>Sworn chain-carriers:</b> ${esc(pl.chain_carriers.join(", "))}` : ""}</p>` : ""}
+          ${(pl.neighbors || []).length ? `<p class="vycomp"><b>Adjoining neighbors:</b> ${esc(pl.neighbors.join(" · "))}</p>` : ""}
+
+          ${(pl.transfers || []).length ? `<div class="plchainwrap">
+            <h3 class="plchainh">Chain of title across generations (${pl.transfers.length})</h3>
+            <ol class="plchain">${pl.transfers.map(tr => {
+              const tWho = (tr.people || []).filter(known);
+              return `<li>
+                <div class="plchaintop"><b>${esc(tr.date)}</b><span class="wtag">${esc(tr.kind)}</span>${tr.acres ? `<span class="wtag">${esc(tr.acres)}</span>` : ""}</div>
+                <div class="plchainsum">${esc(tr.summary)}</div>
+                ${tWho.length ? `<div class="plchainwho">${tWho.map(k => `<a href="#/p/${k}">${esc(P[k].n)}</a>`).join(" · ")}</div>` : ""}
+              </li>`;
+            }).join("")}</ol>
+          </div>` : ""}
+
+          <div class="nblinks">
+            ${(pl.ext_links || []).map(lk => `<a class="btn ghost nbsv" href="${esc(lk.url)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`).join("")}
+            ${placed ? `<a class="btn ghost nbsv" href="https://www.google.com/maps/search/?api=1&query=${mapQ}" target="_blank" rel="noopener">Open creek on Google Maps &#8599;</a>` : ""}
+          </div>
+          ${pl.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(pl.src)}</p></details>` : ""}
+        </li>`;
+      }).join("")}</ol>
+
+      ${sideFiltered ? `<p style="margin-top:16px"><button type="button" class="btn ghost" id="plallsides">Show all ${totalAll} tracts across both sides of the family</button></p>` : ""}
+      <p class="foot">Tap any tract card or polygon on the map to zoom to its true-scale footprint along the creek, then switch to Aerial photo to compare its acreage with today's landscape.</p>
+    </div>
+    <div class="storymap nbmap vymap plmap">
+      <button class="maptoggle" type="button" data-maptoggle aria-expanded="true">Hide map</button>
+      <div class="nbmapbar vymapbar">
+        <div class="treeswitch nblayers" role="group" aria-label="Map style">
+          <button type="button" data-pllayer="topo" class="${LP.tileMode === "topo" ? "on" : ""}">Topo &amp; roads</button>
+          <button type="button" data-pllayer="aerial" class="${LP.tileMode === "aerial" ? "on" : ""}">Aerial photo</button>
+        </div>
+        <button type="button" class="btn ghost nbfit" id="plfit">All tracts</button>
+      </div>
+      <div class="map" id="plmap"></div>
+      <div class="plscalebadge" id="plscalebadge" hidden>Approximate creek position · true survey scale &amp; shape</div>
+      <div class="yearbig" id="plyear"></div>
+    </div>
+  </div>`;
+
+  LP.map = L.map("plmap", {zoomControl: true, scrollWheelZoom: false});
+  setLpTiles();
+  LP.layers = L.layerGroup().addTo(LP.map);
+  LP.marks = [];
+
+  const allPts = [];
+  vis.forEach((pl, i) => {
+    if (pl.lat == null || pl.lon == null) return;
+    const ll = [pl.lat, pl.lon];
+    allPts.push(ll);
+    const polyLLs = platGeoLatLngs(pl);
+    let poly = null;
+    if (polyLLs && polyLLs.length >= 3) {
+      const pCol = LP.tileMode === "aerial" ? "#f6b756" : css("--accent");
+      poly = L.polygon(polyLLs, {
+        color: pCol, weight: 2.2, opacity: 0.85, fillColor: pCol, fillOpacity: 0.16
+      }).bindTooltip(`<b>${esc(pl.tract_name || pl.short || pl.title)}</b> (${esc(pl.acres)} ${pl.unit === "ruthen" ? "Acker" : "acres"})`, {sticky: true}).addTo(LP.layers);
+      poly.on("click", () => plFocus(i, true, true));
+    }
+    const icon = L.divIcon({
+      className: "nbpinwrap",
+      html: `<div class="nbpin pl-pin${LP.i === i ? " on" : ""}" data-pini="${i}">${i + 1}</div>`,
+      iconSize: [30, 30], iconAnchor: [15, 15],
+    });
+    const m = L.marker(ll, {icon, zIndexOffset: LP.i === i ? 1000 : 100})
+      .bindTooltip(`${i + 1}. ${esc(pl.short || pl.title)} · ${esc(pl.acres_label || (pl.acres + "a"))}`, {direction: "top", offset: [0, -14]})
+      .addTo(LP.layers);
+    m.on("click", () => plFocus(i, true, true));
+    LP.marks[i] = {m, poly, polyLLs, ll, pl};
+  });
+
+  const fitAll = animate => {
+    const b = allPts.length >= 2 ? L.latLngBounds(allPts) : allPts.length === 1 ? L.latLngBounds([allPts[0], allPts[0]]) : L.latLngBounds([[34, -84], [43, -75]]);
+    if (animate) LP.map.flyToBounds(b, {padding: [42, 42], maxZoom: 11, duration: 0.9});
+    else LP.map.fitBounds(b, {padding: [42, 42], maxZoom: 11});
+  };
+  fitAll(false);
+
+  document.querySelectorAll(".nbmapbar [data-pllayer]").forEach(b => b.addEventListener("click", () => {
+    LP.tileMode = b.dataset.pllayer;
+    document.querySelectorAll(".nbmapbar [data-pllayer]").forEach(x => x.classList.toggle("on", x.dataset.pllayer === LP.tileMode));
+    setLpTiles();
+  }));
+  $("#plfit")?.addEventListener("click", () => {
+    LP.i = -1;
+    document.querySelectorAll(".pllane .plcard").forEach(li => li.classList.remove("on"));
+    LP.marks.forEach(mk => {
+      mk?.m.getElement()?.querySelector(".nbpin")?.classList.remove("on");
+      mk?.poly?.setStyle({weight: 2.2, fillOpacity: 0.16});
+    });
+    const bEl = $("#plscalebadge"); if (bEl) bEl.hidden = true;
+    const yEl = $("#plyear"); if (yEl) yEl.textContent = "";
+    fitAll(true);
+  });
+  document.querySelectorAll(".plregs [data-plreg]").forEach(b => b.addEventListener("click", () => {
+    LP.reg = LP.reg === b.dataset.plreg ? "" : b.dataset.plreg;
+    LP.i = -1;
+    showPlats(null);
+  }));
+  document.querySelectorAll(".plorder [data-plord]").forEach(b => b.addEventListener("click", () => {
+    LP.order = b.dataset.plord;
+    LP.i = -1;
+    showPlats(null);
+  }));
+  $("#plallsides")?.addEventListener("click", () => { LP.allSides = true; showPlats(null); });
+
+  document.querySelectorAll(".pllane .plcard").forEach(li => li.addEventListener("click", ev => {
+    if (ev.target.closest("a, button, summary, details, [data-img]")) return;
+    plFocus(+li.dataset.i, false, true);
+  }));
+
+  LP.obs = new IntersectionObserver(es => es.forEach(e => {
+    if (Date.now() < LP.lockUntil) return;
+    if (e.isIntersecting) {
+      const idx = +e.target.dataset.i;
+      if (idx !== LP.i) plFocus(idx, false, false);
+    }
+  }), {rootMargin: "-32% 0px -52% 0px"});
+  document.querySelectorAll(".pllane .plcard.placed").forEach(li => LP.obs.observe(li));
+
+  if (slug) {
+    const targetIdx = vis.findIndex(p => p.slug === slug);
+    if (targetIdx >= 0) {
+      LP.lockUntil = Date.now() + 1200;
+      setTimeout(() => plFocus(targetIdx, true, true), 60);
+    }
+  }
+}
+function plFocus(i, scroll, zoomTo) {
+  if (zoomTo) LP.lockUntil = Date.now() + 1000;
+  LP.i = i;
+  document.querySelectorAll(".pllane .plcard").forEach(li => li.classList.toggle("on", +li.dataset.i === i));
+  const pCol = LP.tileMode === "aerial" ? "#f6b756" : css("--accent");
+  LP.marks.forEach((mk, idx) => {
+    if (!mk) return;
+    const on = idx === i;
+    mk.m.setZIndexOffset(on ? 1000 : 100);
+    mk.m.getElement()?.querySelector(".nbpin")?.classList.toggle("on", on);
+    if (mk.poly) {
+      mk.poly.setStyle({color: pCol, fillColor: pCol, weight: on ? 3.2 : 1.8, opacity: on ? 0.98 : 0.55, fillOpacity: on ? 0.24 : 0.10});
+      if (on) mk.poly.bringToFront();
+    }
+  });
+  const mk = LP.marks[i];
+  if (mk && LP.map) {
+    if (zoomTo) {
+      if (mk.polyLLs && mk.polyLLs.length >= 3) {
+        LP.map.flyToBounds(L.latLngBounds(mk.polyLLs), {padding: [64, 64], maxZoom: 15, duration: 1.0});
+      } else {
+        LP.map.flyTo(mk.ll, 14, {duration: 1.0});
+      }
+    }
+    mk.m.openTooltip();
+    const bEl = $("#plscalebadge"); if (bEl) bEl.hidden = false;
+  }
+  const y = LP.items[i]?.y;
+  const yEl = $("#plyear");
+  if (yEl) yEl.textContent = y ? Math.floor(y) : "";
+  if (scroll) document.querySelector(`.pllane .plcard[data-i="${i}"]`)?.scrollIntoView({behavior: "smooth", block: "center"});
+}
+function endPlats() {
+  if (LP.obs) LP.obs.disconnect();
+  if (LP.map) LP.map.remove();
+  LP.obs = null; LP.map = null; LP.layers = null; LP.tileGroup = null; LP.marks = []; LP.i = -1;
+}
+
 // ---------- numbers (stage 5): statistics and repeated names ----------
 const NAME_FORMS = {
   louis: "Louis", lewis: "Louis", ludwig: "Louis", ludovicus: "Louis", john: "John", johann: "John", johannes: "John", jean: "John", jan: "John",
@@ -3843,8 +4348,31 @@ function showWork() {
       (valHtml || `<p class="sub">Fewer than two estate valuations match this filter.</p>`) +
       (wagesRents.length ? `<div class="wwages">${wagesRents.map(w => `<div class="wwage"><b>$${w.amt.toLocaleString()}</b> <span class="hint">${w.kind === "rent" ? "/ mo rent" : "annual wages"} (${w.yr})</span><br><a href="#/p/${w.k}">${esc(P[w.k].n)}</a>${w.extra ? ` <span class="hint">· ${esc(w.extra)}</span>` : ""}</div>`).join("")}</div>` : "")) : ""}
 
-    ${ledgerAll.length ? sec("Land, wills, tenure & titles",
+    ${ledgerAll.length || (D.plats || []).length ? sec("Land, wills, tenure & titles",
       "Deeds, land patents, probate records, home ownership or tenancy, and European titles recorded in the tree.",
+      (() => {
+        const wPlats = (D.plats || [])
+          .filter(pl => platPeopleIds(pl).some(k => treeSet.has(k)) && (!WORK.region || platPeopleIds(pl).some(k => birthCountry(k) === WORK.region) || (regionKey(pl.region) === WORK.region)))
+          .sort((a, b) => (b.acres || 0) - (a.acres || 0));
+        if (!wPlats.length) return "";
+        return `<div class="wplats">
+          <div class="wplatshead">
+            <div><b>Surveyed frontier homesteads &amp; land plats (${wPlats.length})</b><span class="hint"> · Drawn to scale from original metes-and-bounds surveys and chains of title</span></div>
+            <a class="btn ghost wplatall" href="#/plats">Explore all ${wPlats.length} on the map &rsaquo;</a>
+          </div>
+          <div class="wplatgrid">${wPlats.slice(0, 4).map(pl => {
+            const acShort = pl.acres ? `${pl.acres} ${pl.unit === "ruthen" ? "Acker" : "acres"}` : (pl.acres_label || "");
+            return `<a class="wplatcard" href="#/plats/${encodeURIComponent(pl.slug)}">
+              ${surveyPlatSvg(pl, true)}
+              <div>
+                <div class="k">${esc(pl.span || pl.y || "")}${acShort ? ` · ${esc(acShort)}` : ""}</div>
+                <b>${esc(pl.short || pl.title)}</b>
+                <div class="hint">${esc(pl.creek || pl.region || "")}</div>
+              </div>
+            </a>`;
+          }).join("")}</div>
+        </div>`;
+      })() +
       (Object.keys(tenureCounts).length ? `<div class="legendrow" style="margin:0 0 12px">${Object.entries(tenureCounts).map(([t, n]) => `<span class="wtag">${esc(t)}: ${n}</span>`).join("")}</div>` : "") +
       `<div class="chips" role="group" aria-label="Kind of property record">
         <button type="button" data-led="" aria-pressed="${!WORK.ledger}">All (${ledgerAll.length})</button>
@@ -3852,7 +4380,8 @@ function showWork() {
       </div>
       <ul class="wledger">${ledgerFiltered.slice(0, WORK.ledgerN).map(l => {
         const ytxt = l.yr ? (l.yrEnd ? `${l.yr}–${l.yrEnd}` : l.estYr ? `~${l.yr}` : String(l.yr)) : "?";
-        return `<li><div class="wrow"><span class="yr">${esc(ytxt)}</span><a href="#/p/${l.k}">${esc(P[l.k].n)}</a>${l.badges.map(b => `<span class="wtag">${esc(b)}</span>`).join("")}${l.pl ? `<span class="hint">${esc(l.pl)}</span>` : ""}</div>${l.summary ? `<div class="sum">${esc(l.summary)}</div>` : ""}</li>`;
+        const plHit = (l.kind === "land" || l.kind === "will") ? personPlats(l.k)[0] : null;
+        return `<li><div class="wrow"><span class="yr">${esc(ytxt)}</span><a href="#/p/${l.k}">${esc(P[l.k].n)}</a>${l.badges.map(b => `<span class="wtag">${esc(b)}</span>`).join("")}${plHit ? `<a class="wtag wplatlink" href="#/plats/${encodeURIComponent(plHit.slug)}">Survey plat &rsaquo;</a>` : ""}${l.pl ? `<span class="hint">${esc(l.pl)}</span>` : ""}</div>${l.summary ? `<div class="sum">${esc(l.summary)}</div>` : ""}</li>`;
       }).join("")}</ul>
       ${ledgerFiltered.length > WORK.ledgerN ? `<div class="morerow"><button type="button" class="btn ghost" id="wmoreled">Show more (${ledgerFiltered.length - WORK.ledgerN} left)</button></div>` : ""}`) : ""}
 
@@ -4117,6 +4646,7 @@ function showHome() {
       <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
       ${hasVoyages() ? `<a class="tile2" href="#/voyages"><b>Across the Atlantic</b><span>Ships, ports, and passenger lists for the ancestors who crossed from Europe.</span></a>` : ""}
       ${(D.villages || []).length ? `<a class="tile2" href="#/villages"><b>Ancestral villages</b><span>Neighboring parishes where our families stood as godparents, witnesses, and neighbors before marrying.</span></a>` : ""}
+      ${(D.plats || []).length ? `<a class="tile2" href="#/plats"><b>Land &amp; plats</b><span>${(D.plats || []).length} frontier land grants, metes-and-bounds survey plats, and chains of title.</span></a>` : ""}
       ${(D.neighborhoods || []).length ? `<a class="tile2" href="#/neighborhoods"><b>Old neighborhoods</b><span>Walk the streets, churches, and workplaces of ${(D.neighborhoods || []).length} family cities.</span></a>` : ""}
       <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people and see the link between them.</span></a>
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>

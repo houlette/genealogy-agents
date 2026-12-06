@@ -33,6 +33,7 @@ To look at the result before any server exists, run the sign-in app locally (`fa
 | `site-src/neighborhoods.json` | the project | street-level historical neighborhood tours |
 | `site-src/voyages.json` | the project | transatlantic and ocean immigrant crossings |
 | `site-src/villages.json` | the project | ancestral village clusters and godparent, witness, or neighbor ties |
+| `site-src/plats.json` | the project | frontier land grants, metes-and-bounds survey plats, and chains of title |
 
 The project files start as templates from the framework and then belong to the project; `tools/framework_sync.py` never overwrites them. Each one's `_note` says what its fields mean.
 
