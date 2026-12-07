@@ -1565,6 +1565,108 @@ class FrontEndTests(unittest.TestCase):
         self.assertFalse(any("Passed away" in e["text"] for e in out["snap1824"]["events"]))
         self.assertEqual(out["histTitles"], ["Second World War"])
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_spouse_side_toggle_across_all_features(self):
+        out = self.run_app("""
+          P = {
+            I1: {n: "Alex", lv: 1, by: 1985, sx: "M", famc: ["F1"], fams: ["F10"]},
+            I2: {n: "Pat", lv: 1, by: 1986, sx: "F", famc: ["F2"], fams: ["F10"]},
+            I3: {n: "Child", lv: 1, by: 2015, sx: "M", famc: ["F10"], fams: []},
+            I10: {
+              n: "Own Ancestor", sn: "Adler", sx: "M", by: 1850, dy: 1920, famc: [], fams: ["F1"],
+              ev: [
+                {t: "Born", d: "1850", y: 1850, pl: "Bremen", pk: "Bremen, Germany", tx: ""},
+                {t: "Immigrated", d: "1872", y: 1872, pl: "Baltimore, Maryland", pk: "Baltimore, Maryland, USA", tx: ""},
+                {t: "Died", d: "1920", y: 1920, pl: "Ohio", pk: "Ohio, USA", tx: ""},
+              ],
+            },
+            I20: {
+              n: "Spouse Ancestor", sn: "Berg", sx: "F", by: 1855, dy: 1930, famc: [], fams: ["F2"],
+              ev: [
+                {t: "Born", d: "1855", y: 1855, pl: "Devon, England", pk: "Devon, England", tx: ""},
+                {t: "Lived", d: "1880", y: 1880, pl: "Spokane, Washington", pk: "Spokane, Washington", tx: ""},
+                {t: "Died", d: "1930", y: 1930, pl: "Oregon", pk: "Oregon", tx: ""},
+              ],
+            },
+            I99: {n: "Solo Reader", lv: 1, sx: "F", famc: [], fams: []},
+          };
+          F = {
+            F1: {h: "I10", w: null, c: ["I1"], ev: []},
+            F2: {h: null, w: "I20", c: ["I2"], ev: []},
+            F10: {h: "I1", w: "I2", c: ["I3"], ev: []},
+          };
+          IMG = {
+            k1: {yr: 1880, people: ["I10"], file: "a.jpg", title: "Own doc", cite: "c"},
+            k2: {yr: 1890, people: ["I20"], file: "b.jpg", title: "Spouse doc", cite: "c"},
+          };
+          PL = {}; H = []; LINES = [];
+          D = {
+            root: "I3",
+            people: P, fams: F, images: IMG, places: PL, history: H, lines: LINES,
+            neighborhoods: [{slug: "own-city", stops: [{people: ["I10"]}]}],
+            voyages: [{slug: "own-ship", y: 1872, ship: "Hansa", people: ["I10"]}],
+            villages: [{slug: "own-vl", places: [{people: ["I10"]}], ties: []}],
+            plats: [{slug: "own-pl", y: 1875, people: ["I10"], courses: []}],
+            curiosities: [{slug: "own-cu", y: 1880, people: ["I10"]}],
+            signatures: [{slug: "own-sg", y: 1885, people: ["I10"]}],
+            stories: [{slug: "own-st", line: "Adler", steps: [{person: "I10"}]}],
+            service: [{person: "I10", war: "Civil War", stops: []}],
+          };
+          VY.cache = null; FAMSCOPE = null;
+          for (const k of Object.keys(UPC)) delete UPC[k];
+          for (const k of Object.keys(MYLINES_CACHE)) delete MYLINES_CACHE[k];
+          ME = {anchor: "I1", self: true};
+          const ownCounts = {
+            nb: neighborhoodsForSide("own").list.length,
+            vy: voyagesForSide("own").list.length,
+            vl: villagesForSide("own").list.length,
+            pl: platsForSide("own").list.length,
+            cu: curiositiesForSide("own").list.length,
+            sg: signaturesForSide("own").list.length,
+            st: storiesForSide("own").list.length,
+            sv: serviceForSide("own").list.length,
+            rc: recordsForSide("own").list,
+          };
+          const spCounts = {
+            nb: neighborhoodsForSide("spouse"),
+            vy: voyagesForSide("spouse").list.map(v => v.slug),
+            vl: villagesForSide("spouse"),
+            pl: platsForSide("spouse"),
+            cu: curiositiesForSide("spouse"),
+            sg: signaturesForSide("spouse"),
+            st: storiesForSide("spouse"),
+            sv: serviceForSide("spouse"),
+            rc: recordsForSide("spouse").list,
+          };
+          SIDE = "spouse"; CU.allSides = false;
+          expandToBothSides(CU, "allSides", curiositiesForSide);
+          const afterExpandSide = SIDE;
+          const afterExpandCu = curiositiesForSide(SIDE, CU.allSides).list.length;
+          // Unlinked single reader without spouse toggle still sees curated fallback
+          ME = {anchor: "I99", self: false}; FAMSCOPE = null;
+          const unlinkedCu = curiositiesForSide("own").list.length;
+          JSON.stringify({ownCounts, spCounts, afterExpandSide, afterExpandCu, unlinkedCu})""")
+        self.assertEqual(out["ownCounts"]["nb"], 1)
+        self.assertEqual(out["ownCounts"]["vy"], 1)
+        self.assertEqual(out["ownCounts"]["vl"], 1)
+        self.assertEqual(out["ownCounts"]["pl"], 1)
+        self.assertEqual(out["ownCounts"]["cu"], 1)
+        self.assertEqual(out["ownCounts"]["sg"], 1)
+        self.assertEqual(out["ownCounts"]["st"], 1)
+        self.assertEqual(out["ownCounts"]["sv"], 1)
+        self.assertEqual(out["ownCounts"]["rc"], ["k1"])
+        # Spouse side has 0 curated entries in nb/vl/pl/cu/sg/st/sv and must NOT leak own-side entries
+        for k in ("nb", "vl", "pl", "cu", "sg", "st", "sv"):
+            self.assertEqual(out["spCounts"][k]["list"], [], f"expected empty {k} on spouse side")
+            self.assertTrue(out["spCounts"][k]["filtered"], f"expected filtered=True for {k}")
+        # Spouse side auto-detects Washington/Oregon immigrant crossing and filters records to k2
+        self.assertEqual(out["spCounts"]["vy"], ["auto-i20"])
+        self.assertEqual(out["spCounts"]["rc"], ["k2"])
+        # Expanding from empty spouse side switches SIDE to 'both'
+        self.assertEqual(out["afterExpandSide"], "both")
+        self.assertEqual(out["afterExpandCu"], 1)
+        self.assertEqual(out["unlinkedCu"], 1)
+
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")
 class DeepPedigreeTests(unittest.TestCase):
