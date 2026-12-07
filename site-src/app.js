@@ -65,7 +65,7 @@ async function boot() {
   } catch (e) { /* storage not available */ }
   addEventListener("hashchange", route);
   addEventListener("popstate", () => { if (!(history.state && history.state.lightbox)) hideLightbox(); });
-  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); if (current === "work") showWork(); lbFit(); }, 150); });
+  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); if (current === "work") showWork(); if (current === "years") showYears({keepState: true}); lbFit(); }, 150); });
   document.addEventListener("pointerdown", e => { if (!e.target.closest("svg")) tip(); });
   route();
 }
@@ -338,6 +338,7 @@ function navGroups() {
       tab: "work", label: "Life & work", href: "#/work",
       items: [
         {href: "#/work", routes: ["work"], label: "Work & wealth", sub: "Trades, workplaces, farms & estates"},
+        {href: "#/years", routes: ["years", "timemachine"], label: "Time machine & ages", sub: "Any year in the family, or ancestors at your age"},
         {href: "#/numbers", routes: ["numbers"], label: "Numbers & patterns", sub: "Lifespans, given names & family stats"},
       ],
     },
@@ -461,7 +462,7 @@ function closeMenu() {
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", numbers: "work", records: "records", signatures: "records"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", numbers: "work", records: "records", signatures: "records"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -482,6 +483,14 @@ function route() {
   if (h[0] === "plats") return showPlats(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "neighborhoods") return showNeighborhoods(decodeURIComponent(h[1] || "") || null, h[2] != null && h[2] !== "" ? +h[2] : null);
   if (h[0] === "work") return showWork();
+  if (h[0] === "years" || h[0] === "timemachine") {
+    const a1 = decodeURIComponent(h[1] || ""), a2 = decodeURIComponent(h[2] || "");
+    if (a1 === "age") return showYears({mode: "age", val: a2 !== "" && !isNaN(+a2) ? +a2 : null});
+    if (a1 === "in" && a2 !== "" && !isNaN(+a2)) return showYears({mode: "year", val: +a2});
+    if (/^\d{3,4}$/.test(a1)) return showYears({mode: "year", val: +a1});
+    if (/^\d{1,2}$/.test(a1) || a1 === "100") return showYears({mode: "age", val: +a1});
+    return showYears({});
+  }
   if (h[0] === "curiosities") return showCuriosities(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "stories") return showStories();
   if (h[0] === "numbers") return showNumbers();
@@ -521,6 +530,7 @@ function viewClick(ev) {
       return;
     }
     if (current === "work") { WORK.line = ""; WORK.pick = null; WORK.ledgerN = 20; showWork(); return; }
+    if (current === "years") { TM.limit = 48; showYears({keepState: true}); return; }
     if (current === "voyages") { VY.allSides = false; VY.i = -1; showVoyages(null); return; }
     if (current === "villages") { VL.allClusters = false; showVillages(VL.slug); return; }
     if (current === "plats") { LP.allSides = false; LP.i = -1; showPlats(null); return; }
@@ -4031,8 +4041,9 @@ function showNumbers() {
   const chainsMerged = [...byChain.values()];
 
   const sec = (title, cap, body, tbl) => `<section class="chart"><h2>${title}</h2><p class="cap">${cap}</p>${body}${tbl || ""}</section>`;
-  $("#view").innerHTML = `<div class="numbers"><h1>The family in numbers</h1>
-    ${sideSwitchHtml()}
+  $("#view").innerHTML = `<div class="numbers">
+    <div class="lwbar">${lifeWorkSwitchHtml("numbers")}${sideSwitchHtml()}</div>
+    <h1>The family in numbers</h1>
     <p class="sub">Worked out from ${whose} tree: ${whose} direct ancestors and their families, with the brothers, sisters, husbands and wives. Living relatives are left out, and small groups (under five people) are not shown.</p>
     <div class="tiles">
       <div class="tile"><b>${anc.length}</b><span>direct ancestors found</span></div>
@@ -4650,6 +4661,7 @@ function showWork() {
   const sec = (title, cap, body, right = "") => `<section class="chart"><div class="workhead"><div><h2>${title}</h2><p class="cap">${cap}</p></div>${right}</div>${body}</section>`;
 
   $("#view").innerHTML = `<div class="work">
+    <div class="lwbar">${lifeWorkSwitchHtml("work")}${sideSwitchHtml()}</div>
     <h1>Work &amp; wealth</h1>
     <p class="sub">Professions, trades, landholdings, and recorded property across ${whose} tree (${tree.length} non-living relatives). Historical records rarely wrote down women's unpaid farm and household work, and landowners left more paper than laborers, so these numbers reflect what survived in the archives.</p>
     <div class="tiles">
@@ -4659,7 +4671,6 @@ function showWork() {
       <div class="tile"><b>${employers.length}</b><span>named workplaces &amp; employers</span></div>
     </div>
     <div class="workctl">
-      ${sideSwitchHtml()}
       ${regChips.length ? `<div class="chips" role="group" aria-label="Filter by country or region"><button type="button" data-reg="" aria-pressed="${!WORK.region}">All places</button>${regChips.map(([v, t]) => `<button type="button" data-reg="${v}" aria-pressed="${WORK.region === v}">${esc(t)}</button>`).join("")}</div>` : ""}
       ${myL.length ? `<label class="kindepth">Branch <select id="wbranch"><option value="">All branches</option>${myL.map(l => `<option value="${esc(l.sn)}"${WORK.line === l.sn ? " selected" : ""}>${esc(l.sn)} (${l.gens} gen.)</option>`).join("")}</select></label>` : ""}
     </div>
@@ -4787,6 +4798,944 @@ function showWork() {
   };
   drawBrowse();
   $("#wq")?.addEventListener("input", e => { WORK.q = e.target.value; drawBrowse(); });
+}
+
+// ---------- time machine & same age as you (#/years) ----------
+function lifeWorkSwitchHtml(mode) {
+  return `<div class="treeswitch lifeworkswitch" role="group" aria-label="Life and work views"><a href="#/work" class="${mode === "work" ? "on" : ""}">Work &amp; wealth</a><a href="#/years" class="${mode === "years" ? "on" : ""}">Time machine &amp; ages</a><a href="#/numbers" class="${mode === "numbers" ? "on" : ""}">Numbers &amp; patterns</a></div>`;
+}
+
+const TM = {
+  mode: "year",
+  year: null,
+  age: null,
+  scope: "anc",
+  stage: "",
+  ageScope: "near",
+  ageKind: "",
+  sort: "gen",
+  q: "",
+  limit: 48,
+};
+
+const TM_SPAN_TYPES = new Set(["Lived", "Occupation", "Education", "Title", "Property", "Military service", "Military Service"]);
+
+function tmEventSpan(e) {
+  if (!e || e.y == null) return null;
+  const d = String(e.d || "");
+  const before = /^before\b/i.test(d), after = /^after\b/i.test(d);
+  const y1 = Math.floor(e.y);
+  let y2 = y1;
+  if (e.y2 != null && Math.floor(e.y2) > y1) {
+    y2 = Math.floor(e.y2);
+  } else if (TM_SPAN_TYPES.has(e.t)) {
+    const m = /\bto\b.*?(\d{4})\b/i.exec(d);
+    if (m && +m[1] > y1 && +m[1] - y1 <= 60) y2 = +m[1];
+  }
+  return {y1, y2, before, after};
+}
+
+function tmLifeBounds(k) {
+  const p = P?.[k];
+  if (!p || p.lv || !p.n) return null;
+  const by = p.by || null, bq = p.bq || "";
+  const evs = p.ev || [];
+  const hasChr = by != null && evs.some(e => (e.t === "Christened" || e.t === "Baptized") && e.y != null && Math.abs(Math.floor(e.y) - by) <= 2);
+  let firstLiving = null, lastLiving = null;
+  const bump = (y1, y2) => {
+    if (firstLiving === null || y1 < firstLiving) firstLiving = y1;
+    if (lastLiving === null || y2 > lastLiving) lastLiving = y2;
+  };
+  for (const e of evs) {
+    if (e.t === "Died" || e.t === "Buried" || e.t === "Probate") continue;
+    const sp = tmEventSpan(e);
+    if (sp && !sp.before) bump(sp.y1, sp.y2);
+  }
+  for (const f of (p.fams || [])) {
+    const fam = F?.[f];
+    if (!fam) continue;
+    for (const e of (fam.ev || [])) {
+      const sp = tmEventSpan(e);
+      if (sp && !sp.before) bump(sp.y1, sp.y1);
+    }
+    for (const c of (fam.c || [])) {
+      const cp = P?.[c];
+      if (cp && cp.by && (cp.bq || "") !== "before ") {
+        const cy = cp.by - (p.sx === "M" ? 1 : 0);
+        if (lastLiving === null || cy > lastLiving) lastLiving = cy;
+      }
+    }
+  }
+  let startY = null, ageKnown = false, approxAge = false;
+  if (by != null && (bq !== "before " || hasChr)) {
+    startY = by;
+    ageKnown = true;
+    approxAge = bq === "about ";
+  } else if (firstLiving !== null) {
+    startY = firstLiving;
+    ageKnown = false;
+    approxAge = true;
+  } else {
+    return null;
+  }
+  const dy = p.dy || null, dq = p.dq || "";
+  const buriEv = evs.find(e => e.t === "Buried" && e.y != null && !/^before\b/i.test(e.d || ""));
+  const buriY = buriEv ? Math.floor(buriEv.y) : null;
+  let endY = null, diedIn = null, approxDeath = false;
+  if (dy != null && (dq === "" || dq === "about ")) {
+    endY = dy;
+    diedIn = dy;
+    approxDeath = dq === "about ";
+  } else if (dy != null && dq === "before " && buriY !== null && Math.abs(buriY - dy) <= 1) {
+    endY = buriY;
+    diedIn = buriY;
+  } else if (dy != null && dq === "after ") {
+    endY = Math.max(dy, lastLiving !== null ? lastLiving : startY);
+  } else {
+    endY = lastLiving !== null ? lastLiving : startY;
+  }
+  if (endY < startY) endY = startY;
+  if (ageKnown && endY - startY > 110) return null;
+  if (!ageKnown && endY - startY > 90) endY = startY + 90;
+  return {startY, endY, by: ageKnown ? by : null, ageKnown, approxAge, diedIn, approxDeath};
+}
+
+function tmReaderAge() {
+  if (!viewYou()) return null;
+  const me = P?.[ME.anchor];
+  if (!me || !me.by) return null;
+  const a = new Date().getFullYear() - me.by;
+  return a >= 1 && a <= 105 ? a : null;
+}
+
+function tmGenLabel(g) {
+  if (!g || g < 1) return "Extended family";
+  if (g === 1) return "Parents";
+  if (g === 2) return "Grandparents";
+  if (g === 3) return "Great-grandparents";
+  return `${ord(g - 2)} great-grandparents`;
+}
+
+function tmBuildPool() {
+  const roots = activeRoots(), rootSet = new Set(roots);
+  const gen = {};
+  for (const r of roots) {
+    const m = upMap(r);
+    for (const [k, d] of Object.entries(m)) {
+      if (!rootSet.has(k) && (!(k in gen) || d < gen[k])) gen[k] = d;
+    }
+  }
+  const ancKeys = Object.keys(gen).filter(k => known(k) && !P[k].lv);
+  const fams = Object.keys(F || {}).filter(f => F[f].h in gen || F[f].w in gen || rootSet.has(F[f].h) || rootSet.has(F[f].w));
+  const extSet = new Set([
+    ...ancKeys,
+    ...fams.flatMap(f => [F[f].h, F[f].w, ...(F[f].c || [])]).filter(k => k && !rootSet.has(k) && known(k) && !P[k].lv),
+  ]);
+  if (extSet.size === 0) {
+    for (const k of Object.keys(P || {})) if (!rootSet.has(k) && known(k) && !P[k].lv) extSet.add(k);
+  }
+  const boundsMap = new Map();
+  for (const k of extSet) {
+    const b = tmLifeBounds(k);
+    if (b) boundsMap.set(k, b);
+  }
+  const ancValid = ancKeys.filter(k => boundsMap.has(k));
+  const extValid = [...extSet].filter(k => boundsMap.has(k));
+  const useAll = TM.scope === "all" || ancValid.length < 3;
+  const activeKeys = useAll ? extValid : ancValid;
+  const items = activeKeys.map(k => {
+    const g = k in gen ? gen[k] : (() => {
+      const near = [...parentsOf(k), ...childrenOf(k), ...spousesOf(k)].filter(x => x in gen).map(x => gen[x]);
+      return near.length ? Math.min(...near) : 99;
+    })();
+    return {k, g, isAnc: k in gen, b: boundsMap.get(k)};
+  });
+  return {items, boundsMap, ancCount: ancValid.length, extCount: extValid.length, useAll};
+}
+
+function tmSnapshotAtYear(k, yr, b, boundsMap, tol = 0) {
+  const p = P[k], evs = p.ev || [];
+  const age = b.ageKnown ? yr - b.by : null;
+  const ageLabel = age === null ? "Age unrecorded" : age <= 0 ? (b.approxAge ? "Born about this year" : "Newborn") : `${b.approxAge ? "About age " : "Age "}${age}`;
+  const events = [];
+  const inWin = (y1, y2) => yr >= y1 - tol && yr <= y2 + tol;
+  const birthShown = {done: false};
+  const buriHit = evs.find(e => e.t === "Buried" && e.y != null && !/^before\b/i.test(e.d || "") && Math.abs(Math.floor(e.y) - yr) <= tol);
+
+  for (const e of evs) {
+    const sp = tmEventSpan(e);
+    if (!sp) continue;
+    if (e.t === "Born" || e.t === "Christened" || e.t === "Baptized") {
+      if (!birthShown.done && tol === 0 && Math.abs(sp.y1 - yr) === 0 && !sp.before) {
+        birthShown.done = true;
+        const verb = e.t === "Born" ? "Born" : "Baptized";
+        events.push({kind: "birth", y: sp.y1, text: `${verb}${e.d ? " " + e.d : ""}${e.pl ? " in " + e.pl : ""}`});
+      }
+      continue;
+    }
+    if (e.t === "Died" || e.t === "Buried") {
+      if (e.t === "Died" && sp.after && Math.abs(sp.y1 - yr) <= tol) {
+        events.push({kind: "civic", y: sp.y1, text: `Recorded alive (${e.d.replace(/^after\s+/i, "")})${e.pl ? " · " + e.pl : ""}`});
+      } else if (b.diedIn !== null && Math.abs(b.diedIn - yr) <= tol) {
+        if (e.t === "Died" && sp.before && buriHit) continue;
+        if (e.t === "Buried" && events.some(x => x.kind === "death")) continue;
+        if (!events.some(x => x.kind === "death")) {
+          const when = e.t === "Buried" ? `buried ${e.d || b.diedIn}` : (e.d && !sp.before ? e.d : String(b.diedIn));
+          events.push({kind: "death", y: b.diedIn, text: `Passed away (${when})${e.pl ? " · " + e.pl : ""}`});
+        }
+      }
+      continue;
+    }
+    if (sp.before || !inWin(sp.y1, sp.y2)) continue;
+    if (e.t === "Occupation" || e.t === "Title") {
+      if (e.tx) events.push({kind: "work", y: sp.y1, text: `${e.t === "Title" ? "Status" : "Working as"}: ${e.tx}${e.pl ? " · " + e.pl : ""}${sp.y2 > sp.y1 ? ` (${sp.y1} to ${sp.y2})` : ""}`});
+    } else if (e.t === "Education") {
+      events.push({kind: "work", y: sp.y1, text: `Education: ${e.tx || e.pl || "recorded"}${e.d ? " (" + e.d + ")" : ""}`});
+    } else if (e.t === "Immigrated" || e.t === "Emigrated") {
+      events.push({kind: "move", y: sp.y1, text: `${e.t === "Emigrated" ? "Left" : "Arrived"}${e.pl ? " at " + e.pl : ""}${e.tx ? " (" + e.tx + ")" : ""}${e.d ? " · " + e.d : ""}`});
+    } else if (e.t === "Naturalized") {
+      events.push({kind: "move", y: sp.y1, text: `Naturalized${e.pl ? " in " + e.pl : ""}${e.d ? " (" + e.d + ")" : ""}`});
+    } else if (/^Military/i.test(e.t)) {
+      events.push({kind: "civic", y: sp.y1, text: `${e.t}${e.tx ? ": " + e.tx : ""}${e.pl ? " · " + e.pl : ""}${sp.y2 > sp.y1 ? ` (${sp.y1} to ${sp.y2})` : ""}`});
+    } else if (e.t === "Lived") {
+      if (e.pl || e.tx) events.push({kind: "civic", y: sp.y1, text: `Recorded at ${e.pl || e.tx}${sp.y2 > sp.y1 ? ` (${sp.y1} to ${sp.y2})` : e.d ? ` (${e.d})` : ""}`});
+    } else if (e.t === "Will" || e.t === "Land grant" || e.t === "Property") {
+      events.push({kind: "work", y: sp.y1, text: `${e.t}${e.tx ? ": " + e.tx : ""}${e.pl ? " · " + e.pl : ""}${e.d ? " (" + e.d + ")" : ""}`});
+    } else if (e.tx || e.pl) {
+      events.push({kind: "civic", y: sp.y1, text: `${e.t}${e.tx ? ": " + e.tx : ""}${e.pl ? " · " + e.pl : ""}`});
+    }
+  }
+
+  let marriedSpouse = null, kidsBornByThen = 0;
+  for (const f of (p.fams || [])) {
+    const fam = F?.[f];
+    if (!fam) continue;
+    const sp = fam.h === k ? fam.w : fam.h;
+    const spOk = sp && known(sp) && !P[sp].lv;
+    for (const e of (fam.ev || [])) {
+      const msp = tmEventSpan(e);
+      if (!msp || msp.before) continue;
+      if (Math.abs(msp.y1 - yr) <= tol) {
+        if (e.t === "Married") {
+          events.push({kind: "family", y: msp.y1, text: `Married${spOk ? " " + P[sp].n : ""}${e.d ? " (" + e.d + ")" : ""}${e.pl ? " · " + e.pl : ""}`});
+        } else if (e.t === "Divorced") {
+          events.push({kind: "family", y: msp.y1, text: `Divorced${spOk ? " " + P[sp].n : ""}${e.d ? " (" + e.d + ")" : ""}`});
+        }
+      }
+      if (e.t === "Married" && msp.y1 <= yr && spOk) marriedSpouse = sp;
+    }
+    for (const c of (fam.c || [])) {
+      const cp = P?.[c];
+      if (!cp || cp.lv || !cp.n || !cp.by || (cp.bq || "") === "before ") continue;
+      if (cp.by <= yr) kidsBornByThen++;
+      if (Math.abs(cp.by - yr) <= tol) {
+        const cPl = (cp.ev || []).find(ce => ce.t === "Born" || ce.t === "Christened" || ce.t === "Baptized")?.pl || "";
+        events.push({kind: "family", y: cp.by, text: `${word(cp.sx, "Son", "Daughter", "Child")} ${cp.n} born (${cp.by})${cPl ? " · " + cPl : ""}`});
+      }
+    }
+  }
+
+  // Placed location at or nearest to yr
+  const placed = [];
+  for (const e of evs) {
+    if (!e.pl || e.t === "Buried") continue;
+    const sp = tmEventSpan(e);
+    if (sp && !sp.before) placed.push({y1: sp.y1, y2: sp.y2, pl: e.pl, pk: e.pk || e.pl});
+  }
+  for (const f of (p.fams || [])) {
+    const fam = F?.[f];
+    if (!fam) continue;
+    for (const e of (fam.ev || [])) {
+      const sp = tmEventSpan(e);
+      if (e.pl && sp && !sp.before) placed.push({y1: sp.y1, y2: sp.y1, pl: e.pl, pk: e.pk || e.pl});
+    }
+    for (const c of (fam.c || [])) {
+      const cp = P?.[c];
+      if (!cp || cp.lv || !cp.by || (cp.bq || "") === "before ") continue;
+      const bEv = (cp.ev || []).find(ce => (ce.t === "Born" || ce.t === "Christened" || ce.t === "Baptized") && ce.pl);
+      if (bEv) placed.push({y1: cp.by, y2: cp.by, pl: bEv.pl, pk: bEv.pk || bEv.pl});
+    }
+  }
+  placed.sort((a, c) => a.y1 - c.y1);
+  let loc = placed.find(x => yr >= x.y1 && yr <= x.y2) || null;
+  let exactLoc = !!loc;
+  if (!loc && placed.length) {
+    const earlier = placed.filter(x => x.y1 <= yr);
+    loc = earlier.length ? earlier[earlier.length - 1] : placed[0];
+  }
+  const cVar = (loc && regionKey(loc.pk)) || birthCountry(k);
+  const isEur = loc && coords(loc.pk) ? isEurope(coords(loc.pk)) : (cVar !== "--c-1" && cVar !== "--c-un");
+
+  // Context bits (ongoing occupation, marriage/widowhood, children count)
+  const ctx = [];
+  if (!events.some(x => x.kind === "work") && (age === null || age >= 16)) {
+    const occs = evs.filter(e => (e.t === "Occupation" || e.t === "Title") && e.tx);
+    if (occs.length) {
+      const dated = occs.filter(e => e.y != null).sort((a, c) => a.y - c.y);
+      const pick = [...dated].reverse().find(e => Math.floor(e.y) <= yr + 5) || dated[0] || occs[0];
+      if (pick) ctx.push(pick.tx);
+    }
+  }
+  if (marriedSpouse && !events.some(x => x.kind === "family" && x.text.startsWith("Married "))) {
+    const spB = boundsMap?.get(marriedSpouse);
+    if (spB && spB.diedIn !== null && spB.diedIn < yr) ctx.push(`Widowed (${P[marriedSpouse].n} died ${spB.diedIn})`);
+    else ctx.push(`Married to ${P[marriedSpouse].n}`);
+  }
+  if (kidsBornByThen > 0) {
+    ctx.push(`${kidsBornByThen} ${kidsBornByThen === 1 ? "child" : "children"} born by ${yr}`);
+  }
+
+  // Matching scan near yr
+  const imgKey = (p.img || []).find(ik => IMG?.[ik]?.yr && Math.abs(IMG[ik].yr - yr) <= Math.max(1, tol)) || null;
+
+  return {
+    k,
+    yr,
+    age,
+    ageLabel,
+    approxAge: b.approxAge,
+    loc: loc ? loc.pl : "",
+    pk: loc ? loc.pk : "",
+    exactLoc,
+    cVar,
+    isEur,
+    events,
+    ctx,
+    imgKey,
+  };
+}
+
+function tmHistoryForYear(yr, snaps) {
+  if (!Array.isArray(H) || !H.length) return [];
+  const aliveSet = new Set(snaps.map(s => s.k));
+  const regs = new Set(["world"]);
+  const pks = [];
+  for (const s of snaps) {
+    for (const r of (P[s.k]?.regions || [])) regs.add(r);
+    if (s.pk) {
+      pks.push(s.pk);
+      for (const r of regionsOf(s.pk)) regs.add(r);
+    }
+  }
+  return H.filter(h => {
+    const hy2 = h.y2 || h.y;
+    if (yr < h.y || yr > hy2) return false;
+    if ((h.people || []).some(pk => aliveSet.has(pk))) return true;
+    if (h.near) {
+      const re = new RegExp(h.near);
+      return pks.some(pk => re.test(pk));
+    }
+    return (h.regions || []).some(r => regs.has(r));
+  });
+}
+
+function tmPresetYears(y0, y1, items) {
+  const CANDIDATES = [
+    [1635, "1635 · Early parishes"],
+    [1700, "1700"],
+    [1753, "1753 · Colonial frontier"],
+    [1776, "1776 · Revolution"],
+    [1815, "1815 · After Waterloo"],
+    [1843, "1843 · Ship crossings"],
+    [1860, "1860 · Civil War eve"],
+    [1880, "1880"],
+    [1900, "1900"],
+    [1920, "1920"],
+    [1944, "1944 · World War II"],
+  ];
+  const aliveAt = y => items.reduce((n, x) => n + (y >= x.b.startY && y <= x.b.endY ? 1 : 0), 0);
+  const hits = CANDIDATES.filter(([y]) => y >= y0 && y <= y1 && aliveAt(y) >= 1);
+  if (hits.length >= 3) return hits;
+  const out = [];
+  const step = Math.max(10, Math.round((y1 - y0) / 5 / 10) * 10);
+  for (let y = Math.ceil(y0 / 10) * 10; y <= y1; y += step) {
+    if (aliveAt(y) >= 1) out.push([y, String(y)]);
+  }
+  return out.slice(0, 8);
+}
+
+function tmYearSkylineSvg(y0, y1, items, curY) {
+  const CW = Math.max(300, Math.min(1040, ($("#view")?.clientWidth || 960) - 76));
+  const CH = 138, padL = 36, padR = 18, padT = 22, padB = 26;
+  const plotW = CW - padL - padR, plotH = CH - padT - padB;
+  const span = Math.max(10, y1 - y0);
+  const step = span > 260 ? 4 : span > 120 ? 2 : 1;
+  const samples = [];
+  let maxN = 1;
+  for (let y = y0; y <= y1; y += step) {
+    let eur = 0, ame = 0;
+    for (const it of items) {
+      if (y < it.b.startY || y > it.b.endY) continue;
+      const c = birthCountry(it.k);
+      if (c === "--c-1") ame++;
+      else eur++;
+    }
+    const tot = eur + ame;
+    if (tot > maxN) maxN = tot;
+    samples.push({y, eur, ame, tot});
+  }
+  if (!samples.length || samples[samples.length - 1].y < y1) {
+    let eur = 0, ame = 0;
+    for (const it of items) {
+      if (y1 >= it.b.startY && y1 <= it.b.endY) {
+        if (birthCountry(it.k) === "--c-1") ame++; else eur++;
+      }
+    }
+    samples.push({y: y1, eur, ame, tot: eur + ame});
+    if (eur + ame > maxN) maxN = eur + ame;
+  }
+  const sx = y => padL + ((y - y0) / span) * plotW;
+  const sy = n => padT + plotH - (n / maxN) * plotH;
+  const base = padT + plotH;
+  const totPts = samples.map(s => `${sx(s.y).toFixed(1)},${sy(s.tot).toFixed(1)}`).join(" ");
+  const eurPts = samples.map(s => `${sx(s.y).toFixed(1)},${sy(s.eur).toFixed(1)}`).join(" ");
+  const totArea = `M${sx(samples[0].y).toFixed(1)},${base} L${totPts} L${sx(samples[samples.length - 1].y).toFixed(1)},${base} Z`;
+  const eurArea = `M${sx(samples[0].y).toFixed(1)},${base} L${eurPts} L${sx(samples[samples.length - 1].y).toFixed(1)},${base} Z`;
+  const tickStep = span > 320 ? 50 : span > 140 ? 25 : 10;
+  const ticks = [];
+  for (let y = Math.ceil(y0 / tickStep) * tickStep; y <= y1; y += tickStep) {
+    const x = sx(y);
+    if (x < padL + 14 || x > CW - padR - 14) continue;
+    ticks.push(`<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${padT}" y2="${base}" stroke="var(--line)" stroke-dasharray="2 3"></line><text x="${x.toFixed(1)}" y="${CH - 6}" text-anchor="middle" class="tmchartax">${y}</text>`);
+  }
+  const yTicks = [0, Math.round(maxN / 2), maxN].filter((v, i, a) => a.indexOf(v) === i).map(v =>
+    `<text x="${padL - 6}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" class="tmchartax">${v}</text>`
+  ).join("");
+  const px = sx(Math.max(y0, Math.min(y1, curY)));
+  return `<svg class="tmskyline" id="tmskyline" viewBox="0 0 ${CW} ${CH}" width="${CW}" height="${CH}" data-y0="${y0}" data-y1="${y1}" data-padl="${padL}" data-plotw="${plotW}" role="img" aria-label="Living relatives over time from ${y0} to ${y1}">
+    <line x1="${padL}" x2="${CW - padR}" y1="${base}" y2="${base}" stroke="var(--line)"></line>
+    ${ticks.join("")}
+    ${yTicks}
+    <path d="${totArea}" fill="var(--map-america)" fill-opacity=".28" stroke="var(--map-america)" stroke-width="1.5"></path>
+    <path d="${eurArea}" fill="var(--map-europe)" fill-opacity=".34" stroke="var(--map-europe)" stroke-width="1.5"></path>
+    <g id="tmplayhead" transform="translate(${px.toFixed(1)},0)">
+      <line x1="0" x2="0" y1="${padT - 8}" y2="${base}" stroke="var(--accent)" stroke-width="2.5"></line>
+      <circle cx="0" cy="${padT - 8}" r="5" fill="var(--accent)"></circle>
+    </g>
+  </svg>`;
+}
+
+function tmAgeCurveSvg(maxAge, ageItems, curAge) {
+  const CW = Math.max(300, Math.min(1040, ($("#view")?.clientWidth || 960) - 76));
+  const CH = 132, padL = 36, padR = 18, padT = 20, padB = 26;
+  const plotW = CW - padL - padR, plotH = CH - padT - padB, base = padT + plotH;
+  const counts = [];
+  let maxN = 1;
+  for (let a = 0; a <= maxAge; a += 1) {
+    let n = 0;
+    for (const it of ageItems) if (it.b.endY - it.b.by >= a) n++;
+    if (n > maxN) maxN = n;
+    counts.push({a, n});
+  }
+  const sx = a => padL + (a / Math.max(1, maxAge)) * plotW;
+  const sy = n => padT + plotH - (n / maxN) * plotH;
+  const pts = counts.map(c => `${sx(c.a).toFixed(1)},${sy(c.n).toFixed(1)}`).join(" ");
+  const area = `M${sx(0).toFixed(1)},${base} L${pts} L${sx(maxAge).toFixed(1)},${base} Z`;
+  const ticks = [0, 18, 25, 35, 50, 65, 77, 90].filter(a => a <= maxAge).map(a => {
+    const x = sx(a);
+    return `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${padT}" y2="${base}" stroke="var(--line)" stroke-dasharray="2 3"></line><text x="${x.toFixed(1)}" y="${CH - 6}" text-anchor="middle" class="tmchartax">${a}</text>`;
+  }).join("");
+  const yTicks = [0, Math.round(maxN / 2), maxN].filter((v, i, arr) => arr.indexOf(v) === i).map(v =>
+    `<text x="${padL - 6}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" class="tmchartax">${v}</text>`
+  ).join("");
+  const px = sx(Math.max(1, Math.min(maxAge, curAge)));
+  return `<svg class="tmskyline" id="tmskyline" viewBox="0 0 ${CW} ${CH}" width="${CW}" height="${CH}" data-y0="1" data-y1="${maxAge}" data-padl="${padL}" data-plotw="${plotW}" role="img" aria-label="Ancestors known to reach each age up to ${maxAge}">
+    <line x1="${padL}" x2="${CW - padR}" y1="${base}" y2="${base}" stroke="var(--line)"></line>
+    ${ticks}
+    ${yTicks}
+    <path d="${area}" fill="var(--map-europe)" fill-opacity=".26" stroke="var(--map-europe)" stroke-width="1.8"></path>
+    <g id="tmplayhead" transform="translate(${px.toFixed(1)},0)">
+      <line x1="0" x2="0" y1="${padT - 6}" y2="${base}" stroke="var(--accent)" stroke-width="2.5"></line>
+      <circle cx="0" cy="${padT - 6}" r="5" fill="var(--accent)"></circle>
+    </g>
+  </svg>`;
+}
+
+function tmCardHtml(s, it, mode, targetAge) {
+  const p = P[s.k], rel = relLabel(s.k);
+  const badgeTxt = mode === "age"
+    ? `In ${s.yr} · ${s.approxAge ? "about age " : "age "}${targetAge}`
+    : s.ageLabel;
+  const kindDot = {birth: "#2e6b4e", family: "#a3471f", move: "#2f6f9f", work: "#7d5a2b", civic: "#5c4b8a", death: "#6e655c"};
+  const evHtml = s.events.length
+    ? `<ul class="tmevs">${s.events.slice(0, 4).map(ev => `<li><i style="background:${kindDot[ev.kind] || "var(--accent)"}"></i><span>${esc(ev.text)}</span></li>`).join("")}</ul>`
+    : "";
+  const ctxLine = s.ctx.length ? `<div class="tmctx">${esc(s.ctx.join(" · "))}</div>` : "";
+  const imgBtn = s.imgKey && IMG[s.imgKey]
+    ? `<button type="button" class="tmrecbtn" data-img="${esc(s.imgKey)}"><img loading="lazy" src="${esc(IMG[s.imgKey].th)}" alt=""><span>${esc(IMG[s.imgKey].title || `Record (${IMG[s.imgKey].yr || s.yr})`)}</span></button>`
+    : "";
+  const badgeHtml = mode === "age"
+    ? `<button type="button" class="tmagebadge tmjump" data-tmjump="year:${s.yr}" title="See everyone in the family alive in ${s.yr}">${esc(badgeTxt)} &rsaquo;</button>`
+    : (s.age !== null && s.age >= 1 && s.age <= 100
+        ? `<button type="button" class="tmagebadge tmjump" data-tmjump="age:${s.age}" title="See ancestors at age ${s.age}">${esc(badgeTxt)} &rsaquo;</button>`
+        : `<span class="tmagebadge">${esc(badgeTxt)}</span>`);
+  return `<article class="tmcard${s.events.length ? " has-ev" : ""}">
+    <div class="tmcardtop">
+      <div>
+        <a class="tmnm" href="#/p/${s.k}">${esc(p.n)}</a>
+        <div class="tmrel">${esc(yearsOf(s.k))}${rel ? " · " + esc(rel) : ""}</div>
+      </div>
+      ${badgeHtml}
+    </div>
+    ${s.loc ? `<div class="tmwhere"><i style="background:var(${s.cVar})"></i><span>${esc(s.loc)}${s.exactLoc ? "" : " (nearest recorded place)"}</span></div>` : ""}
+    ${evHtml}
+    ${ctxLine}
+    ${imgBtn}
+  </article>`;
+}
+
+function showYears(opts = {}) {
+  current = "years"; stop();
+  if (opts.mode) TM.mode = opts.mode;
+  const pool = tmBuildPool();
+  const {items, boundsMap, ancCount, extCount, useAll} = pool;
+  const whose = esc(sideWhosePlain());
+
+  if (!items.length) {
+    $("#view").innerHTML = `<div class="work tmview">
+      <div class="lwbar">${lifeWorkSwitchHtml("years")}${sideSwitchHtml()}</div>
+      <h1>Time machine &amp; ages</h1>
+      <p class="sub">No non-living relatives with dated records are available in this view yet.</p>
+    </div>`;
+    return;
+  }
+
+  const yMin = Math.floor(Math.min(...items.map(x => x.b.startY)) / 5) * 5;
+  const yMax = Math.min(new Date().getFullYear(), Math.max(...items.map(x => x.b.endY)));
+  const ageItems = items.filter(x => x.b.ageKnown);
+  const maxAge = Math.min(100, Math.max(80, ...ageItems.map(x => x.b.endY - x.b.by)));
+  const myAge = tmReaderAge();
+
+  if (TM.mode === "year") {
+    if (opts.val != null && !isNaN(opts.val)) TM.year = Math.max(yMin, Math.min(yMax, Math.round(opts.val)));
+    else if (TM.year === null || TM.year < yMin || TM.year > yMax) {
+      TM.year = (1880 >= yMin && 1880 <= yMax) ? 1880 : Math.round(yMin + (yMax - yMin) * 0.68);
+    }
+  } else {
+    if (opts.val != null && !isNaN(opts.val)) TM.age = Math.max(1, Math.min(maxAge, Math.round(opts.val)));
+    else if (TM.age === null) TM.age = myAge || 30;
+    TM.age = Math.max(1, Math.min(maxAge, TM.age));
+  }
+
+  const presets = TM.mode === "year"
+    ? tmPresetYears(yMin, yMax, items)
+    : (() => {
+        const base = [[18, "Age 18"], [25, "Age 25"], [35, "Age 35"], [50, "Age 50"], [65, "Age 65"], [77, "Age 77"], [85, "Age 85"]].filter(([a]) => a <= maxAge);
+        if (myAge && !base.some(([a]) => a === myAge)) base.unshift([myAge, `Your age (${myAge})`]);
+        else if (myAge) {
+          const idx = base.findIndex(([a]) => a === myAge);
+          if (idx >= 0) base[idx] = [myAge, `Your age (${myAge})`];
+        }
+        return base;
+      })();
+
+  const curVal = TM.mode === "year" ? TM.year : TM.age;
+  const minVal = TM.mode === "year" ? yMin : 1;
+  const maxVal = TM.mode === "year" ? yMax : maxAge;
+  const chartSvg = TM.mode === "year"
+    ? tmYearSkylineSvg(yMin, yMax, items, curVal)
+    : tmAgeCurveSvg(maxAge, ageItems, curVal);
+
+  $("#view").innerHTML = `<div class="work tmview">
+    <div class="lwbar">${lifeWorkSwitchHtml("years")}${sideSwitchHtml()}</div>
+    <div class="tmhero">
+      <div>
+        <h1>${TM.mode === "year" ? "Year in the family" : "Same age as you"}</h1>
+        <p class="sub">${TM.mode === "year"
+          ? `Slide to any year between ${yMin} and ${yMax} to see who in ${whose} family was alive, how old they were, where they lived, and what was happening around them. Living relatives are left out.`
+          : `Choose an age to see what ${whose} ancestors were doing when they were that old, across the centuries. Living relatives are left out.`}</p>
+      </div>
+      <div class="treeswitch tmmode" role="group" aria-label="Time machine mode">
+        <button type="button" data-tmmode="year" class="${TM.mode === "year" ? "on" : ""}">Year in the family</button>
+        <button type="button" data-tmmode="age" class="${TM.mode === "age" ? "on" : ""}">Same age as you</button>
+      </div>
+    </div>
+
+    <section class="chart tmscrubber" aria-label="${TM.mode === "year" ? "Choose a year" : "Choose an age"}">
+      <div class="tmscrubtop">
+        <div class="tmdial">
+          <button type="button" class="btn ghost tmstep" data-step="${TM.mode === "year" ? -10 : -5}" aria-label="${TM.mode === "year" ? "Back 10 years" : "Back 5 years"}">${TM.mode === "year" ? "&minus;10" : "&minus;5"}</button>
+          <button type="button" class="btn ghost tmstep" data-step="-1" aria-label="Decrease by 1">&minus;1</button>
+          <label class="tmnumwrap">
+            <span class="tmnumpre">${TM.mode === "year" ? "Year" : "Age"}</span>
+            <input id="tmnum" type="number" min="${minVal}" max="${maxVal}" value="${curVal}" aria-label="${TM.mode === "year" ? "Selected year" : "Selected age"}">
+          </label>
+          <button type="button" class="btn ghost tmstep" data-step="1" aria-label="Increase by 1">+1</button>
+          <button type="button" class="btn ghost tmstep" data-step="${TM.mode === "year" ? 10 : 5}" aria-label="${TM.mode === "year" ? "Forward 10 years" : "Forward 5 years"}">${TM.mode === "year" ? "+10" : "+5"}</button>
+        </div>
+        ${ancCount >= 3 && extCount > ancCount ? `<div class="treeswitch tmscope" role="group" aria-label="Family scope">
+          <button type="button" data-tmscope="anc" class="${!useAll ? "on" : ""}">Direct ancestors (${ancCount})</button>
+          <button type="button" data-tmscope="all" class="${useAll ? "on" : ""}">With aunts, uncles &amp; cousins (${extCount})</button>
+        </div>` : ""}
+      </div>
+      <div class="tmsliderrow">
+        <span>${minVal}</span>
+        <input id="tmslider" type="range" min="${minVal}" max="${maxVal}" value="${curVal}" aria-label="${TM.mode === "year" ? "Year slider" : "Age slider"}">
+        <span>${maxVal}</span>
+      </div>
+      ${chartSvg}
+      <div class="tmchartkey">
+        ${TM.mode === "year"
+          ? `<span><i style="background:var(--map-europe)"></i>Born in Europe</span><span><i style="background:var(--map-america)"></i>Born in America</span><span class="hint">Tap or drag the chart or slider to move through time.</span>`
+          : `<span><i style="background:var(--map-europe)"></i>Ancestors known to reach each age</span><span class="hint">Tap an age preset below or slide to any age from 1 to ${maxAge}.</span>`}
+      </div>
+      <div class="chips tmpresets" role="group" aria-label="${TM.mode === "year" ? "Notable years" : "Milestone ages"}">
+        ${presets.map(([v, lab]) => `<button type="button" data-tmpreset="${v}" aria-pressed="${v === curVal}">${esc(lab)}</button>`).join("")}
+      </div>
+    </section>
+
+    <div id="tmresults"></div>
+  </div>`;
+
+  const syncPlayhead = val => {
+    const svg = $("#tmskyline"), ph = $("#tmplayhead");
+    if (!svg || !ph) return;
+    const a0 = +svg.dataset.y0, a1 = +svg.dataset.y1, padL = +svg.dataset.padl, plotW = +svg.dataset.plotw;
+    const x = padL + ((val - a0) / Math.max(1, a1 - a0)) * plotW;
+    ph.setAttribute("transform", `translate(${x.toFixed(1)},0)`);
+  };
+
+  const syncHash = () => {
+    const target = TM.mode === "year" ? `#/years/${TM.year}` : `#/years/age/${TM.age}`;
+    if (location.hash !== target) history.replaceState(null, "", target);
+  };
+
+  const renderBody = () => {
+    const box = $("#tmresults");
+    if (!box) return;
+    if (TM.mode === "year") {
+      const yr = TM.year;
+      const alive = items
+        .filter(it => yr >= it.b.startY && yr <= it.b.endY)
+        .map(it => ({it, s: tmSnapshotAtYear(it.k, yr, it.b, boundsMap, 0)}));
+      const hist = tmHistoryForYear(yr, alive.map(x => x.s));
+      const withAge = alive.filter(x => x.s.age !== null);
+      const youngest = withAge.length ? withAge.reduce((a, c) => c.s.age < a.s.age ? c : a) : null;
+      const oldest = withAge.length ? withAge.reduce((a, c) => c.s.age > a.s.age ? c : a) : null;
+      const gensSet = new Set(alive.filter(x => x.it.isAnc).map(x => x.it.g));
+      const eurCount = alive.filter(x => x.s.isEur).length, ameCount = alive.length - eurCount;
+      const recInYr = alive.filter(x => x.s.events.length > 0);
+
+      const stageCounts = {
+        recorded: recInYr.length,
+        child: alive.filter(x => x.s.age !== null && x.s.age < 18).length,
+        young: alive.filter(x => x.s.age !== null && x.s.age >= 18 && x.s.age < 35).length,
+        mid: alive.filter(x => x.s.age !== null && x.s.age >= 35 && x.s.age < 60).length,
+        elder: alive.filter(x => x.s.age !== null && x.s.age >= 60).length,
+      };
+      if (TM.stage && !stageCounts[TM.stage]) TM.stage = "";
+
+      const words = fold(TM.q).split(/\s+/).filter(Boolean);
+      const filtered = alive.filter(({s}) => {
+        if (TM.stage === "recorded" && !s.events.length) return false;
+        if (TM.stage === "child" && !(s.age !== null && s.age < 18)) return false;
+        if (TM.stage === "young" && !(s.age !== null && s.age >= 18 && s.age < 35)) return false;
+        if (TM.stage === "mid" && !(s.age !== null && s.age >= 35 && s.age < 60)) return false;
+        if (TM.stage === "elder" && !(s.age !== null && s.age >= 60)) return false;
+        if (words.length) {
+          const blob = fold([P[s.k].n, s.loc, ...s.events.map(e => e.text), ...s.ctx].join(" "));
+          if (!words.every(w => blob.includes(w))) return false;
+        }
+        return true;
+      });
+
+      filtered.sort((a, c) => {
+        if (TM.sort === "old") return (c.s.age ?? -1) - (a.s.age ?? -1) || a.it.g - c.it.g || P[a.s.k].n.localeCompare(P[c.s.k].n);
+        if (TM.sort === "young") return (a.s.age ?? 999) - (c.s.age ?? 999) || a.it.g - c.it.g || P[a.s.k].n.localeCompare(P[c.s.k].n);
+        return a.it.g - c.it.g || (c.s.events.length - a.s.events.length) || (c.s.age ?? -1) - (a.s.age ?? -1) || P[a.s.k].n.localeCompare(P[c.s.k].n);
+      });
+
+      const shown = filtered.slice(0, TM.limit);
+      let cardsHtml = "";
+      if (!filtered.length) {
+        cardsHtml = `<div class="cuempty"><p>No matching relatives for ${yr}${TM.stage || TM.q ? " under the current filter" : ""}.</p>${TM.stage || TM.q ? `<button type="button" class="btn ghost" id="tmresetf">Clear filters</button>` : ""}</div>`;
+      } else if (TM.sort === "gen") {
+        const groups = new Map();
+        for (const row of shown) {
+          const gk = row.it.isAnc ? row.it.g : 99;
+          if (!groups.has(gk)) groups.set(gk, []);
+          groups.get(gk).push(row);
+        }
+        cardsHtml = [...groups.entries()].map(([g, rows]) => `<section class="tmgen">
+          <h3 class="tmgenhead">${esc(g === 99 ? "Aunts, uncles, cousins & spouses" : tmGenLabel(g))} <span>(${rows.length})</span></h3>
+          <div class="tmgrid">${rows.map(r => tmCardHtml(r.s, r.it, "year", null)).join("")}</div>
+        </section>`).join("");
+      } else {
+        cardsHtml = `<div class="tmgrid">${shown.map(r => tmCardHtml(r.s, r.it, "year", null)).join("")}</div>`;
+      }
+
+      const yearHighlights = recInYr
+        .flatMap(({s}) => s.events.map(ev => ({k: s.k, n: P[s.k].n, ageLabel: s.ageLabel, ...ev})))
+        .slice(0, 10);
+
+      box.innerHTML = `
+        <div class="tiles tmtiles">
+          <div class="tile"><b>${alive.length}</b><span>${useAll ? "relatives" : "direct ancestors"} known alive in ${yr}${gensSet.size ? ` (${gensSet.size} ${gensSet.size === 1 ? "generation" : "generations"})` : ""}</span></div>
+          <div class="tile"><b>${youngest && oldest ? `${youngest.s.age === 0 ? "Newborn" : youngest.s.age} to ${oldest.s.age}` : "–"}</b><span>${oldest ? `oldest: ${esc(P[oldest.s.k].n)}` : "age range in " + yr}</span></div>
+          <div class="tile"><b>${ameCount && eurCount ? `${ameCount} US · ${eurCount} Europe` : ameCount ? `${ameCount} in America` : `${eurCount} in Europe`}</b><span>where they were born or living</span></div>
+          <div class="tile"><b>${recInYr.length}</b><span>with a dated event or census in ${yr}</span></div>
+        </div>
+
+        ${yearHighlights.length || hist.length ? `<div class="cols2 tmhapwrap">
+          ${yearHighlights.length ? `<section class="chart tmhap"><h2>Happening in the family in ${yr}</h2>
+            <ul class="tmhaplist">${yearHighlights.map(x => `<li><a href="#/p/${x.k}"><b>${esc(x.n)}</b></a> <span class="hint">(${esc(x.ageLabel)})</span>: ${esc(x.text)}</li>`).join("")}</ul>
+          </section>` : ""}
+          ${hist.length ? `<section class="chart tmhap tmhaphist"><h2>In the wider world in ${yr}</h2>
+            <ul class="tmhaplist">${hist.slice(0, 5).map(h => `<li><b>${esc(h.title)}</b> <span class="hint">(${h.y}${h.y2 ? " to " + h.y2 : ""})</span>${h.text ? `<div class="tmhisttxt">${esc(h.text)}</div>` : ""}</li>`).join("")}</ul>
+          </section>` : ""}
+        </div>` : ""}
+
+        <div class="tmfilterbar">
+          <div class="chips" role="group" aria-label="Filter by life stage">
+            <button type="button" data-tmstage="" aria-pressed="${!TM.stage}">All living (${alive.length})</button>
+            ${stageCounts.recorded ? `<button type="button" data-tmstage="recorded" aria-pressed="${TM.stage === "recorded"}">Recorded in ${yr} (${stageCounts.recorded})</button>` : ""}
+            ${stageCounts.child ? `<button type="button" data-tmstage="child" aria-pressed="${TM.stage === "child"}">Under 18 (${stageCounts.child})</button>` : ""}
+            ${stageCounts.young ? `<button type="button" data-tmstage="young" aria-pressed="${TM.stage === "young"}">Ages 18 to 34 (${stageCounts.young})</button>` : ""}
+            ${stageCounts.mid ? `<button type="button" data-tmstage="mid" aria-pressed="${TM.stage === "mid"}">Ages 35 to 59 (${stageCounts.mid})</button>` : ""}
+            ${stageCounts.elder ? `<button type="button" data-tmstage="elder" aria-pressed="${TM.stage === "elder"}">Ages 60+ (${stageCounts.elder})</button>` : ""}
+          </div>
+          <div class="tmfilterright">
+            <input id="tmq" class="cusearch tmsearch" type="search" placeholder="Filter by name, town, or trade" aria-label="Filter relatives" value="${esc(TM.q)}">
+            <label class="kindepth">Sort <select id="tmsort">
+              <option value="gen"${TM.sort === "gen" ? " selected" : ""}>By generation</option>
+              <option value="old"${TM.sort === "old" ? " selected" : ""}>Oldest first</option>
+              <option value="young"${TM.sort === "young" ? " selected" : ""}>Youngest first</option>
+            </select></label>
+          </div>
+        </div>
+
+        ${cardsHtml}
+        ${filtered.length > TM.limit ? `<div class="morerow"><button type="button" class="btn ghost" id="tmmore">Show more (${filtered.length - TM.limit} remaining)</button></div>` : ""}
+      `;
+    } else {
+      // "Same age as you" mode
+      const age = TM.age;
+      const tol = TM.ageScope === "exact" ? 0 : 1;
+      const reached = ageItems
+        .filter(it => it.b.endY - it.b.by >= age)
+        .map(it => {
+          const yr = it.b.by + age;
+          return {it, s: tmSnapshotAtYear(it.k, yr, it.b, boundsMap, tol)};
+        });
+
+      const exactCount = reached.filter(({it, s}) => {
+        const s0 = tol === 0 ? s : tmSnapshotAtYear(it.k, it.b.by + age, it.b, boundsMap, 0);
+        return s0.events.length > 0;
+      }).length;
+      const nearCount = reached.filter(({it, s}) => {
+        const s1 = tol === 1 ? s : tmSnapshotAtYear(it.k, it.b.by + age, it.b, boundsMap, 1);
+        return s1.events.length > 0;
+      }).length;
+
+      // Auto-widen if exact/near has 0 entries on a small tree
+      let effScope = TM.ageScope;
+      if (effScope === "exact" && exactCount === 0) effScope = nearCount > 0 ? "near" : "reached";
+      if (effScope === "near" && nearCount === 0) effScope = "reached";
+
+      const scopedBase = reached.map(({it}) => ({
+        it,
+        s: tmSnapshotAtYear(it.k, it.b.by + age, it.b, boundsMap, effScope === "exact" ? 0 : 1),
+      })).filter(({s}) => effScope === "reached" ? true : s.events.length > 0);
+
+      const kindCounts = {
+        family: scopedBase.filter(x => x.s.events.some(e => e.kind === "family")).length,
+        move: scopedBase.filter(x => x.s.events.some(e => e.kind === "move")).length,
+        work: scopedBase.filter(x => x.s.events.some(e => e.kind === "work")).length,
+        civic: scopedBase.filter(x => x.s.events.some(e => e.kind === "civic" || e.kind === "death")).length,
+      };
+      if (TM.ageKind && !kindCounts[TM.ageKind]) TM.ageKind = "";
+
+      const words = fold(TM.q).split(/\s+/).filter(Boolean);
+      const filtered = scopedBase.filter(({s}) => {
+        if (TM.ageKind === "family" && !s.events.some(e => e.kind === "family")) return false;
+        if (TM.ageKind === "move" && !s.events.some(e => e.kind === "move")) return false;
+        if (TM.ageKind === "work" && !s.events.some(e => e.kind === "work")) return false;
+        if (TM.ageKind === "civic" && !s.events.some(e => e.kind === "civic" || e.kind === "death")) return false;
+        if (words.length) {
+          const blob = fold([P[s.k].n, s.loc, String(s.yr), ...s.events.map(e => e.text), ...s.ctx].join(" "));
+          if (!words.every(w => blob.includes(w))) return false;
+        }
+        return true;
+      });
+
+      filtered.sort((a, c) => {
+        if (TM.sort === "chrono") return a.s.yr - c.s.yr || a.it.g - c.it.g;
+        if (TM.sort === "recent") return c.s.yr - a.s.yr || a.it.g - c.it.g;
+        return (c.s.events.length > 0 ? 1 : 0) - (a.s.events.length > 0 ? 1 : 0) || a.it.g - c.it.g || c.s.yr - a.s.yr || P[a.s.k].n.localeCompare(P[c.s.k].n);
+      });
+
+      const marriedByAge = reached.filter(({s}) => s.ctx.some(c => c.startsWith("Married to ") || c.startsWith("Widowed")) || s.events.some(e => e.text.startsWith("Married"))).length;
+      const marriedPct = reached.length ? Math.round((marriedByAge / reached.length) * 100) : 0;
+      const minTurnYr = reached.length ? Math.min(...reached.map(x => x.s.yr)) : null;
+      const maxTurnYr = reached.length ? Math.max(...reached.map(x => x.s.yr)) : null;
+
+      const shown = filtered.slice(0, TM.limit);
+      const cardsHtml = shown.length
+        ? `<div class="tmgrid">${shown.map(r => tmCardHtml(r.s, r.it, "age", age)).join("")}</div>`
+        : `<div class="cuempty"><p>No matching relatives at age ${age}${TM.ageKind || TM.q ? " under the current filter" : ""}.</p>${TM.ageKind || TM.q ? `<button type="button" class="btn ghost" id="tmresetf">Clear filters</button>` : ""}</div>`;
+
+      box.innerHTML = `
+        <div class="tiles tmtiles">
+          <div class="tile"><b>${reached.length}</b><span>${useAll ? "relatives" : "direct ancestors"} known to have reached age ${age}</span></div>
+          <div class="tile"><b>${nearCount}</b><span>documented in a record around age ${age} (${exactCount} in that exact year)</span></div>
+          <div class="tile"><b>${reached.length ? marriedPct + "%" : "–"}</b><span>married or widowed by age ${age} (in recorded marriages)</span></div>
+          <div class="tile"><b>${minTurnYr && maxTurnYr ? `${minTurnYr} to ${maxTurnYr}` : "–"}</b><span>years when they turned ${age}</span></div>
+        </div>
+
+        <div class="tmfilterbar">
+          <div class="chips" role="group" aria-label="Filter age matches">
+            ${exactCount ? `<button type="button" data-tmagescope="exact" aria-pressed="${effScope === "exact"}">Exact age ${age} (${exactCount})</button>` : ""}
+            ${nearCount ? `<button type="button" data-tmagescope="near" aria-pressed="${effScope === "near"}">Around age ${age}, &plusmn;1 yr (${nearCount})</button>` : ""}
+            <button type="button" data-tmagescope="reached" aria-pressed="${effScope === "reached"}">All who reached ${age} (${reached.length})</button>
+          </div>
+          <div class="tmfilterright">
+            <input id="tmq" class="cusearch tmsearch" type="search" placeholder="Filter by name, town, or trade" aria-label="Filter relatives" value="${esc(TM.q)}">
+            <label class="kindepth">Sort <select id="tmsort">
+              <option value="gen"${TM.sort === "gen" ? " selected" : ""}>Closest generation first</option>
+              <option value="recent"${TM.sort === "recent" ? " selected" : ""}>Most recent century first</option>
+              <option value="chrono"${TM.sort === "chrono" ? " selected" : ""}>Earliest century first</option>
+            </select></label>
+          </div>
+        </div>
+
+        ${(kindCounts.family || kindCounts.move || kindCounts.work || kindCounts.civic) ? `<div class="chips tmkindchips" role="group" aria-label="Filter by kind of milestone">
+          <button type="button" data-tmkind="" aria-pressed="${!TM.ageKind}">All milestones (${scopedBase.length})</button>
+          ${kindCounts.family ? `<button type="button" data-tmkind="family" aria-pressed="${TM.ageKind === "family"}">Marriages &amp; children (${kindCounts.family})</button>` : ""}
+          ${kindCounts.work ? `<button type="button" data-tmkind="work" aria-pressed="${TM.ageKind === "work"}">Work, school &amp; wills (${kindCounts.work})</button>` : ""}
+          ${kindCounts.move ? `<button type="button" data-tmkind="move" aria-pressed="${TM.ageKind === "move"}">Ocean crossings &amp; citizenship (${kindCounts.move})</button>` : ""}
+          ${kindCounts.civic ? `<button type="button" data-tmkind="civic" aria-pressed="${TM.ageKind === "civic"}">Census &amp; military (${kindCounts.civic})</button>` : ""}
+        </div>` : ""}
+
+        ${cardsHtml}
+        ${filtered.length > TM.limit ? `<div class="morerow"><button type="button" class="btn ghost" id="tmmore">Show more (${filtered.length - TM.limit} remaining)</button></div>` : ""}
+      `;
+    }
+
+    // Wire dynamic controls inside #tmresults
+    box.querySelectorAll("[data-tmjump]").forEach(b => b.addEventListener("click", () => {
+      const [m, v] = (b.dataset.tmjump || "").split(":");
+      if (m === "year" && v) {
+        TM.mode = "year"; TM.year = +v; TM.stage = ""; TM.limit = 48;
+        showYears({keepState: true}); syncHash();
+      } else if (m === "age" && v) {
+        TM.mode = "age"; TM.age = +v; TM.ageKind = ""; TM.limit = 48;
+        showYears({keepState: true}); syncHash();
+      }
+    }));
+    box.querySelectorAll("[data-tmstage]").forEach(b => b.addEventListener("click", () => {
+      TM.stage = b.dataset.tmstage;
+      TM.limit = 48;
+      renderBody();
+    }));
+    box.querySelectorAll("[data-tmagescope]").forEach(b => b.addEventListener("click", () => {
+      TM.ageScope = b.dataset.tmagescope;
+      TM.limit = 48;
+      renderBody();
+    }));
+    box.querySelectorAll("[data-tmkind]").forEach(b => b.addEventListener("click", () => {
+      TM.ageKind = b.dataset.tmkind === TM.ageKind ? "" : b.dataset.tmkind;
+      TM.limit = 48;
+      renderBody();
+    }));
+    $("#tmsort", box)?.addEventListener("change", e => {
+      TM.sort = e.target.value;
+      renderBody();
+    });
+    $("#tmq", box)?.addEventListener("input", e => {
+      const pos = e.target.selectionStart;
+      TM.q = e.target.value;
+      TM.limit = 48;
+      renderBody();
+      const nq = $("#tmq", box);
+      if (nq) { nq.focus(); try { nq.setSelectionRange(pos, pos); } catch (_) { /* ignore */ } }
+    });
+    $("#tmresetf", box)?.addEventListener("click", () => {
+      TM.stage = "";
+      TM.ageKind = "";
+      TM.q = "";
+      TM.limit = 48;
+      renderBody();
+    });
+    $("#tmmore", box)?.addEventListener("click", () => {
+      TM.limit += 48;
+      renderBody();
+    });
+  };
+
+  const setVal = (raw, commitHash) => {
+    const v = Math.max(minVal, Math.min(maxVal, Math.round(raw)));
+    if (TM.mode === "year") TM.year = v;
+    else TM.age = v;
+    const sl = $("#tmslider"), nm = $("#tmnum");
+    if (sl && +sl.value !== v) sl.value = String(v);
+    if (nm && document.activeElement !== nm) nm.value = String(v);
+    document.querySelectorAll(".tmpresets [data-tmpreset]").forEach(b => {
+      b.setAttribute("aria-pressed", String(+b.dataset.tmpreset === v));
+    });
+    syncPlayhead(v);
+    TM.limit = 48;
+    renderBody();
+    if (commitHash) syncHash();
+  };
+
+  renderBody();
+
+  // Wire top-level shell controls
+  document.querySelectorAll(".tmview [data-tmmode]").forEach(b => b.addEventListener("click", () => {
+    const next = b.dataset.tmmode;
+    if (next === TM.mode) return;
+    TM.mode = next;
+    TM.stage = "";
+    TM.ageKind = "";
+    TM.sort = "gen";
+    TM.limit = 48;
+    showYears({keepState: true});
+    syncHash();
+  }));
+  document.querySelectorAll(".tmview [data-tmscope]").forEach(b => b.addEventListener("click", () => {
+    TM.scope = b.dataset.tmscope;
+    TM.limit = 48;
+    showYears({keepState: true});
+  }));
+  document.querySelectorAll(".tmview .tmstep").forEach(b => b.addEventListener("click", () => {
+    const cur = TM.mode === "year" ? TM.year : TM.age;
+    setVal(cur + (+b.dataset.step), true);
+  }));
+  document.querySelectorAll(".tmview [data-tmpreset]").forEach(b => b.addEventListener("click", () => {
+    setVal(+b.dataset.tmpreset, true);
+  }));
+  const slider = $("#tmslider");
+  slider?.addEventListener("input", e => setVal(+e.target.value, false));
+  slider?.addEventListener("change", e => setVal(+e.target.value, true));
+  const numIn = $("#tmnum");
+  numIn?.addEventListener("change", e => {
+    if (e.target.value !== "" && !isNaN(+e.target.value)) setVal(+e.target.value, true);
+  });
+  numIn?.addEventListener("keydown", e => {
+    if (e.key === "Enter" && e.target.value !== "" && !isNaN(+e.target.value)) {
+      e.preventDefault();
+      setVal(+e.target.value, true);
+    }
+  });
+  const sky = $("#tmskyline");
+  if (sky) {
+    const pickSky = (ev, commit) => {
+      const r = sky.getBoundingClientRect();
+      const a0 = +sky.dataset.y0, a1 = +sky.dataset.y1, padL = +sky.dataset.padl, plotW = +sky.dataset.plotw;
+      const svgX = ((ev.clientX - r.left) / Math.max(1, r.width)) * (+sky.getAttribute("width"));
+      const f = Math.max(0, Math.min(1, (svgX - padL) / Math.max(1, plotW)));
+      setVal(a0 + f * (a1 - a0), commit);
+    };
+    sky.addEventListener("pointerdown", ev => {
+      sky.setPointerCapture(ev.pointerId);
+      pickSky(ev, false);
+      sky.onpointermove = e2 => pickSky(e2, false);
+    });
+    sky.addEventListener("pointerup", ev => {
+      if (sky.onpointermove) { sky.onpointermove = null; pickSky(ev, true); }
+    });
+    sky.addEventListener("pointercancel", () => { sky.onpointermove = null; });
+  }
 }
 
 // ---------- records & signatures ("In their own hand") ----------
@@ -5500,6 +6449,7 @@ function showHome() {
       <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people and see the link between them.</span></a>
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>
       <a class="tile2" href="#/work"><b>Work &amp; wealth</b><span>How the family made a living, and what they owned, across the centuries.</span></a>
+      <a class="tile2" href="#/years"><b>Time machine &amp; ages</b><span>Pick any year to see who was alive, or see what ancestors were doing at your age.</span></a>
       <a class="tile2" href="#/records"><b>Records</b><span>${recCount} original documents you can look at closely.</span></a>
       ${(D.signatures || []).length ? `<a class="tile2" href="#/signatures"><b>In their own hand</b><span>${(D.signatures || []).length} ancestor signatures, monograms, house marks, and seals across four centuries.</span></a>` : ""}
       <a class="tile2" href="#/numbers"><b>Numbers</b><span>How long they lived, the names handed down, and more.</span></a>

@@ -1409,6 +1409,8 @@ class FrontEndTests(unittest.TestCase):
             tabOfCuriosities: TAB_OF.curiosities,
             tabOfService: TAB_OF.service,
             tabOfNumbers: TAB_OF.numbers,
+            tabOfYears: TAB_OF.years,
+            tabOfTimeMachine: TAB_OF.timemachine,
             tabOfSignatures: TAB_OF.signatures,
           })""")
         self.assertEqual(out["minimalTabs"], [
@@ -1416,7 +1418,7 @@ class FrontEndTests(unittest.TestCase):
             ["tree", "Family tree", 4],
             ["map", "Map", 1],
             ["stories", "Stories", 1],
-            ["work", "Life & work", 2],
+            ["work", "Life & work", 3],
             ["records", "Records", 1],
         ])
         self.assertEqual(out["richTabs"], [
@@ -1424,7 +1426,7 @@ class FrontEndTests(unittest.TestCase):
             ["tree", "Family tree", 4],
             ["map", "Places & maps", 5],
             ["stories", "Stories", 3],
-            ["work", "Life & work", 2],
+            ["work", "Life & work", 3],
             ["records", "Records", 2],
         ])
         self.assertTrue(out["minimalHasSingleMapLink"])
@@ -1432,6 +1434,8 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["tabOfCuriosities"], "stories")
         self.assertEqual(out["tabOfService"], "stories")
         self.assertEqual(out["tabOfNumbers"], "work")
+        self.assertEqual(out["tabOfYears"], "work")
+        self.assertEqual(out["tabOfTimeMachine"], "work")
         self.assertEqual(out["tabOfSignatures"], "records")
 
     @unittest.skipUnless(shutil.which("node"), "needs Node.js")
@@ -1464,6 +1468,102 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(len(out["choices"]), 3)
         self.assertIn("8. 7bris", out["choices"])
         self.assertIn("8 September 1671 (baptism)", out["quizHtml"])
+
+    def test_span_end_year_extracts_multi_year_spans_without_point_uncertainty(self):
+        self.assertAlmostEqual(bs.span_end_year("FROM 5 MAR 1943 TO 5 APR 1946", "EVEN", "Military service"), 1946.261, places=3)
+        self.assertEqual(bs.span_end_year("BET 1753 AND 1759", "OCCU", "Occupation"), 1759.0)
+        self.assertEqual(bs.span_end_year("1949-1958", "RESI", "Lived"), 1958.0)
+        self.assertIsNone(bs.span_end_year("BET APR 1950 AND MAY 1963", "MARR", "Married"))
+        self.assertIsNone(bs.span_end_year("BET 1630 AND 1632", "BIRT", "Born"))
+        self.assertIsNone(bs.span_end_year("BEF 1880", "DEAT", "Died"))
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_time_machine_bounds_snapshots_and_living_exclusion(self):
+        out = self.run_app("""
+          D = {root: "I1", history: [{y: 1943, y2: 1945, regions: ["world"], title: "Second World War", text: "Global conflict."}]};
+          P = {
+            I1: {lv: 1, by: 1980, sx: "M", famc: ["F1"], fams: []},
+            I2: {
+              n: "Robert Houlette", sn: "Houlette", sx: "M", by: 1922, dy: 2001, famc: [], fams: ["F1"],
+              ev: [
+                {t: "Born", d: "20 Jun 1922", y: 1922.47, pl: "Ohio", pk: "Ohio, USA", tx: ""},
+                {t: "Military service", d: "5 Mar 1943 to 5 Apr 1946", y: 1943.18, y2: 1946.26, pl: "Normandy", pk: "Normandy, France", tx: "Army"},
+                {t: "Occupation", d: "1949 to 1958", y: 1949.0, y2: 1958.0, pl: "Louisville, Kentucky", pk: "Louisville, Kentucky, USA", tx: "Department head"},
+                {t: "Died", d: "26 Oct 2001", y: 2001.82, pl: "Louisville, Kentucky", pk: "Louisville, Kentucky, USA", tx: ""},
+              ],
+              img: [],
+            },
+            I3: {
+              n: "Christophe Lemonier", sn: "Lemonier", sx: "M", by: 1620, dy: 1682, dq: "before ", famc: [], fams: [],
+              ev: [
+                {t: "Born", d: "1620", y: 1620, pl: "Rugles", pk: "Rugles, France", tx: ""},
+                {t: "Buried", d: "18 Apr 1682", y: 1682.3, pl: "Rugles", pk: "Rugles, France", tx: ""},
+                {t: "Died", d: "before 19 Apr 1682", y: 1682.3, pl: "Rugles", pk: "Rugles, France", tx: ""},
+              ],
+            },
+            I4: {
+              n: "Anne Guerin", sn: "Guerin", sx: "F", by: 1565, bq: "about ", dy: 1657, dq: "before ", famc: [], fams: [],
+              ev: [
+                {t: "Born", d: "about 1565", y: 1565, pl: "Rugles", pk: "Rugles, France", tx: ""},
+                {t: "Lived", d: "1600", y: 1600, pl: "Rugles", pk: "Rugles, France", tx: ""},
+                {t: "Died", d: "before 1657", y: 1657, pl: "Rugles", pk: "Rugles, France", tx: ""},
+              ],
+            },
+            I5: {
+              n: "Johann Brenneisen", sn: "Brenneisen", sx: "M", by: 1747, dy: 1824, dq: "after ", famc: [], fams: [],
+              ev: [
+                {t: "Born", d: "1747", y: 1747, pl: "Lancaster", pk: "Lancaster, Pennsylvania, USA", tx: ""},
+                {t: "Died", d: "after 1824", y: 1824, pl: "Westmoreland, Pennsylvania", pk: "Westmoreland, Pennsylvania, USA", tx: ""},
+              ],
+            },
+          };
+          F = {F1: {h: "I2", w: null, c: ["I1"], ev: []}};
+          PL = {}; IMG = {}; H = D.history;
+          ME = {anchor: "I1", self: false};
+          const ageAnon = tmReaderAge();
+          ME = {anchor: "I1", self: true};
+          const ageSigned = tmReaderAge();
+          const bLiving = tmLifeBounds("I1");
+          const bRobert = tmLifeBounds("I2");
+          const bChris = tmLifeBounds("I3");
+          const bAnne = tmLifeBounds("I4");
+          const bJohann = tmLifeBounds("I5");
+          const pool = tmBuildPool();
+          const snap1944 = tmSnapshotAtYear("I2", 1944, bRobert, pool.boundsMap, 0);
+          const snap1953 = tmSnapshotAtYear("I2", 1953, bRobert, pool.boundsMap, 0);
+          const snap1824 = tmSnapshotAtYear("I5", 1824, bJohann, pool.boundsMap, 0);
+          const hist1944 = tmHistoryForYear(1944, [snap1944]);
+          JSON.stringify({
+            ageAnon,
+            ageSigned,
+            bLiving,
+            bRobert,
+            bChris,
+            bAnne,
+            bJohann,
+            poolIds: pool.items.map(x => x.k),
+            snap1944,
+            snap1953,
+            snap1824,
+            histTitles: hist1944.map(h => h.title),
+          })""")
+        self.assertIsNone(out["ageAnon"])
+        self.assertGreaterEqual(out["ageSigned"], 45)
+        self.assertIsNone(out["bLiving"])
+        self.assertNotIn("I1", out["poolIds"])
+        self.assertEqual(out["bChris"]["endY"], 1682)
+        self.assertEqual(out["bChris"]["diedIn"], 1682)
+        self.assertEqual(out["bAnne"]["endY"], 1600)
+        self.assertIsNone(out["bAnne"]["diedIn"])
+        self.assertTrue(out["bAnne"]["approxAge"])
+        self.assertEqual(out["bJohann"]["endY"], 1824)
+        self.assertIsNone(out["bJohann"]["diedIn"])
+        self.assertEqual(out["snap1944"]["age"], 22)
+        self.assertTrue(any("Military service" in e["text"] for e in out["snap1944"]["events"]))
+        self.assertTrue(any("Department head" in e["text"] for e in out["snap1953"]["events"]))
+        self.assertTrue(any("Recorded alive (1824)" in e["text"] for e in out["snap1824"]["events"]))
+        self.assertFalse(any("Passed away" in e["text"] for e in out["snap1824"]["events"]))
+        self.assertEqual(out["histTitles"], ["Second World War"])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

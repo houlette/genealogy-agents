@@ -100,6 +100,30 @@ def sort_year(d):
     return round(int(m.group(3)) + MONTHS.get(m.group(2) or "", 0) / 12 + (int(m.group(1) or 1) - 1) / 365, 3)
 
 
+SPAN_TAGS = {"RESI", "OCCU", "EDUC", "TITL", "PROP", "MILI"}
+SPAN_LABELS = {"Lived", "Occupation", "Education", "Title", "Property", "Military service", "Military Service"}
+
+
+def span_end_year(d, tag="", label=""):
+    """End year of a multi-year span (FROM ... TO ..., or a range on an ongoing status tag), else None."""
+    raw = (d or "").strip()
+    if not raw:
+        return None
+    m_from = re.match(r"^FROM\s+(.+?)\s+TO\s+(.+)$", raw, re.I)
+    if m_from:
+        y1, y2 = sort_year(m_from.group(1)), sort_year(m_from.group(2))
+        if y1 and y2 and int(y2) > int(y1):
+            return round(y2, 3)
+        return None
+    if tag in SPAN_TAGS or label in SPAN_LABELS:
+        m_bet = re.match(r"^(?:BET\s+)?(.+?)(?:\s+(?:AND|TO)\s+|\s*[-–]\s*)(.+)$", raw, re.I)
+        if m_bet:
+            y1, y2 = sort_year(m_bet.group(1)), sort_year(m_bet.group(2))
+            if y1 and y2 and int(y2) > int(y1) and int(y2) - int(y1) <= 60:
+                return round(y2, 3)
+    return None
+
+
 def pretty_date(d):
     d = (d or "").replace("ABT ", "about ").replace("BEF ", "before ").replace("AFT ", "after ").replace("EST ", "about ")
     d = re.sub(r"BET (.+) AND (.+)", r"\1 to \2", d)
@@ -940,9 +964,12 @@ def intro_of(k, p, people, fams, names, living):
 
 def event_of(e, by, keep_notes):
     y = sort_year(e.get("date"))
+    y2 = span_end_year(e.get("date"), e.get("tag", ""), e.get("label", ""))
     val = e["val"] if e["val"] not in ("", "Y") else ""
     out = {"t": e["label"], "d": pretty_date(e.get("date")), "y": y, "pl": short_place(e.get("place")),
            "pk": e.get("place") or "", "tx": val}
+    if y2:
+        out["y2"] = y2
     if y and by and y - by >= 1:
         out["age"] = int(y - by)
     if keep_notes:
