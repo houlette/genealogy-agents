@@ -1411,6 +1411,7 @@ class FrontEndTests(unittest.TestCase):
             tabOfNumbers: TAB_OF.numbers,
             tabOfYears: TAB_OF.years,
             tabOfTimeMachine: TAB_OF.timemachine,
+            tabOfAlmanac: TAB_OF.almanac,
             tabOfSignatures: TAB_OF.signatures,
           })""")
         self.assertEqual(out["minimalTabs"], [
@@ -1418,7 +1419,7 @@ class FrontEndTests(unittest.TestCase):
             ["tree", "Family tree", 4],
             ["map", "Map", 1],
             ["stories", "Stories", 1],
-            ["work", "Life & work", 3],
+            ["work", "Life & work", 4],
             ["records", "Records", 1],
         ])
         self.assertEqual(out["richTabs"], [
@@ -1426,7 +1427,7 @@ class FrontEndTests(unittest.TestCase):
             ["tree", "Family tree", 4],
             ["map", "Places & maps", 5],
             ["stories", "Stories", 3],
-            ["work", "Life & work", 3],
+            ["work", "Life & work", 4],
             ["records", "Records", 2],
         ])
         self.assertTrue(out["minimalHasSingleMapLink"])
@@ -1436,6 +1437,7 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["tabOfNumbers"], "work")
         self.assertEqual(out["tabOfYears"], "work")
         self.assertEqual(out["tabOfTimeMachine"], "work")
+        self.assertEqual(out["tabOfAlmanac"], "work")
         self.assertEqual(out["tabOfSignatures"], "records")
 
     @unittest.skipUnless(shutil.which("node"), "needs Node.js")
@@ -1786,6 +1788,124 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["pubRootName"], "Adrian")
         self.assertEqual(out["pubLivingName"], "Living relative")
         self.assertEqual(out["pubRejoinAt"], "I10")
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_family_almanac_and_seasonal_rhythms_across_sides(self):
+        out = self.run_app("""
+          ROOTNAME = "Adrian";
+          D = {root: "I900"};
+          IMG = {};
+          P = {
+            I900: {sx: "M", lv: 1, famc: ["F_ROOT"], fams: []},
+            // Living viewer & spouse: their dates populate personal quick-jump presets when viewYou() is true,
+            // while NEVER appearing in buildAlmanacData's historical event list or seasonal charts.
+            I1: {
+              n: "Ryan Houlette", sn: "Houlette", sx: "M", lv: 1, by: 1980,
+              famc: ["F_OWN"], fams: ["F_ROOT"],
+              ev: [{t: "Born", d: "15 May 1980", ev: "Evidence: direct, original."}],
+            },
+            I2: {
+              n: "Laura Rose", sn: "Rose", sx: "F", lv: 1, by: 1981,
+              famc: ["F_SP"], fams: ["F_ROOT"],
+              ev: [{t: "Born", d: "22 Sep 1981", ev: "Evidence: direct, original."}],
+            },
+            // Own-side ancestors: pre-1850 November wedding, Leap Day birth, baptism-only infant, census Lived ignored, weak lead skipped by default
+            I10: {
+              n: "Johann Schmidt", sn: "Schmidt", sx: "M", by: 1730, dy: 1802,
+              famc: [], fams: ["F_OWN"],
+              ev: [
+                {t: "Born", d: "before 12 Mar 1730", ev: "Evidence: derived."},
+                {t: "Christened", d: "12 Mar 1730", ev: "Evidence: direct, original."},
+                {t: "Lived", d: "1 Jun 1790", ev: "Evidence: direct, original."},
+                {t: "Died", d: "4 Nov 1802", ev: "Evidence: direct, original."},
+                {t: "Will", d: "19 Oct 1802", ev: "Evidence: direct, original."},
+              ],
+            },
+            I11: {
+              n: "Anna Mueller", sn: "Mueller", sx: "F", by: 1732, dy: 1808,
+              famc: [], fams: ["F_OWN"],
+              ev: [
+                {t: "Born", d: "29 Feb 1732", ev: "Evidence: direct, original."},
+                {t: "Christened", d: "2 Mar 1732", ev: "Evidence: direct, original."},
+                {t: "Died", d: "10 Jan 1808", ev: "Evidence: lead only. Online tree."},
+              ],
+            },
+            // Spouse-side ancestors: 1850+ June wedding & month-only baptism
+            I20: {
+              n: "Ralph Copper", sn: "Copper", sx: "M", by: 1860, dy: 1930,
+              famc: [], fams: ["F_SP"],
+              ev: [
+                {t: "Born", d: "8 Dec 1860", ev: "Evidence: direct, original."},
+                {t: "Immigrated", d: "14 Nov 1882", ev: "Evidence: direct, original."},
+              ],
+            },
+            I21: {
+              n: "Martha Foxen", sn: "Foxen", sx: "F", by: 1862, dy: 1935,
+              famc: [], fams: ["F_SP"],
+              ev: [
+                {t: "Christened", d: "Jun 1862", ev: "Evidence: direct, original."},
+              ],
+            },
+          };
+          F = {
+            F_ROOT: {h: "I1", w: "I2", c: ["I900"], ev: [{t: "Married", d: "12 Oct 2010", ev: "Evidence: direct, original."}]},
+            F_OWN: {h: "I10", w: "I11", c: ["I1"], ev: [{t: "Married", d: "14 Nov 1754", ev: "Evidence: direct, original."}]},
+            F_SP: {h: "I20", w: "I21", c: ["I2"], ev: [{t: "Married", d: "18 Jun 1885", ev: "Evidence: direct, original."}]},
+          };
+          ME = {anchor: "I1", self: true}; FAMSCOPE = null;
+          const pExact = parseAlmDate("29 Feb 1732");
+          const pBadLeap = parseAlmDate("31 Feb 1732");
+          const pBefore = parseAlmDate("before 12 Mar 1730");
+          const pMonth = parseAlmDate("Jun 1862");
+          const presetsSignedIn = almPersonalPresets();
+          const ownChecked = buildAlmanacData("own", false);
+          const ownWithLeads = buildAlmanacData("own", true);
+          const spChecked = buildAlmanacData("spouse", false);
+          const bothChecked = buildAlmanacData("both", false);
+          // Unlinked reader sees 0 personal living presets
+          ME = {anchor: "I900", self: false}; FAMSCOPE = null;
+          const presetsPublic = almPersonalPresets();
+          JSON.stringify({
+            pExact, pBadLeap, pBefore, pMonth,
+            presetsSignedIn: presetsSignedIn.map(x => [x.id, x.mon, x.day]),
+            presetsPublic,
+            ownExactBadges: ownChecked.exact.map(x => [x.mon, x.day, x.badge, x.people]),
+            ownWeakSkipped: ownChecked.weakExactSkipped,
+            ownWithLeadsCount: ownWithLeads.exact.length,
+            ownBirthsByMon: ownChecked.seasonal.births,
+            ownBapFallback: ownChecked.seasonal.birthBapFallback,
+            ownWedPreNov: ownChecked.seasonal.wedPre[10],
+            spExactBadges: spChecked.exact.map(x => [x.mon, x.day, x.badge]),
+            spMonthOnly: spChecked.monthOnly.map(x => [x.mon, x.badge]),
+            spWedPostJun: spChecked.seasonal.wedPost[5],
+            bothCount: bothChecked.exact.length,
+            lwSw: lifeWorkSwitchHtml("almanac"),
+            monParse: [almParseMonthToken("11"), almParseMonthToken("nov"), almParseMonthToken("December")],
+          })""")
+        self.assertEqual(out["pExact"], {"mon": 1, "day": 29, "y": 1732, "exact": True})
+        self.assertIsNone(out["pBadLeap"])
+        self.assertIsNone(out["pBefore"])
+        self.assertEqual(out["pMonth"], {"mon": 5, "day": None, "y": 1862, "exact": False})
+        self.assertEqual(out["presetsSignedIn"], [["me-bday", 4, 15], ["sp-bday", 8, 22], ["anniv", 9, 12]])
+        self.assertEqual(out["presetsPublic"], [])
+        # Own side has 6 checked exact events (no living people, no census 'Lived', no 'before' terminus, no weak lead)
+        self.assertEqual(len(out["ownExactBadges"]), 6)
+        self.assertTrue(all("I1" not in p and "I2" not in p for _, _, _, p in out["ownExactBadges"]))
+        self.assertEqual(out["ownWeakSkipped"], 1)
+        self.assertEqual(out["ownWithLeadsCount"], 7)
+        # Seasonal births deduplicate I11 (Born Feb + Christened Mar counted once in Feb) and use Mar christening fallback for I10
+        self.assertEqual(out["ownBirthsByMon"][1], 1)  # Feb
+        self.assertEqual(out["ownBirthsByMon"][2], 1)  # Mar (I10 fallback only, not I11 double-count)
+        self.assertEqual(sum(out["ownBirthsByMon"]), 2)
+        self.assertEqual(out["ownBapFallback"], 1)
+        self.assertEqual(out["ownWedPreNov"], 1)
+        # Spouse side isolates strictly to spouse ancestors
+        self.assertEqual(out["spExactBadges"], [[5, 18, "Wedding"], [10, 14, "Voyage"], [11, 8, "Birth"]])
+        self.assertEqual(out["spMonthOnly"], [[5, "Baptism"]])
+        self.assertEqual(out["spWedPostJun"], 1)
+        self.assertEqual(out["bothCount"], 9)
+        self.assertIn("Family almanac", out["lwSw"])
+        self.assertEqual(out["monParse"], [10, 10, 11])
 
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")

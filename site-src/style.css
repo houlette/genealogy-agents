@@ -844,6 +844,7 @@ ol.plchain li::before { content: ""; position: absolute; left: -19px; top: 8px; 
 
 /* Life & work switcher + Time machine & Same age as you (#/years) */
 .lwbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 14px; }
+.lifeworkswitch { flex-wrap: wrap; }
 .tmview { max-width: 1120px; }
 .tmhero { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 20px; margin-bottom: 16px; }
 .tmhero h1 { margin: 0 0 6px; }
@@ -971,6 +972,9 @@ button.tmjump:hover { border-color: var(--accent); background: var(--hist-bg); }
   .relbranches, .relbranches.cols-2, .relbranches.cols-3, .relbranches.cols-4 { grid-template-columns: 1fr; }
   .tggrid { grid-template-columns: 1fr; }
   .tgmeta > div { grid-template-columns: 1fr; gap: 1px; }
+  .almmonths { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .almrow { grid-template-columns: 1fr; gap: 3px; }
+  .almyrcol { flex-direction: row; align-items: baseline; gap: 8px; }
 }
 @media (max-width: 520px) {
   .top { padding: 8px 14px; }
@@ -978,7 +982,11 @@ button.tmjump:hover { border-color: var(--accent); background: var(--hist-bg); }
   .cugrid, .tmgrid { grid-template-columns: 1fr; }
   .tmtiles { grid-template-columns: 1fr 1fr; }
   .tmtiles .tile b { font-size: 1.42rem; }
-  .tmdial { width: 100%; justify-content: space-between; }
+  .tmdial, .almdial { width: 100%; justify-content: space-between; }
+  .almdial select { flex: 1 1 auto; min-width: 0; }
+  .almgrid { gap: 4px; }
+  .almcell { min-height: 46px; padding: 5px 2px; }
+  .almcell .dnum { font-size: .92rem; }
   .tmnumwrap { flex: 1 1 auto; justify-content: center; }
   .tmfilterright, .tmsearch { width: 100%; }
   .cudeal { width: 100%; justify-content: center; }
@@ -990,11 +998,76 @@ button.tmjump:hover { border-color: var(--accent); background: var(--hist-bg); }
   .rec img { height: 110px; }
 }
 
+/* Family Almanac (#/almanac) & seasonal charts */
+.almchartlink { cursor: pointer; text-decoration: none; }
+.almchartlink:hover rect[fill^="var("] { filter: brightness(1.12); }
+.almpicker { display: flex; flex-direction: column; gap: 10px; }
+.almpicker .chips { margin: 0; }
+.almdialrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.almdial { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.almdial select { min-height: var(--tap); padding: 4px 12px; border-radius: 999px; border: 1px solid var(--muted); background: var(--bg); color: var(--ink); font-weight: 600; cursor: pointer; }
+.almstep { min-height: var(--tap); padding: 0 14px; }
+.almleads { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; font-size: .9rem; color: var(--muted); cursor: pointer; }
+.almleads input { width: 18px; height: 18px; accent-color: var(--accent); }
+.almcatdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+.almmonths { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; margin-bottom: 14px; }
+@media (max-width: 900px) { .almmonths { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.almmonbtn { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-height: 52px; padding: 6px 4px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; overflow: hidden; transition: border-color .15s; }
+.almmonbtn:hover { border-color: var(--accent); }
+.almmonbtn b { font: 700 .9rem/1.15 var(--sans); }
+.almmonbtn span { font-size: .78rem; color: var(--muted); }
+.almmonbtn i { position: absolute; left: 6px; bottom: 4px; height: 3px; max-width: calc(100% - 12px); border-radius: 999px; background: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.almmonbtn.on { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-color: var(--accent); border-width: 2px; }
+.almmonbtn.on b { color: var(--accent); }
+.almmonbtn.on i { background: var(--accent); }
+.almcalhead, .almdayhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 14px; margin-bottom: 10px; }
+.almcalhead span, .almdayhead span { font-size: .88rem; color: var(--muted); }
+.almgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.almcell { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 56px; padding: 6px 4px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; transition: border-color .14s, transform .1s; }
+.almcell:hover { border-color: var(--accent); }
+.almcell.heat-1 { background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.almcell.heat-2 { background: color-mix(in srgb, var(--accent) 15%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.almcell.heat-3 { background: color-mix(in srgb, var(--accent) 25%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 48%, var(--line)); }
+.almcell.today .dnum { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; }
+.almcell.on { border: 2px solid var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
+.almcell .dnum { font: 700 1rem/1.1 var(--serif); }
+.almcell .dcnt { font-size: .75rem; font-weight: 600; color: var(--muted); line-height: 1; }
+.almcell .dcnt.empty { opacity: .45; }
+.almcell .ddots { display: inline-flex; gap: 3px; margin-top: 1px; }
+.almcell .ddots i { width: 5px; height: 5px; border-radius: 50%; display: inline-block; }
+.almcell .dot-birth { background: var(--ev-green); }
+.almcell .dot-marriage { background: var(--accent); }
+.almcell .dot-death { background: var(--ev-purple); }
+.almcell .dot-other { background: var(--ev-blue); }
+.almlist { list-style: none; margin: 0; padding: 0; }
+.almrow { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: start; }
+.almrow:last-child { border-bottom: 0; }
+.almyrcol { display: flex; flex-direction: column; gap: 2px; }
+.almyr { font: 700 1.2rem/1.15 var(--serif); color: var(--ink); }
+.almago { font-size: .8rem; color: var(--muted); }
+.almbody { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.almhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.almbadge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font: 700 .73rem/1.3 var(--sans); text-transform: uppercase; letter-spacing: .04em; background: var(--hist-bg); color: var(--ink); }
+.almbadge.cat-birth { background: color-mix(in srgb, var(--ev-green) 16%, var(--surface)); color: var(--ev-green); }
+.almbadge.cat-marriage { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); color: var(--accent); }
+.almbadge.cat-death { background: color-mix(in srgb, var(--ev-purple) 16%, var(--surface)); color: var(--ev-purple); }
+.almbadge.cat-other { background: color-mix(in srgb, var(--ev-blue) 16%, var(--surface)); color: var(--ev-blue); }
+.almrel { font-size: .83rem; color: var(--muted); font-weight: 600; }
+.almwhat { font-size: 1rem; line-height: 1.45; }
+.almwhat a { font-weight: 600; }
+.almwhere { font-size: .88rem; color: var(--muted); }
+.almthumb { margin-top: 4px; }
+.almempty { padding: 16px 0 8px; color: var(--muted); }
+.almnear { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.almmononly { margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.almmononly summary { font-weight: 600; color: var(--ink); }
+.almfootlink { margin: 14px 0 2px; font-size: .92rem; font-weight: 600; }
+
 /* Printing a person page or a story chapter */
 @media print {
   html { font-size: 11pt; }
   body { background: #fff; color: #000; }
-  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall, .cucontrols, .cudeal, .sgcontrols, .lwbar, .tmscrubber, .tmfilterbar, .relswapbar, .ptangledbtn { display: none !important; }
+  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall, .cucontrols, .cudeal, .sgcontrols, .lwbar, .tmscrubber, .tmfilterbar, .relswapbar, .ptangledbtn, .almpicker, .almcal { display: none !important; }
   .person, .storytext, .records, .numbers, .home, .work { max-width: none; padding: 0; }
   .story { display: block; }
   .step { min-height: 0; border: 0; padding: 0 0 10pt; }

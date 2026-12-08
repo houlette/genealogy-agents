@@ -65,7 +65,7 @@ async function boot() {
   } catch (e) { /* storage not available */ }
   addEventListener("hashchange", route);
   addEventListener("popstate", () => { if (!(history.state && history.state.lightbox)) hideLightbox(); });
-  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); if (current === "work") showWork(); if (current === "years") showYears({keepState: true}); lbFit(); }, 150); });
+  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); if (current === "work") showWork(); if (current === "years") showYears({keepState: true}); if (current === "numbers") showNumbers(); lbFit(); }, 150); });
   document.addEventListener("pointerdown", e => { if (!e.target.closest("svg")) tip(); });
   route();
 }
@@ -339,7 +339,8 @@ function navGroups() {
       items: [
         {href: "#/work", routes: ["work"], label: "Work & wealth", sub: "Trades, workplaces, farms & estates"},
         {href: "#/years", routes: ["years", "timemachine"], label: "Time machine & ages", sub: "Any year in the family, or ancestors at your age"},
-        {href: "#/numbers", routes: ["numbers"], label: "Numbers & patterns", sub: "Lifespans, given names & family stats"},
+        {href: "#/almanac", routes: ["almanac"], label: "Family almanac", sub: "366-day calendar of births, weddings & milestones"},
+        {href: "#/numbers", routes: ["numbers"], label: "Numbers & patterns", sub: "Lifespans, seasonal rhythms & family stats"},
       ],
     },
     {tab: "records", label: "Records", href: "#/records", items: recItems},
@@ -462,7 +463,7 @@ function closeMenu() {
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", numbers: "work", records: "records", signatures: "records"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", almanac: "work", numbers: "work", records: "records", signatures: "records"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -491,6 +492,7 @@ function route() {
     if (/^\d{1,2}$/.test(a1) || a1 === "100") return showYears({mode: "age", val: +a1});
     return showYears({});
   }
+  if (h[0] === "almanac") return showAlmanac({monArg: decodeURIComponent(h[1] || ""), dayArg: decodeURIComponent(h[2] || "")});
   if (h[0] === "curiosities") return showCuriosities(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "stories") return showStories();
   if (h[0] === "numbers") return showNumbers();
@@ -531,6 +533,7 @@ function viewClick(ev) {
     }
     if (current === "work") { WORK.line = ""; WORK.region = ""; WORK.sector = ""; WORK.pick = null; WORK.ledgerN = 20; showWork(); return; }
     if (current === "years") { TM.limit = 48; showYears({keepState: true, syncUrl: true}); return; }
+    if (current === "almanac") { showAlmanac({keepState: true}); return; }
     if (current === "voyages") { VY.allSides = false; VY.filter = ""; VY.port = ""; VY.i = -1; showVoyages(null); return; }
     if (current === "villages") {
       VL.allClusters = false;
@@ -4024,6 +4027,539 @@ function vbars(rows, {unit = "", W = 400} = {}) {
 }
 const table = (head, rows) => `<details><summary>Show as a table</summary><table><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table></details>`;
 
+// ---------- seasonal rhythms & 12-month family almanac (#/almanac & #/numbers) ----------
+const MONTHS_SHORT = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const MONTHS_FULL = "January February March April May June July August September October November December".split(" ");
+const ALM_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const ALM_CATS = [
+  {id: "all", label: "All events", short: "All"},
+  {id: "birth", label: "Births & baptisms", short: "Birth", color: "var(--ev-green)"},
+  {id: "marriage", label: "Weddings", short: "Wedding", color: "var(--accent)"},
+  {id: "death", label: "Deaths & burials", short: "Death", color: "var(--ev-purple)"},
+  {id: "other", label: "Voyages & milestones", short: "Milestone", color: "var(--ev-blue)"},
+];
+const ALM = {mon: null, day: null, cat: "all", leads: false};
+
+function parseAlmDate(raw) {
+  const s = String(raw || "").trim();
+  const m1 = /^(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{3,4})$/.exec(s);
+  if (m1) {
+    const mon = MONTHS_SHORT.indexOf(m1[2]), day = +m1[1], y = +m1[3];
+    if (mon >= 0 && day >= 1 && day <= ALM_DAYS[mon]) return {mon, day, y, exact: true};
+  }
+  const m2 = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{3,4})$/.exec(s);
+  if (m2) return {mon: MONTHS_SHORT.indexOf(m2[1]), day: null, y: +m2[2], exact: false};
+  return null;
+}
+
+function isWeakAlmEv(e) {
+  return /lead|possible|not recorded|conflict/i.test((e?.ev || "").slice(0, 70));
+}
+
+function almClassifyPersonEv(e) {
+  const t = String(e?.t || "").trim();
+  if (!t || t === "Lived" || t === "Occupation" || /after (?:his|her) death/i.test(t)) return null;
+  if (t === "Born") return {cat: "birth", badge: "Birth", verb: "was born"};
+  if (t === "Christened" || t === "Baptized") return {cat: "birth", badge: "Baptism", verb: "was baptized"};
+  if (t === "Died") return {cat: "death", badge: "Death", verb: "died"};
+  if (t === "Buried") return {cat: "death", badge: "Burial", verb: "was buried"};
+  if (t === "Funeral") return {cat: "death", badge: "Funeral", verb: "had a funeral recorded"};
+  if (t === "Immigrated") return {cat: "other", badge: "Voyage", verb: "immigrated"};
+  if (t === "Emigrated") return {cat: "other", badge: "Voyage", verb: "emigrated"};
+  if (t === "Naturalized") return {cat: "other", badge: "Citizenship", verb: "became a naturalized citizen"};
+  if (t === "Declaration of intention") return {cat: "other", badge: "Citizenship", verb: "filed a declaration of intention"};
+  if (t === "Oath of allegiance") return {cat: "other", badge: "Oath", verb: "took an oath of allegiance"};
+  if (t === "Will") return {cat: "other", badge: "Will", verb: "signed a will"};
+  if (t === "Probate") return {cat: "other", badge: "Probate", verb: "had an estate enter probate"};
+  if (/^(?:Marriage contract|Marriage)$/i.test(t)) return {cat: "marriage", badge: "Wedding", verb: t.toLowerCase() === "marriage" ? "was married" : "entered a marriage contract"};
+  if (/^(?:Land|State land|Deed)/i.test(t)) return {cat: "other", badge: "Land", verb: `recorded a land instrument (${t.toLowerCase()})`};
+  if (/Military|Draft|War|Confederate pension/i.test(t)) return {cat: "other", badge: "Service", verb: `recorded ${t.toLowerCase()}`};
+  if (/^(?:Ordained|Confirmation|First communion|Pardon)$/i.test(t)) return {cat: "other", badge: t, verb: t === "Ordained" ? "was ordained" : t === "Pardon" ? "received a pardon" : `recorded ${t.toLowerCase()}`};
+  return null;
+}
+
+function almBestScanFor(people, y) {
+  for (const k of people) {
+    const imgs = (P[k]?.img || []).filter(i => IMG?.[i]);
+    if (!imgs.length) continue;
+    const exact = imgs.find(i => IMG[i].yr && Math.abs(IMG[i].yr - y) <= 2);
+    if (exact) return exact;
+  }
+  return null;
+}
+
+function buildAlmanacData(mode = SIDE, includeLeads = false) {
+  const roots = activeRoots(mode), rootSet = new Set(roots);
+  const gen = {};
+  for (const r of roots) {
+    const m = upMap(r);
+    for (const [k, d] of Object.entries(m)) if (!rootSet.has(k) && (!(k in gen) || d < gen[k])) gen[k] = d;
+  }
+  let fams = Object.keys(F || {}).filter(f => F[f].h in gen || F[f].w in gen || rootSet.has(F[f].h) || rootSet.has(F[f].w));
+  const tree = new Set([...roots, ...Object.keys(gen), ...fams.flatMap(f => [F[f].h, F[f].w, ...(F[f].c || [])]).filter(Boolean)]);
+  if (!tree.size) {
+    for (const k of Object.keys(P || {})) tree.add(k);
+    fams = Object.keys(F || {});
+  }
+  const exact = [], monthOnly = [];
+  let weakExactSkipped = 0;
+
+  // Seasonal counters (deduplicated per person for birth/baptism, per marriage event for weddings)
+  const birthChecked = Array(12).fill(0), birthAll = Array(12).fill(0);
+  let birthBapFallbackChecked = 0, birthBapFallbackAll = 0;
+  const wedPreChecked = Array(12).fill(0), wedPostChecked = Array(12).fill(0);
+  const wedPreAll = Array(12).fill(0), wedPostAll = Array(12).fill(0);
+
+  for (const k of tree) {
+    const p = P?.[k];
+    if (!p || !p.n || p.lv) continue;
+    const evs = p.ev || [];
+    let bStrong = null, bAny = null, chrStrong = null, chrAny = null;
+    for (const e of evs) {
+      const dt = parseAlmDate(e.d);
+      if (!dt) continue;
+      const weak = isWeakAlmEv(e);
+      if (e.t === "Born") {
+        if (!bAny) bAny = dt;
+        if (!weak && !bStrong) bStrong = dt;
+      } else if (e.t === "Christened" || e.t === "Baptized") {
+        if (!chrAny) chrAny = dt;
+        if (!weak && !chrStrong) chrStrong = dt;
+      }
+      const cls = almClassifyPersonEv(e);
+      if (!cls) continue;
+      if (weak && !includeLeads) {
+        if (dt.exact) weakExactSkipped++;
+        continue;
+      }
+      const age = p.by && (p.bq || "") !== "before " && cls.cat !== "birth" && dt.y >= p.by && dt.y - p.by <= 110 ? dt.y - p.by : null;
+      const item = {
+        mon: dt.mon, day: dt.day, y: dt.y, exact: dt.exact,
+        cat: cls.cat, badge: cls.badge, verb: cls.verb,
+        people: [k], pl: e.pl || "", ev: e.ev || "", weak, age,
+        img: almBestScanFor([k], dt.y),
+      };
+      if (dt.exact) exact.push(item);
+      else monthOnly.push(item);
+    }
+    if (bStrong) birthChecked[bStrong.mon]++;
+    else if (chrStrong) { birthChecked[chrStrong.mon]++; birthBapFallbackChecked++; }
+    if (bAny) birthAll[bAny.mon]++;
+    else if (chrAny) { birthAll[chrAny.mon]++; birthBapFallbackAll++; }
+  }
+
+  for (const fid of fams) {
+    const fam = F?.[fid];
+    if (!fam) continue;
+    const h = fam.h, w = fam.w;
+    if ((h && (!known(h) || P[h].lv)) || (w && (!known(w) || P[w].lv))) continue;
+    const pair = [h, w].filter(x => x && known(x) && !P[x].lv);
+    if (!pair.length) continue;
+    for (const e of (fam.ev || [])) {
+      if (e.t !== "Married" && !/^Marriage contract$/i.test(e.t || "")) continue;
+      const dt = parseAlmDate(e.d);
+      if (!dt) continue;
+      const weak = isWeakAlmEv(e);
+      if (e.t === "Married") {
+        if (dt.y < 1850) { wedPreAll[dt.mon]++; if (!weak) wedPreChecked[dt.mon]++; }
+        else { wedPostAll[dt.mon]++; if (!weak) wedPostChecked[dt.mon]++; }
+      }
+      if (weak && !includeLeads) {
+        if (dt.exact) weakExactSkipped++;
+        continue;
+      }
+      const isContract = /^Marriage contract$/i.test(e.t || "");
+      const item = {
+        mon: dt.mon, day: dt.day, y: dt.y, exact: dt.exact,
+        cat: "marriage", badge: isContract ? "Contract" : "Wedding",
+        verb: pair.length === 2 ? (isContract ? "signed a marriage contract" : "were married") : (isContract ? "signed a marriage contract" : "was married"),
+        people: pair, pl: e.pl || "", ev: e.ev || "", weak, age: null,
+        img: almBestScanFor(pair, dt.y),
+      };
+      if (dt.exact) exact.push(item);
+      else monthOnly.push(item);
+    }
+  }
+
+  exact.sort((a, b) => (a.mon - b.mon) || (a.day - b.day) || (a.y - b.y));
+  monthOnly.sort((a, b) => (a.mon - b.mon) || (a.y - b.y));
+
+  const sumArr = arr => arr.reduce((x, y) => x + y, 0);
+  const useAllWed = sumArr(wedPreChecked) + sumArr(wedPostChecked) < 12 && sumArr(wedPreAll) + sumArr(wedPostAll) >= sumArr(wedPreChecked) + sumArr(wedPostChecked);
+  const wedPre = useAllWed ? wedPreAll : wedPreChecked;
+  const wedPost = useAllWed ? wedPostAll : wedPostChecked;
+  const wedTotal = wedPre.map((v, i) => v + wedPost[i]);
+
+  const useAllBirth = sumArr(birthChecked) < 12 && sumArr(birthAll) >= sumArr(birthChecked);
+  const births = useAllBirth ? birthAll : birthChecked;
+  const birthBapFallback = useAllBirth ? birthBapFallbackAll : birthBapFallbackChecked;
+
+  return {
+    exact, monthOnly, weakExactSkipped,
+    seasonal: {
+      wedPre, wedPost, wedTotal, wedSum: sumArr(wedTotal), wedPreSum: sumArr(wedPre), wedPostSum: sumArr(wedPost),
+      births, birthSum: sumArr(births), birthBapFallback,
+    },
+  };
+}
+
+function seasonalWeddingsSvg(s, W = 400) {
+  const H = 205, top = 22, bot = 28, left = 32, slot = (W - left - 6) / 12, bw = Math.max(10, Math.min(24, slot - 7));
+  const mx = Math.max(...s.wedTotal, 1), sc = v => (H - top - bot) * v / mx;
+  const ticks = [0, Math.round(mx / 2), mx].filter((v, i, a) => a.indexOf(v) === i).map(v =>
+    `<line class="grid" x1="${left - 4}" x2="${W}" y1="${H - bot - sc(v)}" y2="${H - bot - sc(v)}"></line><text x="${left - 8}" y="${H - bot - sc(v) + 4}" text-anchor="end">${v}</text>`
+  ).join("");
+  const bars = MONTHS_SHORT.map((lab, i) => {
+    const pre = s.wedPre[i], post = s.wedPost[i], tot = s.wedTotal[i];
+    const cx = left + slot * i + slot / 2;
+    const hPre = pre ? Math.max(2, sc(pre)) : 0;
+    const hTot = tot ? Math.max(hPre, sc(tot)) : 0;
+    const hPost = Math.max(0, hTot - hPre);
+    const tipText = `${MONTHS_FULL[i]}: ${tot} ${tot === 1 ? "wedding" : "weddings"} (${pre} before 1850, ${post} from 1850 on). Tap to open in Almanac.`;
+    return `<a href="#/almanac/${i + 1}" class="almchartlink"><g class="hov" data-tip="${esc(tipText)}">
+      <rect x="${cx - slot / 2}" y="${top}" width="${slot}" height="${H - top - bot}" fill="transparent"></rect>
+      ${hPre > 0 ? `<rect x="${cx - bw / 2}" y="${H - bot - hPre}" width="${bw}" height="${hPre}" rx="${hPost > 0 ? 0 : 3}" fill="var(--accent)"></rect>` : ""}
+      ${hPost > 0 ? `<rect x="${cx - bw / 2}" y="${H - bot - hTot}" width="${bw}" height="${hPost}" rx="3" fill="var(--c-2)"></rect>` : ""}
+      ${tot === 0 ? `<rect x="${cx - bw / 2}" y="${H - bot - 2}" width="${bw}" height="2" fill="var(--line)"></rect>` : `<text class="val" x="${cx}" y="${H - bot - hTot - 5}" text-anchor="middle">${tot}</text>`}
+      <text x="${cx}" y="${H - 8}" text-anchor="middle">${lab}</text>
+    </g></a>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Weddings by month">${ticks}${bars}</svg>`;
+}
+
+function seasonalBirthsSvg(s, W = 400) {
+  const H = 205, top = 22, bot = 28, left = 32, slot = (W - left - 6) / 12, bw = Math.max(10, Math.min(24, slot - 7));
+  const mx = Math.max(...s.births, 1), sc = v => (H - top - bot) * v / mx;
+  const ticks = [0, Math.round(mx / 2), mx].filter((v, i, a) => a.indexOf(v) === i).map(v =>
+    `<line class="grid" x1="${left - 4}" x2="${W}" y1="${H - bot - sc(v)}" y2="${H - bot - sc(v)}"></line><text x="${left - 8}" y="${H - bot - sc(v) + 4}" text-anchor="end">${v}</text>`
+  ).join("");
+  const bars = MONTHS_SHORT.map((lab, i) => {
+    const v = s.births[i], cx = left + slot * i + slot / 2, h = v ? Math.max(2, sc(v)) : 0;
+    const pct = s.birthSum ? ((v / s.birthSum) * 100).toFixed(1) : "0.0";
+    const tipText = `${MONTHS_FULL[i]}: ${v} ${v === 1 ? "birth or baptism" : "births & baptisms"} (${pct}% of year). Tap to open in Almanac.`;
+    return `<a href="#/almanac/${i + 1}" class="almchartlink"><g class="hov" data-tip="${esc(tipText)}">
+      <rect x="${cx - slot / 2}" y="${top}" width="${slot}" height="${H - top - bot}" fill="transparent"></rect>
+      ${h > 0 ? `<rect x="${cx - bw / 2}" y="${H - bot - h}" width="${bw}" height="${h}" rx="3" fill="var(--ev-green)"></rect><text class="val" x="${cx}" y="${H - bot - h - 5}" text-anchor="middle">${v}</text>`
+        : `<rect x="${cx - bw / 2}" y="${H - bot - 2}" width="${bw}" height="2" fill="var(--line)"></rect>`}
+      <text x="${cx}" y="${H - 8}" text-anchor="middle">${lab}</text>
+    </g></a>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Births and baptisms by month">${ticks}${bars}</svg>`;
+}
+
+function almParseMonthToken(tok) {
+  if (!tok) return null;
+  const t = String(tok).trim().toLowerCase();
+  if (/^\d{1,2}$/.test(t)) { const n = +t; return n >= 1 && n <= 12 ? n - 1 : null; }
+  const idx = MONTHS_FULL.findIndex(m => m.toLowerCase() === t || m.slice(0, 3).toLowerCase() === t);
+  return idx >= 0 ? idx : null;
+}
+
+function almPersonalPresets() {
+  if (!viewYou() || !ME.anchor || !P?.[ME.anchor]) return [];
+  const out = [];
+  const findBorn = k => {
+    for (const e of (P[k]?.ev || [])) if (e.t === "Born") { const dt = parseAlmDate(e.d); if (dt?.exact) return dt; }
+    return null;
+  };
+  const meB = findBorn(ME.anchor);
+  if (meB) out.push({id: "me-bday", label: `Your birthday (${meB.day} ${MONTHS_SHORT[meB.mon]})`, mon: meB.mon, day: meB.day});
+  const si = sideInfo();
+  if (si?.sp && known(si.sp)) {
+    const spB = findBorn(si.sp);
+    if (spB && (!meB || spB.mon !== meB.mon || spB.day !== meB.day)) {
+      out.push({id: "sp-bday", label: `${si.spName}'s birthday (${spB.day} ${MONTHS_SHORT[spB.mon]})`, mon: spB.mon, day: spB.day});
+    }
+  }
+  for (const f of (P[ME.anchor]?.fams || [])) {
+    const fam = F?.[f];
+    if (!fam) continue;
+    for (const e of (fam.ev || [])) {
+      if (e.t === "Married") {
+        const dt = parseAlmDate(e.d);
+        if (dt?.exact) { out.push({id: "anniv", label: `Your anniversary (${dt.day} ${MONTHS_SHORT[dt.mon]})`, mon: dt.mon, day: dt.day}); break; }
+      }
+    }
+    if (out.some(x => x.id === "anniv")) break;
+  }
+  return out;
+}
+
+function showAlmanac(opts = {}) {
+  current = "almanac"; stop();
+  const now = new Date();
+  if (!opts.keepState) {
+    const parsedM = almParseMonthToken(opts.monArg);
+    if (parsedM !== null) {
+      ALM.mon = parsedM;
+      const dNum = opts.dayArg && /^\d{1,2}$/.test(opts.dayArg) ? +opts.dayArg : null;
+      ALM.day = dNum && dNum >= 1 && dNum <= ALM_DAYS[parsedM] ? dNum : (ALM.day && ALM.day <= ALM_DAYS[parsedM] ? ALM.day : 1);
+    } else if (ALM.mon === null || ALM.day === null) {
+      ALM.mon = now.getMonth();
+      ALM.day = now.getDate();
+    }
+  }
+  if (ALM.mon === null) ALM.mon = now.getMonth();
+  ALM.day = Math.max(1, Math.min(ALM_DAYS[ALM.mon], ALM.day || now.getDate()));
+
+  const data = buildAlmanacData(SIDE, ALM.leads);
+  const whose = esc(sideWhosePlain());
+  const si = sideInfo();
+  const catCounts = {all: data.exact.length, birth: 0, marriage: 0, death: 0, other: 0};
+  for (const x of data.exact) catCounts[x.cat] = (catCounts[x.cat] || 0) + 1;
+  if (ALM.cat !== "all" && !catCounts[ALM.cat]) ALM.cat = "all";
+
+  const filtered = ALM.cat === "all" ? data.exact : data.exact.filter(x => x.cat === ALM.cat);
+  const byDayKey = new Map();
+  const monTotals = Array(12).fill(0);
+  for (const x of filtered) {
+    monTotals[x.mon]++;
+    const key = `${x.mon}-${x.day}`;
+    if (!byDayKey.has(key)) byDayKey.set(key, []);
+    byDayKey.get(key).push(x);
+  }
+  const daysCovered = byDayKey.size;
+
+  // Busiest calendar date under active filter
+  let busyMon = now.getMonth(), busyDay = now.getDate(), busyCount = 0;
+  for (let m = 0; m < 12; m++) {
+    for (let d = 1; d <= ALM_DAYS[m]; d++) {
+      const n = (byDayKey.get(`${m}-${d}`) || []).length;
+      if (n > busyCount) { busyCount = n; busyMon = m; busyDay = d; }
+    }
+  }
+
+  // Empty branch handling when spouse side has 0 dated events
+  if (data.exact.length === 0 && si && SIDE !== "both") {
+    const bothData = buildAlmanacData("both", ALM.leads);
+    $("#view").innerHTML = `<div class="numbers almanac">
+      <div class="lwbar">${lifeWorkSwitchHtml("almanac")}${sideSwitchHtml()}</div>
+      <h1>Family almanac</h1>
+      <div class="cuempty"><p>No exact calendar dates are recorded on ${whose} side of the tree yet${bothData.exact.length ? ` (${bothData.exact.length} dated events appear across both sides)` : ""}.</p>
+        ${bothData.exact.length ? `<p><button class="btn" type="button" data-side="both">Show both sides</button></p>` : ""}</div>
+    </div>`;
+    return;
+  }
+
+  const maxMon = Math.max(...monTotals, 1);
+  const monthsRibbon = MONTHS_SHORT.map((sh, mi) => {
+    const pct = Math.round((monTotals[mi] / maxMon) * 100);
+    return `<button type="button" class="almmonbtn${mi === ALM.mon ? " on" : ""}" data-almmon="${mi}" aria-pressed="${mi === ALM.mon}">
+      <b>${sh}</b><span>${monTotals[mi]}</span><i style="width:${Math.max(8, pct)}%"></i>
+    </button>`;
+  }).join("");
+
+  const maxDayInMon = Math.max(1, ...Array.from({length: ALM_DAYS[ALM.mon]}, (_, idx) => (byDayKey.get(`${ALM.mon}-${idx + 1}`) || []).length));
+  const dayCells = Array.from({length: ALM_DAYS[ALM.mon]}, (_, idx) => {
+    const d = idx + 1;
+    const list = byDayKey.get(`${ALM.mon}-${d}`) || [];
+    const n = list.length;
+    const isSel = d === ALM.day;
+    const isToday = ALM.mon === now.getMonth() && d === now.getDate();
+    const heat = n === 0 ? 0 : n >= Math.max(5, Math.ceil(maxDayInMon * 0.7)) ? 3 : n >= 2 ? 2 : 1;
+    const catsHere = ["birth", "marriage", "death", "other"].filter(cid => list.some(x => x.cat === cid));
+    const dots = catsHere.map(cid => `<i class="dot-${cid}"></i>`).join("");
+    return `<button type="button" class="almcell heat-${heat}${isSel ? " on" : ""}${isToday ? " today" : ""}" data-almday="${d}" aria-pressed="${isSel}" aria-label="${d} ${MONTHS_FULL[ALM.mon]}: ${n} ${n === 1 ? "event" : "events"}">
+      <span class="dnum">${d}</span>
+      ${n ? `<span class="dcnt">${n}</span><span class="ddots">${dots}</span>` : `<span class="dcnt empty">&middot;</span>`}
+    </button>`;
+  }).join("");
+
+  const todayMon = now.getMonth(), todayDay = now.getDate();
+  const presets = [
+    {label: `Today (${todayDay} ${MONTHS_SHORT[todayMon]})`, mon: todayMon, day: todayDay},
+    ...almPersonalPresets(),
+    ...(busyCount > 0 ? [{label: `Busiest day (${busyDay} ${MONTHS_SHORT[busyMon]} · ${busyCount})`, mon: busyMon, day: busyDay}] : []),
+  ];
+  const presetBtns = presets.map(pr => {
+    const active = ALM.mon === pr.mon && ALM.day === pr.day;
+    return `<button type="button" data-almgo="${pr.mon}-${pr.day}" aria-pressed="${active}">${esc(pr.label)}</button>`;
+  }).join("") + (daysCovered > 1 ? `<button type="button" data-almsurprise="1" aria-pressed="false">Surprise date</button>` : "");
+
+  const catChips = ALM_CATS.filter(c => c.id === "all" || catCounts[c.id] > 0).map(c =>
+    `<button type="button" data-almcat="${c.id}" aria-pressed="${ALM.cat === c.id}">${c.color ? `<i class="almcatdot" style="background:${c.color}"></i>` : ""}${esc(c.label)} (${catCounts[c.id]})</button>`
+  ).join("");
+
+  const dayList = byDayKey.get(`${ALM.mon}-${ALM.day}`) || [];
+  const curYear = now.getFullYear();
+
+  // Nearest previous and next calendar days with >= 1 event when selected day is empty
+  const stepDay = (m, d, dir) => {
+    let nm = m, nd = d + dir;
+    if (nd < 1) { nm = (nm + 11) % 12; nd = ALM_DAYS[nm]; }
+    else if (nd > ALM_DAYS[nm]) { nm = (nm + 1) % 12; nd = 1; }
+    return [nm, nd];
+  };
+  const findNearest = dir => {
+    let m = ALM.mon, d = ALM.day;
+    for (let step = 0; step < 366; step++) {
+      [m, d] = stepDay(m, d, dir);
+      const hits = byDayKey.get(`${m}-${d}`);
+      if (hits && hits.length) return {mon: m, day: d, count: hits.length};
+    }
+    return null;
+  };
+
+  const renderEventRow = x => {
+    const whoHtml = x.people.length === 2
+      ? `<a href="#/p/${x.people[0]}">${esc(P[x.people[0]].n)}</a> and <a href="#/p/${x.people[1]}">${esc(P[x.people[1]].n)}</a>`
+      : `<a href="#/p/${x.people[0]}">${esc(P[x.people[0]].n)}</a>`;
+    const rel = x.people.length === 1 ? relLabel(x.people[0]) : (relLabel(x.people[0]) || relLabel(x.people[1]));
+    const hedge = x.weak ? "reportedly " : "";
+    const ageNote = x.age !== null && x.age > 0 ? ` (aged about ${x.age})` : "";
+    const ago = curYear >= x.y ? `${curYear - x.y} ${curYear - x.y === 1 ? "year" : "years"} ago` : "";
+    const evLab = evLabel(x.ev);
+    const thumb = x.img && IMG[x.img] ? `<button type="button" class="tmrecbtn almthumb" data-img="${esc(x.img)}"><img loading="lazy" src="${esc(IMG[x.img].th)}" alt=""><span>View scan</span></button>` : "";
+    return `<li class="almrow cat-${x.cat}">
+      <div class="almyrcol"><span class="almyr">${x.y}</span>${ago ? `<span class="almago">${esc(ago)}</span>` : ""}</div>
+      <div class="almbody">
+        <div class="almhead"><span class="almbadge cat-${x.cat}">${esc(x.badge)}</span>${rel ? `<span class="almrel">${esc(rel)}</span>` : ""}${evLab ? evBadge(evLab) : ""}</div>
+        <div class="almwhat">${whoHtml} ${hedge}${esc(x.verb)}${esc(ageNote)}.</div>
+        ${x.pl ? `<div class="almwhere">${esc(x.pl)}</div>` : ""}
+        ${thumb}
+      </div>
+    </li>`;
+  };
+
+  let dayBodyHtml = "";
+  if (dayList.length) {
+    dayBodyHtml = `<ul class="almlist">${dayList.map(renderEventRow).join("")}</ul>`;
+  } else {
+    const prevHit = findNearest(-1), nextHit = findNearest(1);
+    const catName = (ALM_CATS.find(c => c.id === ALM.cat) || ALM_CATS[0]).label.toLowerCase();
+    dayBodyHtml = `<div class="almempty">
+      <p>No recorded ${ALM.cat === "all" ? "events" : esc(catName)} fall on <b>${ALM.day} ${MONTHS_FULL[ALM.mon]}</b> on ${whose} side yet.</p>
+      ${prevHit || nextHit ? `<div class="almnear">
+        ${prevHit ? `<button type="button" class="btn ghost" data-almgo="${prevHit.mon}-${prevHit.day}">&lsaquo; ${prevHit.day} ${MONTHS_SHORT[prevHit.mon]} (${prevHit.count})</button>` : ""}
+        ${nextHit && (!prevHit || nextHit.mon !== prevHit.mon || nextHit.day !== prevHit.day) ? `<button type="button" class="btn ghost" data-almgo="${nextHit.mon}-${nextHit.day}">${nextHit.day} ${MONTHS_SHORT[nextHit.mon]} (${nextHit.count}) &rsaquo;</button>` : ""}
+      </div>` : ""}
+    </div>`;
+  }
+
+  const monOnlyHere = (ALM.cat === "all" ? data.monthOnly : data.monthOnly.filter(x => x.cat === ALM.cat)).filter(x => x.mon === ALM.mon);
+  const monOnlyHtml = monOnlyHere.length ? `<details class="almmononly">
+    <summary>Also recorded in ${MONTHS_FULL[ALM.mon]} without an exact day (${monOnlyHere.length})</summary>
+    <ul class="almlist">${monOnlyHere.map(renderEventRow).join("")}</ul>
+  </details>` : "";
+
+  const monOpts = MONTHS_FULL.map((nm, mi) => `<option value="${mi}" ${mi === ALM.mon ? "selected" : ""}>${nm} (${monTotals[mi]})</option>`).join("");
+  const dayOpts = Array.from({length: ALM_DAYS[ALM.mon]}, (_, idx) => {
+    const d = idx + 1, cnt = (byDayKey.get(`${ALM.mon}-${d}`) || []).length;
+    return `<option value="${d}" ${d === ALM.day ? "selected" : ""}>${d} ${MONTHS_SHORT[ALM.mon]}${cnt ? ` (${cnt})` : ""}</option>`;
+  }).join("");
+
+  const leadsToggle = data.weakExactSkipped > 0 || ALM.leads
+    ? `<label class="almleads"><input type="checkbox" id="almleadschk" ${ALM.leads ? "checked" : ""}> Include unchecked leads${!ALM.leads && data.weakExactSkipped ? ` (${data.weakExactSkipped})` : ""}</label>`
+    : "";
+
+  $("#view").innerHTML = `<div class="numbers almanac">
+    <div class="lwbar">${lifeWorkSwitchHtml("almanac")}${sideSwitchHtml()}</div>
+    <h1>Family almanac</h1>
+    <p class="sub">All 12 months of ${whose} family history (${filtered.length.toLocaleString()} dated ${filtered.length === 1 ? "event" : "events"} across ${daysCovered} of 366 calendar days). Check your own birthday or anniversary, or tap any day below. Living relatives are left out.</p>
+    <section class="chart almpicker">
+      <div class="almdialrow">
+        <div class="almdial">
+          <button type="button" class="btn ghost almstep" data-almstep="-1" aria-label="Previous day">&lsaquo; Prev</button>
+          <select id="almmon" aria-label="Month">${monOpts}</select>
+          <select id="almday" aria-label="Day">${dayOpts}</select>
+          <button type="button" class="btn ghost almstep" data-almstep="1" aria-label="Next day">Next &rsaquo;</button>
+        </div>
+        ${leadsToggle}
+      </div>
+      <div class="chips almpresets">${presetBtns}</div>
+      <div class="chips almcats">${catChips}</div>
+    </section>
+    <section class="chart almcal">
+      <div class="almmonths" role="group" aria-label="Months of the year">${monthsRibbon}</div>
+      <div class="almcalhead">
+        <h2>${MONTHS_FULL[ALM.mon]}</h2>
+        <span>${monTotals[ALM.mon]} recorded ${monTotals[ALM.mon] === 1 ? "event" : "events"} in ${MONTHS_FULL[ALM.mon]} &middot; tap a date (1 to ${ALM_DAYS[ALM.mon]})</span>
+      </div>
+      <div class="almgrid" role="group" aria-label="Days in ${MONTHS_FULL[ALM.mon]}">${dayCells}</div>
+    </section>
+    <section class="chart almdaypanel" id="almdaypanel">
+      <div class="almdayhead">
+        <h2>${ALM.day} ${MONTHS_FULL[ALM.mon]} in the family</h2>
+        <span>${dayList.length} ${dayList.length === 1 ? "record" : "records"}${ALM.mon === todayMon && ALM.day === todayDay ? " &middot; Today" : ""}</span>
+      </div>
+      ${dayBodyHtml}
+      ${monOnlyHtml}
+      <p class="almfootlink"><a href="#/numbers">See seasonal wedding &amp; birth patterns across the centuries in Numbers &amp; patterns &rsaquo;</a></p>
+    </section>
+  </div>`;
+
+  const syncAlmUrl = () => {
+    const nh = `#/almanac/${ALM.mon + 1}/${ALM.day}`;
+    if (location.hash !== nh) history.replaceState(null, "", nh);
+  };
+  const box = $("#view .almanac");
+  $("#almmon", box)?.addEventListener("change", e => {
+    ALM.mon = +e.target.value;
+    ALM.day = Math.min(ALM.day, ALM_DAYS[ALM.mon]);
+    syncAlmUrl();
+    showAlmanac({keepState: true});
+  });
+  $("#almday", box)?.addEventListener("change", e => {
+    ALM.day = +e.target.value;
+    syncAlmUrl();
+    showAlmanac({keepState: true});
+  });
+  $("#almleadschk", box)?.addEventListener("change", e => {
+    ALM.leads = !!e.target.checked;
+    showAlmanac({keepState: true});
+  });
+  box?.addEventListener("click", e => {
+    const mb = e.target.closest("[data-almmon]");
+    if (mb) {
+      ALM.mon = +mb.dataset.almmon;
+      ALM.day = Math.min(ALM.day, ALM_DAYS[ALM.mon]);
+      syncAlmUrl();
+      showAlmanac({keepState: true});
+      return;
+    }
+    const db = e.target.closest("[data-almday]");
+    if (db) {
+      ALM.day = +db.dataset.almday;
+      syncAlmUrl();
+      showAlmanac({keepState: true});
+      return;
+    }
+    const st = e.target.closest("[data-almstep]");
+    if (st) {
+      const [nm, nd] = stepDay(ALM.mon, ALM.day, +st.dataset.almstep);
+      ALM.mon = nm; ALM.day = nd;
+      syncAlmUrl();
+      showAlmanac({keepState: true});
+      return;
+    }
+    const goBtn = e.target.closest("[data-almgo]");
+    if (goBtn) {
+      const [gm, gd] = goBtn.dataset.almgo.split("-").map(Number);
+      ALM.mon = gm; ALM.day = gd;
+      syncAlmUrl();
+      showAlmanac({keepState: true});
+      return;
+    }
+    const cb = e.target.closest("[data-almcat]");
+    if (cb) {
+      ALM.cat = cb.dataset.almcat;
+      showAlmanac({keepState: true});
+      return;
+    }
+    if (e.target.closest("[data-almsurprise]")) {
+      const pool = [...byDayKey.entries()].filter(([key, arr]) => arr.length >= 2 && key !== `${ALM.mon}-${ALM.day}`);
+      const fallback = [...byDayKey.entries()].filter(([key]) => key !== `${ALM.mon}-${ALM.day}`);
+      const pickList = pool.length ? pool : fallback;
+      if (pickList.length) {
+        const [pm, pd] = pickList[Math.floor(Math.random() * pickList.length)][0].split("-").map(Number);
+        ALM.mon = pm; ALM.day = pd;
+        syncAlmUrl();
+        showAlmanac({keepState: true});
+      }
+    }
+  });
+}
+
 function showNumbers() {
   current = "numbers"; stop();
   // Counted from the active side (reader, spouse, or both) when the tree has their ancestors, otherwise from the site's root person.
@@ -4133,8 +4669,37 @@ function showNumbers() {
     }
   }
   const chainsMerged = [...byChain.values()];
-
   const sec = (title, cap, body, tbl) => `<section class="chart"><h2>${title}</h2><p class="cap">${cap}</p>${body}${tbl || ""}</section>`;
+
+  // Seasonal wedding & birth rhythms across the 12 months
+  const almSeason = buildAlmanacData(SIDE, false).seasonal;
+  let seasonalHtml = "";
+  if (almSeason.wedSum >= 12 || almSeason.birthSum >= 12) {
+    let wedSec = "";
+    if (almSeason.wedSum >= 12) {
+      const maxW = Math.max(...almSeason.wedTotal);
+      const minW = Math.min(...almSeason.wedTotal);
+      const peakMons = MONTHS_FULL.filter((_, i) => almSeason.wedTotal[i] === maxW);
+      const lowMons = MONTHS_FULL.filter((_, i) => almSeason.wedTotal[i] === minW);
+      const wedCap = `Month of marriage across ${almSeason.wedSum} dated weddings (peak in ${joinPlain(peakMons)} at ${maxW}; quietest in ${joinPlain(lowMons)} at ${minW}). In pre-1850 farming parishes, couples married after the autumn harvest before Advent and in winter before Lent; after 1850 the calendar flattened out. Tap a bar to browse that month.`;
+      const wedLegend = `<div class="legendrow"><span><i style="background:var(--accent)"></i>Before 1850 (${almSeason.wedPreSum})</span><span><i style="background:var(--c-2)"></i>1850 &amp; later (${almSeason.wedPostSum})</span></div>`;
+      wedSec = sec("Weddings across the year", wedCap, seasonalWeddingsSvg(almSeason, CW2) + wedLegend,
+        table(["Month", "Weddings", "Before 1850", "1850 & later"], MONTHS_FULL.map((m, i) => [m, almSeason.wedTotal[i], almSeason.wedPre[i], almSeason.wedPost[i]])));
+    }
+    let birthSec = "";
+    if (almSeason.birthSum >= 12) {
+      const maxB = Math.max(...almSeason.births);
+      const peakBMons = MONTHS_FULL.filter((_, i) => almSeason.births[i] === maxB);
+      const bapNote = almSeason.birthBapFallback > 0 ? " Where a register recorded only the baptism (usually within days of birth), that month is used so earlier parish centuries are included." : "";
+      const birthCap = `Month of birth across ${almSeason.birthSum} relatives (highest in ${joinPlain(peakBMons)} at ${maxB}), counting each person once.${bapNote} Tap a bar to open that month in the Almanac.`;
+      birthSec = sec("Births & baptisms across the year", birthCap, seasonalBirthsSvg(almSeason, CW2),
+        table(["Month", "People", "Share"], MONTHS_FULL.map((m, i) => [m, almSeason.births[i], ((almSeason.births[i] / almSeason.birthSum) * 100).toFixed(1) + "%"])));
+    }
+    seasonalHtml = wedSec && birthSec
+      ? `<div class="cols2">${wedSec}${birthSec}</div>`
+      : (wedSec || birthSec);
+  }
+
   $("#view").innerHTML = `<div class="numbers">
     <div class="lwbar">${lifeWorkSwitchHtml("numbers")}${sideSwitchHtml()}</div>
     <h1>The family in numbers</h1>
@@ -4163,6 +4728,7 @@ function showNumbers() {
       ${sec("The most common first names", `First given names of everyone in ${whose} tree, with spellings in other languages counted together (Johann, Jean and John are all John).`, hbars(nameRows, {labelW: 100, W: CW2}),
         table(["Name", "People"], nameRows.map(r => [r.label, r.value])))}
     </div>
+    ${seasonalHtml}
     ${sec("Names handed down", `Where a child on ${whose} direct line carries a parent's given name, generation after generation. Spellings in other languages count as the same name (Louis and Lewis, Johann and John).`,
       `<ul class="chains">${chainsMerged.slice(0, 14).map(c => `<li><span class="nm">${esc(c.names.join(" / "))}, ${c.ch.length} generations:</span> ${c.ch.map(k => `<a href="#/p/${k}">${esc(P[k].n)}</a> (${P[k].by || "?"})`).join(" &rarr; ")}</li>`).join("") || "<li>None found.</li>"}</ul>`)}
   </div>`;
@@ -4896,7 +5462,7 @@ function showWork() {
 
 // ---------- time machine & same age as you (#/years) ----------
 function lifeWorkSwitchHtml(mode) {
-  return `<div class="treeswitch lifeworkswitch" role="group" aria-label="Life and work views"><a href="#/work" class="${mode === "work" ? "on" : ""}">Work &amp; wealth</a><a href="#/years" class="${mode === "years" ? "on" : ""}">Time machine &amp; ages</a><a href="#/numbers" class="${mode === "numbers" ? "on" : ""}">Numbers &amp; patterns</a></div>`;
+  return `<div class="treeswitch lifeworkswitch" role="group" aria-label="Life and work views"><a href="#/work" class="${mode === "work" ? "on" : ""}">Work &amp; wealth</a><a href="#/years" class="${mode === "years" ? "on" : ""}">Time machine &amp; ages</a><a href="#/almanac" class="${mode === "almanac" ? "on" : ""}">Family almanac</a><a href="#/numbers" class="${mode === "numbers" ? "on" : ""}">Numbers &amp; patterns</a></div>`;
 }
 
 const TM = {
@@ -6504,7 +7070,6 @@ addEventListener("keydown", e => {
 });
 
 // ---------- home: a welcome, a search, the reader's own family, the stories and the other pages ----------
-const MONTHS_FULL = "January February March April May June July August September October November December".split(" ");
 // Events with an exact date that fall today, or on the next day within a week that has any. Living people are
 // left out, and so are dates the research notes grade as a lead, a possibility or a conflict, or outside the reader's family scope.
 function onThisDay() {
@@ -6570,7 +7135,8 @@ function showHome() {
       <div class="storylist">${topStories.map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="k">${esc(st.line ? "The " + st.line + " line" : "")}</div><h3>${esc(st.title)}</h3><p>${esc(st.subtitle)}</p></a>`).join("")}</div>
       <div class="homestorylinks">${stories.length > 3 ? `<a class="more" href="#/stories">All ${stories.length} branch chapters &rsaquo;</a>` : ""}${(D.curiosities || []).length ? `<a class="more" href="#/curiosities">Cabinet of curiosities: ${(curiositiesForSide("both", true).list.length || (D.curiosities || []).length)} one-minute archive scenes &rsaquo;</a>` : ""}</div></section>` : ""}
     ${day ? `<section><h2>${day.off === 0 ? "On this day in the family" : `Coming up on ${day.d.getDate()} ${MONTHS_FULL[day.d.getMonth()]}`}</h2>
-      <ul class="onthisday">${day.hits.map(x => `<li><span class="yr">${x.y}</span><a href="#/p/${x.k}">${esc(x.text)}</a>, ${day.year - x.y} years ago${x.pl ? `<div class="where">${esc(x.pl)}</div>` : "."}</li>`).join("")}</ul></section>` : ""}
+      <ul class="onthisday">${day.hits.map(x => `<li><span class="yr">${x.y}</span><a href="#/p/${x.k}">${esc(x.text)}</a>, ${day.year - x.y} years ago${x.pl ? `<div class="where">${esc(x.pl)}</div>` : "."}</li>`).join("")}</ul>
+      <p style="margin:8px 0 0"><a class="more" href="#/almanac/${day.d.getMonth() + 1}/${day.d.getDate()}">Open the 12-month family almanac: check your birthday or anniversary &rsaquo;</a></p></section>` : ""}
     <section><h2>More to explore</h2><div class="tilegrid">
       <a class="tile2" href="#/tree"><b>Family tree</b><span>${linked ? "Everyone you descend from" : `Everyone ${esc(viewName())} descends from`}, in one picture.</span></a>
       <a class="tile2" href="#/timeline"><b>Timeline</b><span>Every ancestor's life, century by century, by family line.</span></a>
@@ -6584,6 +7150,7 @@ function showHome() {
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>
       <a class="tile2" href="#/work"><b>Work &amp; wealth</b><span>How the family made a living, and what they owned, across the centuries.</span></a>
       <a class="tile2" href="#/years"><b>Time machine &amp; ages</b><span>Pick any year to see who was alive, or see what ancestors were doing at your age.</span></a>
+      <a class="tile2" href="#/almanac"><b>Family almanac</b><span>Browse all 12 months of family birthdays, weddings, and milestones, or check your own date.</span></a>
       <a class="tile2" href="#/records"><b>Records</b><span>${recCount} original documents you can look at closely.</span></a>
       ${(D.signatures || []).length ? `<a class="tile2" href="#/signatures"><b>In their own hand</b><span>${(D.signatures || []).length} ancestor signatures, monograms, house marks, and seals across four centuries.</span></a>` : ""}
       <a class="tile2" href="#/numbers"><b>Numbers</b><span>How long they lived, the names handed down, and more.</span></a>
