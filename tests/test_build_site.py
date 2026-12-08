@@ -1667,6 +1667,126 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["afterExpandCu"], 1)
         self.assertEqual(out["unlinkedCu"], 1)
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_pedigree_collapse_diamond_double_cousins_and_side_toggle(self):
+        out = self.run_app("""
+          ROOTNAME = "Adrian";
+          D = {root: "I900"};
+          P = {
+            // Viewer I1 descends from gateway couple I50 + I51 along 2 unequal-length lines (depths 4 and 5)
+            // reuniting at I10 (child of cousin marriage I20 + I21), with upstream ancestor I60 above I50.
+            I900: {sx: "M", lv: 1, famc: ["F_ROOT"], fams: []},
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, famc: ["F_PAR"], fams: ["F_ROOT"]},
+            I2: {n: "Spouse Clean", sn: "Clean", sx: "F", by: 1981, famc: ["F_SP"], fams: ["F_ROOT"]},
+            I200: {n: "Spouse Parent", sn: "Clean", sx: "M", by: 1948, dy: 2018, famc: [], fams: ["F_SP"]},
+            I10: {n: "Luther Rejoin", sn: "Trexler", sx: "M", by: 1880, dy: 1950, famc: ["F_REJOIN"], fams: ["F_PAR"]},
+            I20: {n: "Agnes Short", sn: "Eagle", sx: "F", by: 1852, dy: 1920, famc: ["F_B1"], fams: ["F_REJOIN"]},
+            I21: {n: "Levi Long", sn: "Trexler", sx: "M", by: 1850, dy: 1918, famc: ["F_B2B"], fams: ["F_REJOIN"]},
+            I30: {n: "Solomon Branch", sn: "Eagle", sx: "M", by: 1810, dy: 1880, famc: ["F_GATE"], fams: ["F_B1"]},
+            I31: {n: "Polly Branch", sn: "Eagle", sx: "F", by: 1812, dy: 1885, famc: ["F_GATE"], fams: ["F_B2A"]},
+            I41: {n: "Caleb Mid", sn: "Trexler", sx: "M", by: 1832, dy: 1899, famc: ["F_B2A"], fams: ["F_B2B"]},
+            I50: {n: "George Gateway", sn: "Eagle", sx: "M", by: 1768, dy: 1847, famc: ["F_UP"], fams: ["F_GATE"]},
+            I51: {n: "Mary Haldeman", sn: "Haldeman", sx: "F", by: 1770, dy: 1837, famc: [], fams: ["F_GATE"]},
+            I60: {n: "John Upstream", sn: "Eagle", sx: "M", by: 1740, dy: 1805, famc: [], fams: ["F_UP"]},
+            // Double-cousin married pair I70 + I71 sharing two independent couples (I80+I81 at [2,2], I82+I83 at [2,3])
+            I70: {n: "John Macy Jr.", sn: "Macy", sx: "M", by: 1675, dy: 1751, famc: ["F_DC_J"], fams: ["F_DC_MAR"]},
+            I71: {n: "Judith Worth", sn: "Worth", sx: "F", by: 1689, dy: 1767, famc: ["F_DC_W"], fams: ["F_DC_MAR"]},
+            I72: {n: "John Macy Sr.", sn: "Macy", sx: "M", by: 1655, dy: 1691, famc: ["F_MACY"], fams: ["F_DC_J"]},
+            I73: {n: "Deborah Gardner", sn: "Gardner", sx: "F", by: 1658, dy: 1712, famc: ["F_GARD"], fams: ["F_DC_J"]},
+            I74: {n: "John Worth", sn: "Worth", sx: "M", by: 1666, dy: 1732, famc: ["F_WORTH"], fams: ["F_DC_W"]},
+            I75: {n: "Miriam Gardner", sn: "Gardner", sx: "F", by: 1665, dy: 1702, famc: ["F_GARD"], fams: ["F_DC_W"]},
+            I76: {n: "Sarah Macy", sn: "Macy", sx: "F", by: 1646, dy: 1701, famc: ["F_MACY"], fams: ["F_WORTH"]},
+            I80: {n: "Richard Gardner", sn: "Gardner", sx: "M", by: 1626, dy: 1688, famc: [], fams: ["F_GARD"]},
+            I81: {n: "Sarah Shattuck", sn: "Shattuck", sx: "F", by: 1632, dy: 1724, famc: [], fams: ["F_GARD"]},
+            I82: {n: "Thomas Macy", sn: "Macy", sx: "M", by: 1608, dy: 1682, famc: [], fams: ["F_MACY"]},
+            I83: {n: "Sarah Hopcott", sn: "Hopcott", sx: "F", by: 1612, dy: 1706, famc: [], fams: ["F_MACY"]},
+          };
+          F = {
+            F_ROOT: {h: "I1", w: "I2", c: ["I900"]},
+            F_PAR: {h: "I10", w: null, c: ["I1"]},
+            F_SP: {h: "I200", w: null, c: ["I2"]},
+            F_REJOIN: {h: "I21", w: "I20", c: ["I10"]},
+            F_B1: {h: "I30", w: null, c: ["I20"]},
+            F_B2A: {h: null, w: "I31", c: ["I41"]},
+            F_B2B: {h: "I41", w: null, c: ["I21"]},
+            F_GATE: {h: "I50", w: "I51", c: ["I30", "I31"]},
+            F_UP: {h: "I60", w: null, c: ["I50"]},
+            F_DC_MAR: {h: "I70", w: "I71", c: []},
+            F_DC_J: {h: "I72", w: "I73", c: ["I70"]},
+            F_DC_W: {h: "I74", w: "I75", c: ["I71"]},
+            F_WORTH: {h: null, w: "I76", c: ["I74"]},
+            F_GARD: {h: "I80", w: "I81", c: ["I73", "I75"]},
+            F_MACY: {h: "I82", w: "I83", c: ["I72", "I76"]},
+          };
+          ME = {anchor: "I1", self: true}; FAMSCOPE = null;
+          const dmGate = collapseDiamond("I1", "I50", 6);
+          const dmUp = collapseDiamond("I1", "I60", 6);
+          const ownT = tangledForSide("own");
+          const spT = tangledForSide("spouse");
+          const bothT = tangledForSide("both");
+          const pInfoGate = personTangledInfo("I50");
+          const pHtmlGate = personTangledHtml("I50", pInfoGate);
+          const dcGroups = collateralLcaGroups("I70", "I71");
+          const pInfoDc = personTangledInfo("I70");
+          const pHtmlDc = personTangledHtml("I70", pInfoDc);
+          // Flip viewer to I2 (whose own branch has 0 collapses)
+          ME = {anchor: "I2", self: true}; FAMSCOPE = null;
+          const cleanOwn = tangledForSide("own");
+          const cleanSp = tangledForSide("spouse");
+          // Unlinked public reader where I900 and I1 are living stubs without names
+          delete P.I1.n; P.I1.lv = 1;
+          delete P.I2.n; P.I2.lv = 1;
+          ME = {anchor: "I900", self: false}; FAMSCOPE = null;
+          const pubT = tangledForSide("own");
+          const pubDm = collapseDiamond("I900", "I50", 6);
+          JSON.stringify({
+            dmGate,
+            dmUpTrunk: dmUp.upperTrunk,
+            dmUpSplit: [dmUp.splitAt, dmUp.splitMate],
+            ownGateways: ownT.gateways.map(g => [g.top, g.mate, g.total, g.depths]),
+            ownUp: ownT.upstream.map(u => u.top),
+            ownMulti: ownT.multiCount,
+            spGateways: spT.gateways,
+            spMulti: spT.multiCount,
+            bothGateways: bothT.gateways.map(g => [g.top, g.sideTag]),
+            pHtmlGate,
+            dcGroups: dcGroups.map(g => [g.top, g.mate, g.term, pluralKinTerm(g.term)]),
+            pHtmlDc,
+            cleanOwnCount: cleanOwn.gateways.length,
+            cleanSpCount: cleanSp.gateways.length,
+            pubGateways: pubT.gateways.map(g => g.top),
+            pubRootName: relPersonName("I900"),
+            pubLivingName: relPersonName("I1"),
+            pubRejoinAt: pubDm.rejoinAt,
+          })""")
+        self.assertEqual(out["dmGate"]["total"], 2)
+        self.assertEqual(out["dmGate"]["depths"], [4, 5])
+        self.assertEqual(out["dmGate"]["upperTrunk"], ["I50"])
+        self.assertEqual(out["dmGate"]["splitMate"], "I51")
+        self.assertEqual(out["dmGate"]["rejoinAt"], "I10")
+        self.assertEqual(out["dmGate"]["lowerStem"], ["I10", "I1"])
+        self.assertEqual(out["dmUpTrunk"], ["I60", "I50"])
+        self.assertEqual(out["dmUpSplit"], ["I50", "I51"])
+        self.assertEqual(out["ownGateways"], [["I50", "I51", 2, [4, 5]]])
+        self.assertEqual(out["ownUp"], ["I60"])
+        self.assertEqual(out["ownMulti"], 3)
+        self.assertEqual(out["spGateways"], [])
+        self.assertEqual(out["spMulti"], 0)
+        self.assertEqual(out["bothGateways"], [["I50", "Your side"]])
+        self.assertIn("both your 2nd great-grandfather and 3rd great-grandfather", out["pHtmlGate"])
+        self.assertEqual(out["dcGroups"], [
+            ["I80", "I81", "1st cousin", "1st cousins"],
+            ["I82", "I83", "1st cousin once removed", "1st cousins once removed"],
+        ])
+        self.assertIn("Double-cousin marriage", out["pHtmlDc"])
+        self.assertIn("1st cousins once removed", out["pHtmlDc"])
+        self.assertEqual(out["cleanOwnCount"], 0)
+        self.assertEqual(out["cleanSpCount"], 1)
+        self.assertEqual(out["pubGateways"], ["I50"])
+        self.assertEqual(out["pubRootName"], "Adrian")
+        self.assertEqual(out["pubLivingName"], "Living relative")
+        self.assertEqual(out["pubRejoinAt"], "I10")
+
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")
 class DeepPedigreeTests(unittest.TestCase):

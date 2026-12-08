@@ -329,7 +329,7 @@ function navGroups() {
         {href: "#/tree", routes: ["tree"], label: "Fan chart", sub: "All ancestors in one wheel"},
         {href: "#/kin", routes: ["kin"], label: "Tree with siblings", sub: "Parents, brothers, and sisters"},
         {href: "#/timeline", routes: ["timeline"], label: "Lifespan timeline", sub: "Every life century by century"},
-        {href: "#/related", routes: ["related"], label: "How are we related?", sub: "Connect any two family members"},
+        {href: "#/related", routes: ["related", "tangled"], label: "How are we related?", sub: "Kinship paths, double cousins & tangled roots"},
       ],
     },
     {tab: "map", label: mapItems.length > 1 ? "Places & maps" : "Map", href: "#/map", items: mapItems},
@@ -462,7 +462,7 @@ function closeMenu() {
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", numbers: "work", records: "records", signatures: "records"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", numbers: "work", records: "records", signatures: "records"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -498,7 +498,7 @@ function route() {
   if (h[0] === "tree") return showTree(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
   if (h[0] === "kin") return showKin(h[1] && P[h[1]] ? h[1] : sideTreeRoot(), h[2] && P[h[2]] ? h[2] : null);
   if (h[0] === "timeline") return showLives(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
-  if (h[0] === "related") return showRelated(P[h[1]] ? h[1] : null, P[h[2]] ? h[2] : null);
+  if (h[0] === "related" || h[0] === "tangled") return showRelated(P[h[1]] ? h[1] : null, P[h[2]] ? h[2] : null);
   if (h[0] === "records") return showRecords();
   if (h[0] === "signatures") return showSignatures(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "p" && P[h[1]]) return showPerson(h[1]);
@@ -553,6 +553,17 @@ function viewClick(ev) {
       return;
     }
     if (current === "numbers") { showNumbers(); return; }
+    if (current === "related") {
+      const roots = new Set([si.me, si.sp, si.both, D?.root].filter(Boolean));
+      const nextA = known(target) ? target : (known(si.me) ? si.me : null);
+      if (REL.b && nextA && (REL.b in upMapC(nextA)) && (!REL.a || roots.has(REL.a))) {
+        const nh = `#/related/${nextA}/${REL.b}`;
+        if (location.hash === nh) showRelated(nextA, REL.b); else location.hash = nh;
+      } else {
+        if (location.hash === "#/related") showRelated(nextA, null); else location.hash = "#/related";
+      }
+      return;
+    }
   }
   const mt = t.closest("[data-maptoggle]");
   if (mt) {
@@ -943,7 +954,11 @@ function showPerson(k) {
     ["Children", kids],
   ].filter(([, arr]) => arr.length).map(([hd, arr]) => `<div class="famgroup"><h3>${hd}</h3><div class="cards">${arr.join("")}</div></div>`);
   const onMap = (p.ev || []).some(e => coords(e.pk));
-  const relBtn = rel && k !== ME.anchor && known(ME.anchor) ? `<a class="btn ghost" href="#/related/${ME.anchor}/${k}">${viewYou() ? "How you are related" : `How ${esc(viewName())} is related`}</a>` : "";
+  const tangled = personTangledInfo(k);
+  const relBtnLabel = tangled && tangled.dm && tangled.dm.desc === ME.anchor
+    ? (viewYou() ? `See all ${tangled.dm.total} lines to you` : `See all ${tangled.dm.total} lines to ${esc(viewName())}`)
+    : (viewYou() ? "How you are related" : `How ${esc(viewName())} is related`);
+  const relBtn = rel && k !== ME.anchor && known(ME.anchor) ? `<a class="btn ghost" href="#/related/${ME.anchor}/${k}">${relBtnLabel}</a>` : "";
   view.innerHTML = `<article class="person">${back}
     <header class="phead">
       ${rel ? `<div class="rel">${esc(rel)}</div>` : ""}
@@ -963,6 +978,7 @@ function showPerson(k) {
         ${(D.service || []).some(x => x.person === k) ? `<a class="btn ghost" href="#/service/${k}">Military service</a>` : ""}
         <button class="btn ghost" type="button" data-print>Print this page</button>
       </div>
+      ${personTangledHtml(k, tangled)}
       ${personSignaturesHtml(k, first)}
     </header>
     ${(p.story || []).length ? `<section><h2>${first}'s story</h2><div class="bio">${p.story.map(x => `<h4>${esc(x.head)}</h4>${x.html}`).join("")}</div></section>` : ""}
@@ -6564,7 +6580,7 @@ function showHome() {
       ${(D.villages || []).length ? `<a class="tile2" href="#/villages"><b>Ancestral villages</b><span>Neighboring parishes where our families stood as godparents, witnesses, and neighbors before marrying.</span></a>` : ""}
       ${(D.plats || []).length ? `<a class="tile2" href="#/plats"><b>Land &amp; plats</b><span>${(D.plats || []).length} frontier land grants, metes-and-bounds survey plats, and chains of title.</span></a>` : ""}
       ${(D.neighborhoods || []).length ? `<a class="tile2" href="#/neighborhoods"><b>Old neighborhoods</b><span>Walk the streets, churches, and workplaces of ${(D.neighborhoods || []).length} family cities.</span></a>` : ""}
-      <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people and see the link between them.</span></a>
+      <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people to trace their link, or explore double cousins and tangled roots.</span></a>
       <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>
       <a class="tile2" href="#/work"><b>Work &amp; wealth</b><span>How the family made a living, and what they owned, across the centuries.</span></a>
       <a class="tile2" href="#/years"><b>Time machine &amp; ages</b><span>Pick any year to see who was alive, or see what ancestors were doing at your age.</span></a>
@@ -6578,7 +6594,312 @@ function showHome() {
   attachSearch($("#hq"), $("#hqres"), k => { location.hash = "#/p/" + k; });
 }
 
-// ---------- how are we related: the shortest path between two people through a shared ancestor ----------
+// ---------- how are we related: kinship paths, double cousins, and pedigree collapse ----------
+const REL = {a: null, b: null};
+let ANCDAG_P = null, ANCDAG_F = null, ANCDAG = {};
+function relPersonName(k) {
+  if (known(k)) return P[k].n;
+  if (k && k === D?.root && ROOTNAME) return ROOTNAME;
+  return "Living relative";
+}
+function relShortName(k) {
+  if (known(k)) return firstName(k);
+  if (k && k === D?.root && ROOTNAME) return ROOTNAME;
+  return "a living relative";
+}
+function ancTerm(d, sx) {
+  if (d <= 1) return word(sx, "father", "mother", "parent");
+  if (d === 2) return word(sx, "grandfather", "grandmother", "grandparent");
+  return greats(d - 2, word(sx, "grandfather", "grandmother", "grandparent"));
+}
+function descTerm(d, sx) {
+  if (d <= 1) return word(sx, "son", "daughter", "child");
+  if (d === 2) return word(sx, "grandson", "granddaughter", "grandchild");
+  return greats(d - 2, word(sx, "grandson", "granddaughter", "grandchild"));
+}
+function cousinTermFor(da, db, sx) {
+  if (dtIsZero(da, db)) return da === 0 ? descTerm(db, sx) : ancTerm(da, sx);
+  if (da === 1 && db === 1) return word(sx, "brother", "sister", "sibling");
+  if (da === 1) return greats(db - 2, word(sx, "nephew", "niece", "nephew or niece"));
+  if (db === 1) return greats(da - 2, word(sx, "uncle", "aunt", "uncle or aunt"));
+  const deg = Math.min(da, db) - 1, rem = Math.abs(da - db);
+  return `${ord(deg)} cousin${rem ? (rem === 1 ? " once removed" : rem === 2 ? " twice removed" : ` ${rem} times removed`) : ""}`;
+}
+function dtIsZero(da, db) { return da === 0 || db === 0; }
+function pluralKinTerm(term) {
+  if (!term) return "relatives";
+  if (/\bcousin\b/.test(term)) return term.replace(/\bcousin\b/, "cousins");
+  if (term === "brother" || term === "sister" || term === "sibling") return "siblings";
+  return term + "s";
+}
+function joinPlain(arr) {
+  if (!arr.length) return "";
+  if (arr.length === 1) return arr[0];
+  if (arr.length === 2) return `${arr[0]} and ${arr[1]}`;
+  return `${arr.slice(0, -1).join(", ")}, and ${arr[arr.length - 1]}`;
+}
+function ancDag(desc) {
+  if (!desc || !P?.[desc]) return null;
+  if (ANCDAG_P !== P || ANCDAG_F !== F) { ANCDAG_P = P; ANCDAG_F = F; ANCDAG = {}; }
+  if (ANCDAG[desc]) return ANCDAG[desc];
+  const minDist = {[desc]: 0}, maxDist = {[desc]: 0}, down = {}, q = [desc];
+  while (q.length) {
+    const x = q.shift();
+    for (const p of parentsOf(x)) {
+      if (!down[p]) down[p] = [];
+      if (!down[p].includes(x)) down[p].push(x);
+      if (!(p in minDist)) {
+        minDist[p] = minDist[x] + 1;
+        maxDist[p] = minDist[p];
+        q.push(p);
+      }
+    }
+  }
+  const ways = {[desc]: 1}, state = {};
+  const countWays = x => {
+    if (x in ways) return ways[x];
+    if (state[x] === 1) return 0;
+    state[x] = 1;
+    let sum = 0;
+    for (const c of (down[x] || [])) sum += countWays(c);
+    state[x] = 2;
+    return (ways[x] = sum);
+  };
+  const calcMax = x => {
+    if (x === desc) return 0;
+    if (state["m" + x] === 2) return maxDist[x];
+    if (state["m" + x] === 1) return minDist[x] || 0;
+    state["m" + x] = 1;
+    let best = minDist[x] || 0;
+    for (const c of (down[x] || [])) best = Math.max(best, calcMax(c) + 1);
+    state["m" + x] = 2;
+    return (maxDist[x] = best);
+  };
+  for (const x in minDist) {
+    countWays(x);
+    calcMax(x);
+    if (down[x]) down[x].sort((a, b) => (minDist[a] - minDist[b]) || String(a).localeCompare(String(b)));
+  }
+  return (ANCDAG[desc] = {desc, minDist, maxDist, down, ways});
+}
+function collapseDiamond(desc, anc, maxPaths = 6) {
+  const dag = ancDag(desc);
+  if (!dag || !anc || anc === desc || !(anc in dag.minDist)) return null;
+  const total = dag.ways[anc] || 0;
+  if (total < 2) return null;
+  // Best-first enumeration of distinct simple paths from anc down to desc, ordered shortest-first
+  // while spreading across distinct split children before repeating sub-branches.
+  const paths = [], seenSecond = new Set();
+  const frontier = [{est: dag.minDist[anc], path: [anc]}];
+  while (frontier.length && paths.length < maxPaths) {
+    let bestIdx = 0;
+    for (let i = 1; i < frontier.length; i++) {
+      const fi = frontier[i], fb = frontier[bestIdx];
+      const bi = fi.path.length > 1 && !seenSecond.has(fi.path[1]) ? -0.01 : 0;
+      const bb = fb.path.length > 1 && !seenSecond.has(fb.path[1]) ? -0.01 : 0;
+      if (fi.est + bi < fb.est + bb) bestIdx = i;
+    }
+    const cur = frontier.splice(bestIdx, 1)[0];
+    const tail = cur.path[cur.path.length - 1];
+    if (tail === desc) {
+      paths.push(cur.path);
+      if (cur.path.length > 1) seenSecond.add(cur.path[1]);
+      continue;
+    }
+    for (const c of (dag.down[tail] || [])) {
+      if (cur.path.includes(c)) continue;
+      frontier.push({est: cur.path.length + (dag.minDist[c] || 0), path: [...cur.path, c]});
+    }
+    if (frontier.length > 140) {
+      frontier.sort((x, y) => x.est - y.est);
+      frontier.length = 100;
+    }
+  }
+  if (paths.length < 2) return null;
+  const minLen = Math.min(...paths.map(p => p.length));
+  let pre = 0;
+  while (pre < minLen - 1 && paths.every(p => p[pre] === paths[0][pre])) pre++;
+  let suf = 0;
+  while (suf < minLen - pre && paths.every(p => p[p.length - 1 - suf] === paths[0][paths[0].length - 1 - suf])) suf++;
+  const upperTrunk = paths[0].slice(0, pre);
+  const splitAt = upperTrunk[upperTrunk.length - 1];
+  const lowerStem = paths[0].slice(paths[0].length - suf);
+  const rejoinAt = lowerStem[0];
+  const branches = paths.map(p => p.slice(pre, p.length - suf));
+  const firstKids = [...new Set(branches.map(br => br[0]).filter(Boolean))];
+  const splitMate = spousesOf(splitAt).find(m => m !== anc && firstKids.length && firstKids.every(c => parentsOf(c).includes(m))) || null;
+  const topMate = upperTrunk.length > 1 ? (spousesOf(anc).find(m => parentsOf(upperTrunk[1]).includes(m)) || null) : splitMate;
+  const rejoinEnds = [...new Set(branches.map(br => br[br.length - 1]).filter(Boolean))];
+  const depths = [...new Set(paths.map(p => p.length - 1))];
+  if (dag.maxDist[anc] && !depths.includes(dag.maxDist[anc])) depths.push(dag.maxDist[anc]);
+  depths.sort((x, y) => x - y);
+  return {desc, anc, total, paths, upperTrunk, splitAt, splitMate, topMate, lowerStem, rejoinAt, rejoinEnds, firstKids, branches, depths};
+}
+function tangledGatewaysForDesc(desc, sideTag = "") {
+  const dag = ancDag(desc);
+  if (!dag) return {gateways: [], upstream: [], multiCount: 0};
+  const multi = Object.keys(dag.ways).filter(k => k !== desc && dag.ways[k] >= 2 && known(k) && !P[k].lv);
+  const paired = new Set(), gateways = [], upstream = [];
+  const sorted = [...multi].sort((a, b) => (dag.minDist[a] - dag.minDist[b]) || ((P[a].by || 9999) - (P[b].by || 9999)) || P[a].n.localeCompare(P[b].n));
+  for (const k of sorted) {
+    if (paired.has(k)) continue;
+    const kids = dag.down[k] || [];
+    if (kids.length >= 2) {
+      const kidKey = [...kids].sort().join(",");
+      const mate = spousesOf(k).find(m => !paired.has(m) && known(m) && !P[m].lv && dag.ways[m] >= 2 && [...(dag.down[m] || [])].sort().join(",") === kidKey) || null;
+      let h = k, w = mate;
+      if (w && P[h]?.sx === "F" && P[w]?.sx === "M") { h = mate; w = k; }
+      paired.add(h);
+      if (w) paired.add(w);
+      const dm = collapseDiamond(desc, h, 6);
+      gateways.push({
+        desc, top: h, mate: w, total: dag.ways[h], minGen: dag.minDist[h], maxGen: dag.maxDist[h],
+        kids, rejoinAt: dm ? dm.rejoinAt : desc, rejoinEnds: dm ? dm.rejoinEnds : [],
+        depths: dm ? dm.depths : [dag.minDist[h]], sideTag,
+      });
+    } else {
+      const mate = spousesOf(k).find(m => !paired.has(m) && known(m) && !P[m].lv && dag.ways[m] === dag.ways[k] && (dag.down[m] || [])[0] === kids[0]) || null;
+      let h = k, w = mate;
+      if (w && P[h]?.sx === "F" && P[w]?.sx === "M") { h = mate; w = k; }
+      paired.add(h);
+      if (w) paired.add(w);
+      upstream.push({desc, top: h, mate: w, total: dag.ways[h], minGen: dag.minDist[h], maxGen: dag.maxDist[h], via: kids[0] || null, sideTag});
+    }
+  }
+  gateways.sort((a, b) => (a.minGen - b.minGen) || (b.total - a.total) || ((P[a.top]?.by || 9999) - (P[b.top]?.by || 9999)));
+  upstream.sort((a, b) => (a.minGen - b.minGen) || ((P[a.top]?.by || 9999) - (P[b.top]?.by || 9999)));
+  return {gateways, upstream, multiCount: multi.length};
+}
+function tangledForSide(mode = SIDE) {
+  const si = sideInfo();
+  if (!si) {
+    const r = parentsOf(ME.anchor).length ? ME.anchor : D?.root;
+    return Object.assign({mode, filtered: false}, tangledGatewaysForDesc(r));
+  }
+  if (mode === "own") return Object.assign({mode, filtered: true}, tangledGatewaysForDesc(si.me, si.myLabel));
+  if (mode === "spouse") return Object.assign({mode, filtered: true}, tangledGatewaysForDesc(si.sp, `${si.spName}'s side`));
+  // Both sides: keep each spouse's own perspective for single-side collapses so generation counts read naturally,
+  // and include any cross-spouse shared gateways under si.both when a child unites both trees.
+  const ownT = tangledGatewaysForDesc(si.me, si.myLabel);
+  const spT = tangledGatewaysForDesc(si.sp, `${si.spName}'s side`);
+  const seen = new Set([...ownT.gateways.map(g => g.top), ...spT.gateways.map(g => g.top)]);
+  const crossG = [], crossU = [];
+  let multiSet = new Set();
+  for (const r of [si.me, si.sp]) {
+    const dag = ancDag(r);
+    if (dag) for (const k in dag.ways) if (k !== r && dag.ways[k] >= 2 && known(k) && !P[k].lv) multiSet.add(k);
+  }
+  if (si.both) {
+    const bothT = tangledGatewaysForDesc(si.both, "Both sides");
+    const dagBoth = ancDag(si.both);
+    if (dagBoth) for (const k in dagBoth.ways) if (k !== si.both && dagBoth.ways[k] >= 2 && known(k) && !P[k].lv) multiSet.add(k);
+    for (const g of bothT.gateways) if (!seen.has(g.top) && (!g.mate || !seen.has(g.mate))) crossG.push(g);
+    const seenU = new Set([...ownT.upstream.map(u => u.top), ...spT.upstream.map(u => u.top), ...seen]);
+    for (const u of bothT.upstream) if (!seenU.has(u.top) && (!u.mate || !seenU.has(u.mate))) crossU.push(u);
+  }
+  const gateways = [...crossG, ...ownT.gateways, ...spT.gateways].sort((a, b) => (a.minGen - b.minGen) || (b.total - a.total));
+  const upstream = [...crossU, ...ownT.upstream, ...spT.upstream].sort((a, b) => (a.minGen - b.minGen));
+  return {mode, filtered: false, gateways, upstream, multiCount: multiSet.size};
+}
+function collateralLcaGroups(a, b) {
+  if (!a || !b || a === b) return [];
+  const A = upPrev(a), B = upPrev(b);
+  if ((b in A.d) || (a in B.d)) return [];
+  const dagA = ancDag(a), dagB = ancDag(b);
+  const common = new Set(Object.keys(A.d).filter(x => x in B.d));
+  if (!common.size) return [];
+  const lcas = [...common].filter(x => {
+    const kids = new Set([...(dagA?.down[x] || []), ...(dagB?.down[x] || [])]);
+    for (const c of kids) if (common.has(c)) return false;
+    return true;
+  });
+  const down = (U, top, to) => { const out = []; let x = top; while (x !== to) { x = U.prev[x]; out.push(x); } return out; };
+  const used = new Set(), groups = [];
+  lcas.sort((x, y) => (A.d[x] + B.d[x]) - (A.d[y] + B.d[y]) || String(x).localeCompare(String(y)));
+  for (const x of lcas) {
+    if (used.has(x)) continue;
+    const lx = down(A, x, a), rx = down(B, x, b);
+    const mate = spousesOf(x).find(m => !used.has(m) && lcas.includes(m) && down(A, m, a)[0] === lx[0] && down(B, m, b)[0] === rx[0]) || null;
+    let top = x, co = mate;
+    if (co && P[top]?.sx === "F" && P[co]?.sx === "M") { top = mate; co = x; }
+    used.add(top);
+    if (co) used.add(co);
+    const da = A.d[top], db = B.d[top];
+    groups.push({top, mate: co, da, db, left: down(A, top, a), right: down(B, top, b), term: cousinTermFor(da, db, P[b]?.sx)});
+  }
+  groups.sort((x, y) => (x.da + x.db) - (y.da + y.db) || Math.min(x.da, x.db) - Math.min(y.da, y.db));
+  return groups;
+}
+function personTangledInfo(k) {
+  if (!k || !known(k)) return null;
+  const si = sideInfo();
+  const candidates = [];
+  if (ME.anchor && P?.[ME.anchor]) candidates.push({desc: ME.anchor, mine: viewYou(), who: viewYou() ? "your" : `${viewName()}'s`, whoCap: viewYou() ? "Your" : `${viewName()}'s`});
+  if (si?.sp) candidates.push({desc: si.sp, mine: false, who: `${si.spName}'s`, whoCap: `${si.spName}'s`});
+  for (const sp of spousesOf(ME.anchor)) {
+    if (sp !== si?.sp && P?.[sp]) {
+      const nm = known(sp) ? `${firstName(sp)}'s` : `${word(P[sp]?.sx, "husband", "wife", "spouse")}'s`;
+      candidates.push({desc: sp, mine: false, who: viewYou() ? `your ${nm}` : nm, whoCap: viewYou() ? `Your ${nm}` : nm[0].toUpperCase() + nm.slice(1)});
+    }
+  }
+  if (D?.root && !candidates.some(c => c.desc === D.root)) candidates.push({desc: D.root, mine: false, who: `${ROOTNAME}'s`, whoCap: `${ROOTNAME}'s`});
+  let hit = null;
+  for (const c of candidates) {
+    const dm = collapseDiamond(c.desc, k, 6);
+    if (dm) { hit = Object.assign({}, c, {dm}); break; }
+  }
+  const cousinSpouses = [];
+  for (const sp of spousesOf(k)) {
+    if (!known(sp)) continue;
+    const gs = collateralLcaGroups(k, sp);
+    if (gs.length) cousinSpouses.push({sp, groups: gs});
+  }
+  if (!hit && !cousinSpouses.length) return null;
+  return { dm: hit ? hit.dm : null, who: hit ? hit.who : "", whoCap: hit ? hit.whoCap : "", mine: hit ? hit.mine : false, cousinSpouses };
+}
+function personTangledHtml(k, info) {
+  if (!info) return "";
+  const parts = [];
+  if (info.dm) {
+    const dm = info.dm, p = P[k];
+    const rels = dm.depths.map(d => ancTerm(d, p?.sx));
+    const times = dm.total === 2 ? "twice over" : `${dm.total} times over`;
+    const relText = rels.length > 1 ? `both ${info.who} ${joinPlain(rels)}` : `${info.who} ${rels[0]} ${times}`;
+    let body = "";
+    if (dm.splitAt === k) {
+      const mateStr = dm.splitMate && known(dm.splitMate) ? ` and ${esc(P[dm.splitMate].n)}` : "";
+      const kidsStr = joinPlain(dm.firstKids.map(c => esc(relPersonName(c))));
+      body = `${esc(info.whoCap)} family descends from ${esc(firstName(k))}${mateStr} along <b>${dm.total} separate lines</b> (${esc(relText)}), branching through ${kidsStr} and reuniting in ${esc(relPersonName(dm.rejoinAt))}.`;
+    } else {
+      body = `${esc(info.whoCap)} family reaches ${esc(firstName(k))} along <b>${dm.total} separate lines</b> (${esc(relText)}), splitting below at ${esc(relPersonName(dm.splitAt))} and reuniting in ${esc(relPersonName(dm.rejoinAt))}.`;
+    }
+    const pills = dm.branches.slice(0, 4).map((br, idx) => {
+      const firstC = br[0], lastC = br[br.length - 1];
+      const span = firstC && lastC && firstC !== lastC ? `${esc(relPersonName(firstC))} &rarr; ${esc(relPersonName(lastC))}` : esc(relPersonName(firstC || dm.rejoinAt));
+      return `<span class="ptangledline"><b>Line ${idx + 1}</b> ${span}</span>`;
+    }).join("");
+    parts.push(`<div class="ptangledrow">
+      <div class="ptangledbadge">Tangled roots &middot; ${dm.total} lines of descent</div>
+      <p>${body}</p>
+      ${pills ? `<div class="ptangledlines">${pills}</div>` : ""}
+      <a class="btn ghost ptangledbtn" href="#/related/${dm.desc}/${k}">See parallel descent chart &rsaquo;</a>
+    </div>`);
+  }
+  for (const cs of info.cousinSpouses) {
+    const gs = cs.groups;
+    const double = gs.length >= 2;
+    const desc = gs.slice(0, 3).map(g => {
+      const pair = g.mate && known(g.mate) ? `${esc(relPersonName(g.top))} &amp; ${esc(P[g.mate].n)}` : esc(relPersonName(g.top));
+      return `${esc(pluralKinTerm(g.term))} through ${pair}`;
+    }).join("; and ");
+    parts.push(`<div class="ptangledrow cousin">
+      <div class="ptangledbadge">${double ? `Double-cousin marriage &middot; ${gs.length} shared lines` : "Cousin marriage"}</div>
+      <p>${esc(firstName(k))} and ${esc(P[cs.sp].n)} were ${desc}.</p>
+      <a class="btn ghost ptangledbtn" href="#/related/${k}/${cs.sp}">See how they were related &rsaquo;</a>
+    </div>`);
+  }
+  return `<div class="ptangled">${parts.join("")}</div>`;
+}
 function upPrev(k) {
   const d = {[k]: 0}, prev = {}, q = [k];
   while (q.length) { const x = q.shift(); for (const p of parentsOf(x)) if (!(p in d)) { d[p] = d[x] + 1; prev[p] = x; q.push(p); } }
@@ -6619,66 +6940,209 @@ function marriageBridge(a, b) {
   }
   return best;
 }
+function renderDiamondHtml(dm, card, stem) {
+  const upperHtml = dm.upperTrunk.map((u, idx) => {
+    const isSplit = idx === dm.upperTrunk.length - 1;
+    const mate = isSplit ? dm.splitMate : (idx === 0 ? dm.topMate : (spousesOf(u).find(m => parentsOf(dm.upperTrunk[idx + 1]).includes(m)) || null));
+    return `${idx > 0 ? `<div class="relcenter">${stem}</div>` : ""}<div class="reltop">${card(u, isSplit ? "Shared ancestor" : "")}${mate ? card(mate, isSplit ? "Shared ancestor" : "") : ""}</div>`;
+  }).join("");
+  const kidNames = joinPlain(dm.firstKids.map(c => esc(relPersonName(c))));
+  const colClass = `cols-${Math.min(4, Math.max(2, dm.branches.length))}`;
+  const colsHtml = dm.branches.map((br, bi) => {
+    const gens = dm.paths[bi].length - 1;
+    const firstC = br[0];
+    const otherPar = !dm.splitMate && firstC ? parentsOf(firstC).find(p => p !== dm.splitAt && known(p)) : null;
+    const viaSub = `${gens} generations${firstC ? " · via " + esc(relShortName(firstC)) : ""}${otherPar ? " (with " + esc(P[otherPar].n) + ")" : ""}`;
+    const body = br.map((k, idx) => {
+      let role = "";
+      if (idx === 0) role = `${word(P[k]?.sx, "Son", "Daughter", "Child")} of ${esc(relShortName(dm.splitAt))}`;
+      else if (idx === br.length - 1 && br.length > 1) role = `${word(P[k]?.sx, "Father", "Mother", "Parent")} of ${esc(relShortName(dm.rejoinAt))}`;
+      return stem + card(k, role);
+    }).join("");
+    return `<div class="relbranchcol"><div class="relcolhead"><b>Line ${bi + 1}</b><span>${viaSub}</span></div>${body}</div>`;
+  }).join("");
+  const ends = dm.rejoinEnds;
+  let rejoinText = `The ${dm.branches.length} branches come back together in <b>${esc(relPersonName(dm.rejoinAt))}</b>.`;
+  if (ends.length === 2 && spousesOf(ends[0]).includes(ends[1]) && known(ends[0]) && known(ends[1])) {
+    const cRel = relation(ends[0], ends[1], true);
+    const cNote = cRel ? ` (${esc(pluralKinTerm(cRel))} who married)` : " (who married)";
+    rejoinText = `<b>${esc(P[ends[0]].n)}</b> and <b>${esc(P[ends[1]].n)}</b>${cNote} had <b>${esc(relPersonName(dm.rejoinAt))}</b>. <a class="relinline" href="#/related/${ends[0]}/${ends[1]}">See their cousin link &rsaquo;</a>`;
+  }
+  const lowerHtml = `<div class="relcols one"><div>${dm.lowerStem.map((k, idx) => (idx === 0 ? stem : stem) + card(k, idx === 0 ? "Lines reunite here" : "")).join("")}</div></div>`;
+  const moreNote = dm.total > dm.branches.length ? `<p class="hint">Showing the ${dm.branches.length} shortest paths out of ${dm.total} total lines of descent.</p>` : "";
+  return `<p class="hint">Read down from parent to child: the line splits into ${dm.branches.length} cousin branches and comes back together below.</p>
+    ${upperHtml}
+    <div class="relfork"><span class="relpill">Splits into ${dm.branches.length} lines</span><span>Through ${kidNames}</span></div>
+    <div class="relbranches ${colClass}">${colsHtml}</div>
+    <div class="relrejoin"><span class="relpill reunite">Lines reunite</span><span>${rejoinText}</span></div>
+    ${lowerHtml}${moreNote}`;
+}
+function tangledExplorerHtml(activeA, activeB) {
+  const tg = tangledForSide(SIDE);
+  const si = sideInfo();
+  const whose = sideWhosePlain(SIDE);
+  if (!tg.gateways.length) {
+    if (si && SIDE !== "both") {
+      const otherT = tangledForSide("both");
+      const otherNote = otherT.gateways.length
+        ? ` (${otherT.gateways.length} multi-line ancestral ${otherT.gateways.length === 1 ? "couple appears" : "couples appear"} when viewing both sides)`
+        : "";
+      return `<section class="tangledsec" id="tangledroots">
+        <h2>Double cousins &amp; tangled roots</h2>
+        <p class="sub">No multiple-line ancestors have been found on ${esc(whose)} side of the tree yet${esc(otherNote)}.</p>
+        ${otherT.gateways.length ? `<p><button class="btn ghost" type="button" data-side="both">Show both sides</button></p>` : ""}
+      </section>`;
+    }
+    return "";
+  }
+  const cards = tg.gateways.map(g => {
+    const coupleName = g.mate ? `${esc(P[g.top].n)} &amp; ${esc(P[g.mate].n)}` : esc(P[g.top].n);
+    const coupleYrs = g.mate ? `${esc(yearsOf(g.top))} &middot; ${esc(yearsOf(g.mate))}` : esc(yearsOf(g.top));
+    const mine = g.desc === ME.anchor && viewYou();
+    const whoPoss = mine ? "your" : `${esc(relPersonName(g.desc))}'s`;
+    const baseNoun = g.mate ? "grandparents" : word(P[g.top]?.sx, "grandfather", "grandmother", "grandparent");
+    const genTerms = g.depths.map(d => d <= 1 ? (g.mate ? "parents" : ancTerm(1, P[g.top]?.sx)) : d === 2 ? baseNoun : greats(d - 2, baseNoun));
+    const genStr = `${whoPoss} ${genTerms.join(" &amp; ")}`;
+    const kidsStr = joinPlain(g.kids.map(c => esc(relPersonName(c))));
+    const ends = g.rejoinEnds;
+    const isMarriedEnds = ends.length === 2 && spousesOf(ends[0]).includes(ends[1]) && known(ends[0]) && known(ends[1]);
+    const reuniteWho = isMarriedEnds
+      ? `${esc(relPersonName(g.rejoinAt))} (child of ${esc(P[ends[0]].n)} &amp; ${esc(P[ends[1]].n)})`
+      : esc(relPersonName(g.rejoinAt));
+    const active = (activeA === g.desc && (activeB === g.top || (g.mate && activeB === g.mate))) || (activeB === g.desc && (activeA === g.top || (g.mate && activeA === g.mate)));
+    const sideBadge = SIDE === "both" && g.sideTag ? `<span class="tgside">${esc(g.sideTag)}</span>` : "";
+    return `<article class="tgcard${active ? " on" : ""}">
+      <div class="tgtop"><span class="tgcount">${g.total} lines of descent</span>${sideBadge}</div>
+      <h3><a href="#/related/${g.desc}/${g.top}">${coupleName}</a></h3>
+      <div class="tgyrs">${coupleYrs} &middot; ${genStr}</div>
+      <dl class="tgmeta">
+        <div><dt>Branches through</dt><dd>${kidsStr}</dd></div>
+        <div><dt>Reunites in</dt><dd>${reuniteWho}</dd></div>
+      </dl>
+      <div class="tglinks">
+        <a class="btn ghost" href="#/related/${g.desc}/${g.top}">${active ? "Viewing parallel paths" : "See parallel paths &rsaquo;"}</a>
+        ${isMarriedEnds ? `<a class="tglink2" href="#/related/${ends[0]}/${ends[1]}">Cousin marriage &rsaquo;</a>` : ""}
+      </div>
+    </article>`;
+  }).join("");
+  const upHtml = tg.upstream.length ? `<details class="tgupstream"><summary>Also ${tg.upstream.length} earlier ${tg.upstream.length === 1 ? "ancestor" : "ancestors"} reached along multiple lines above ${tg.gateways.length === 1 ? "this couple" : "these couples"}</summary>
+    <div class="tgupchips">${tg.upstream.map(u => {
+      const nm = u.mate ? `${esc(P[u.top].n)} &amp; ${esc(P[u.mate].n)}` : esc(P[u.top].n);
+      return `<a class="tgupchip" href="#/related/${u.desc}/${u.top}">${nm} <span>(${u.total} lines)</span></a>`;
+    }).join("")}</div></details>` : "";
+  return `<section class="tangledsec" id="tangledroots">
+    <h2>Double cousins &amp; tangled roots</h2>
+    <p class="sub">In small farming parishes, island settlements, and frontier counties, cousin lines often crossed a few generations later. On ${esc(whose)} side, <b>${tg.multiCount} ${tg.multiCount === 1 ? "ancestor is" : "ancestors are"}</b> reached along two or more separate family lines, anchored at <b>${tg.gateways.length} branch-splitting ${tg.gateways.length === 1 ? "founder or couple" : "couples and founders"}</b>. Tap one to draw the parallel descent chart above.</p>
+    <div class="tggrid">${cards}</div>
+    ${upHtml}
+  </section>`;
+}
 function showRelated(a, b) {
   current = "related"; stop();
-  a = a || (known(ME.anchor) ? ME.anchor : null);
-  const whoA = a && known(a) ? P[a].n : "", whoB = b && known(b) ? P[b].n : "";
-  const card = k => known(k) ? `<a class="card" href="#/p/${k}"><div class="nm">${esc(P[k].n)}</div><div class="yr">${esc(yearsOf(k))}</div></a>` : `<div class="card lv"><div class="nm">Living relative</div></div>`;
+  const si = sideInfo();
+  if (si && SIDE !== "both" && a) {
+    if (a === si.sp) SIDE = "spouse";
+    else if (a === si.me) SIDE = "own";
+    else if (si.both && a === si.both) SIDE = "both";
+  }
+  const defA = known(sideTreeRoot()) ? sideTreeRoot() : (known(ME.anchor) ? ME.anchor : null);
+  a = a || defA;
+  REL.a = a; REL.b = b || null;
+  const whoA = a && (known(a) || a === D?.root) ? relPersonName(a) : "", whoB = b && (known(b) || b === D?.root) ? relPersonName(b) : "";
+  const card = (k, role = "") => known(k)
+    ? `<a class="card" href="#/p/${k}">${role ? `<div class="k">${role}</div>` : ""}<div class="nm">${esc(P[k].n)}</div><div class="yr">${esc(yearsOf(k))}</div></a>`
+    : `<div class="card lv">${role ? `<div class="k">${role}</div>` : ""}<div class="nm">${esc(relPersonName(k))}</div></div>`;
   const stem = '<div class="relstem"></div>';
-  let out = `<p class="sub">Choose two people above to see how they are related.</p>`;
+  let out = `<p class="sub">Choose a second person above, or pick one of the tangled-root couples below to trace parallel lines of descent.</p>`;
   if (a && b && a === b) out = `<p class="relsay">That is the same person twice. Choose someone else.</p>`;
   else if (a && b) {
-    let path = kinPath(a, b), via = "";
-    // No shared ancestor: try through a husband or wife on either side.
-    if (!path) for (const m of spousesOf(b)) { const p2 = kinPath(a, m); if (p2) { path = p2; via = `${nameOf(b)} married ${nameOf(m)}.`; break; } }
-    if (!path) for (const m of spousesOf(a)) { const p2 = kinPath(m, b); if (p2) { path = p2; via = `${nameOf(a)} married ${nameOf(m)}.`; break; } }
-    const r = relation(a, b);
     const mine = a === ME.anchor && viewYou();
-    const say = r && r !== "you" ? `${esc(nameOf(b))} is ${mine ? "your" : esc(nameOf(a)) + "'s"} ${esc(r.replace(" of your ", mine ? " of your " : " of their "))}.` : "";
-    if (!path) {
-      // Not related by blood: do the two lines meet later, in someone descended from both, or through a marriage bridge?
-      const dn = k => { const d = {[k]: 0}, q = [k]; while (q.length) { const x = q.shift(); for (const c of childrenOf(x)) if (!(c in d)) { d[c] = d[x] + 1; q.push(c); } } return d; };
-      const da = dn(a), db = dn(b);
-      let meet = null;
-      for (const x in da) if (x in db && (!meet || da[x] + db[x] < da[meet] + db[meet])) meet = x;
-      if (meet) {
-        const rb = a === ME.anchor ? relLabel(b) : "";
-        out = `<p class="relsay">${esc(nameOf(a))} and ${esc(nameOf(b))} are not related to each other by blood${rb ? ` (${esc(nameOf(b))} is ${esc(rb)})` : ""}. Their two families come together in ${known(meet) ? esc(nameOf(meet)) : "a living relative"}, who descends from both.</p><div class="reltop">${card(meet)}</div>`;
+    const whoPoss = mine ? "your" : `${esc(relPersonName(a))}'s`;
+    const dagA = ancDag(a), dagB = ancDag(b);
+    const bAncOfA = dagA && (b in dagA.minDist) && (dagA.ways[b] || 0) >= 2;
+    const aAncOfB = !bAncOfA && dagB && (a in dagB.minDist) && (dagB.ways[a] || 0) >= 2;
+    if (bAncOfA || aAncOfB) {
+      const desc = bAncOfA ? a : b, anc = bAncOfA ? b : a;
+      const dm = collapseDiamond(desc, anc, 6);
+      if (dm) {
+        const terms = dm.depths.map(d => bAncOfA ? ancTerm(d, P[b]?.sx) : descTerm(d, P[b]?.sx));
+        const termText = terms.length > 1 ? `${whoPoss} ${terms.map(esc).join(` and also ${whoPoss} `)}` : `${whoPoss} ${esc(terms[0])}`;
+        const say = `${esc(relPersonName(b))} is ${termText} (${dm.total} separate lines of descent).`;
+        out = `<p class="relsay">${say}</p>${renderDiamondHtml(dm, card, stem)}`;
+      }
+    } else {
+      const lcaGroups = collateralLcaGroups(a, b);
+      const alsoMarried = spousesOf(a).includes(b);
+      if (lcaGroups.length >= 2) {
+        const summary = joinPlain(lcaGroups.slice(0, 4).map(g => {
+          const pair = g.mate ? `${esc(relPersonName(g.top))} and ${esc(relPersonName(g.mate))}` : esc(relPersonName(g.top));
+          return `<b>${esc(pluralKinTerm(g.term))}</b> through ${pair}`;
+        }));
+        const col = ks => ks.map(k => stem + card(k)).join("");
+        const bridges = lcaGroups.slice(0, 4).map((g, gi) => `<div class="relbridgecard">
+          <div class="relbridgehead"><span class="relpill">Shared line ${gi + 1} of ${lcaGroups.length}</span><span>${esc(g.term)}</span></div>
+          <div class="reltop">${card(g.top)}${g.mate ? card(g.mate) : ""}</div>
+          <div class="relcols"><div>${col(g.left)}</div><div>${col(g.right)}</div></div>
+        </div>`).join("");
+        out = `<p class="relsay">${esc(relPersonName(b))} and ${mine ? "you" : esc(relPersonName(a))} share <b>${lcaGroups.length} separate ancestral lines</b> (${lcaGroups.length === 2 ? "double cousins" : "multiple cousin ties"}): ${summary}.${alsoMarried ? " They also married each other." : ""}</p>
+          <p class="hint">Each box below traces one independent common ancestor or couple from parent to child.</p>
+          <div class="reldoublegrid">${bridges}</div>`;
       } else {
-        const br = marriageBridge(a, b);
-        if (br) {
-          const rx = relation(a, br.x, true), ry = relation(br.y, b, true);
-          const whoX = rx ? `${mine ? "your" : esc(nameOf(a)) + "'s"} ${esc(rx)} ${esc(nameOf(br.x))}` : esc(nameOf(br.x));
-          const whoY = ry && ry !== "you" ? `, and ${esc(nameOf(b))} is ${esc(known(br.y) ? firstName(br.y) : nameOf(br.y))}'s ${esc(ry)}` : "";
-          const col = ks => ks.map(k => stem + card(k)).join("");
-          const p2 = br.p2, one = !p2.left.length || !p2.right.length;
-          out = `<p class="relsay">${esc(nameOf(a))} and ${esc(nameOf(b))} are connected by marriage: ${whoX} married ${esc(nameOf(br.y))}${whoY}.</p>
-            <div class="reltop">${card(br.x)}${card(br.y)}</div>
-            ${br.y !== b ? `<p class="hint" style="margin-top:18px">${esc(known(br.y) ? firstName(br.y) : nameOf(br.y))}'s blood link to ${esc(nameOf(b))}:</p>
-            <div class="reltop">${card(p2.top)}${p2.mate ? card(p2.mate) : ""}</div>
-            <div class="relcols${one ? " one" : ""}">${p2.left.length ? `<div>${col(p2.left)}</div>` : ""}${p2.right.length ? `<div>${col(p2.right)}</div>` : ""}</div>` : ""}`;
+        let path = kinPath(a, b), via = "";
+        // No shared ancestor: try through a husband or wife on either side.
+        if (!path) for (const m of spousesOf(b)) { const p2 = kinPath(a, m); if (p2) { path = p2; via = `${relPersonName(b)} married ${relPersonName(m)}.`; break; } }
+        if (!path) for (const m of spousesOf(a)) { const p2 = kinPath(m, b); if (p2) { path = p2; via = `${relPersonName(a)} married ${relPersonName(m)}.`; break; } }
+        const r = relation(a, b);
+        const say = r && r !== "you" ? `${esc(relPersonName(b))} is ${whoPoss} ${esc(r.replace(" of your ", mine ? " of your " : " of their "))}.${alsoMarried && r !== "husband" && r !== "wife" && r !== "spouse" ? " They also married each other." : ""}` : "";
+        if (!path) {
+          // Not related by blood: do the two lines meet later, in someone descended from both, or through a marriage bridge?
+          const dn = k => { const d = {[k]: 0}, q = [k]; while (q.length) { const x = q.shift(); for (const c of childrenOf(x)) if (!(c in d)) { d[c] = d[x] + 1; q.push(c); } } return d; };
+          const da = dn(a), db = dn(b);
+          let meet = null;
+          for (const x in da) if (x in db && (!meet || da[x] + db[x] < da[meet] + db[meet])) meet = x;
+          if (meet) {
+            const rb = a === ME.anchor ? relLabel(b) : "";
+            out = `<p class="relsay">${esc(relPersonName(a))} and ${esc(relPersonName(b))} are not related to each other by blood${rb ? ` (${esc(relPersonName(b))} is ${esc(rb)})` : ""}. Their two families come together in ${known(meet) ? esc(relPersonName(meet)) : "a living relative"}, who descends from both.</p><div class="reltop">${card(meet)}</div>`;
+          } else {
+            const br = marriageBridge(a, b);
+            if (br) {
+              const rx = relation(a, br.x, true), ry = relation(br.y, b, true);
+              const whoX = rx ? `${whoPoss} ${esc(rx)} ${esc(relPersonName(br.x))}` : esc(relPersonName(br.x));
+              const whoY = ry && ry !== "you" ? `, and ${esc(relPersonName(b))} is ${esc(known(br.y) ? firstName(br.y) : relPersonName(br.y))}'s ${esc(ry)}` : "";
+              const col = ks => ks.map(k => stem + card(k)).join("");
+              const p2 = br.p2, one = !p2.left.length || !p2.right.length;
+              out = `<p class="relsay">${esc(relPersonName(a))} and ${esc(relPersonName(b))} are connected by marriage: ${whoX} married ${esc(relPersonName(br.y))}${whoY}.</p>
+                <div class="reltop">${card(br.x)}${card(br.y)}</div>
+                ${br.y !== b ? `<p class="hint" style="margin-top:18px">${esc(known(br.y) ? firstName(br.y) : relPersonName(br.y))}'s blood link to ${esc(relPersonName(b))}:</p>
+                <div class="reltop">${card(p2.top)}${p2.mate ? card(p2.mate) : ""}</div>
+                <div class="relcols${one ? " one" : ""}">${p2.left.length ? `<div>${col(p2.left)}</div>` : ""}${p2.right.length ? `<div>${col(p2.right)}</div>` : ""}</div>` : ""}`;
+            } else {
+              out = `<p class="relsay">The tree does not yet show a link between ${esc(relPersonName(a))} and ${esc(relPersonName(b))}.</p>`;
+            }
+          }
         } else {
-          out = `<p class="relsay">The tree does not yet show a link between ${esc(nameOf(a))} and ${esc(nameOf(b))}.</p>`;
+          const col = ks => ks.map(k => stem + card(k)).join("");
+          const one = !path.left.length || !path.right.length;
+          out = `${say ? `<p class="relsay">${say}</p>` : ""}${via ? `<p class="sub">${esc(via)} The chart shows the link by blood.</p>` : ""}
+            <p class="hint">${one ? "Read down the chart, from parent to child." : "Both lines come down from the same " + (path.mate ? "couple" : "ancestor") + " at the top. Read each side from parent to child."}</p>
+            <div class="reltop">${card(path.top)}${path.mate ? card(path.mate) : ""}</div>
+            <div class="relcols${one ? " one" : ""}">${path.left.length ? `<div>${col(path.left)}</div>` : ""}${path.right.length ? `<div>${col(path.right)}</div>` : ""}</div>`;
         }
       }
     }
-    else {
-      const col = ks => ks.map(k => stem + card(k)).join("");
-      const one = !path.left.length || !path.right.length;
-      out = `${say ? `<p class="relsay">${say}</p>` : ""}${via ? `<p class="sub">${esc(via)} The chart shows the link by blood.</p>` : ""}
-        <p class="hint">${one ? "Read down the chart, from parent to child." : "Both lines come down from the same " + (path.mate ? "couple" : "ancestor") + " at the top. Read each side from parent to child."}</p>
-        <div class="reltop">${card(path.top)}${path.mate ? card(path.mate) : ""}</div>
-        <div class="relcols${one ? " one" : ""}">${path.left.length ? `<div>${col(path.left)}</div>` : ""}${path.right.length ? `<div>${col(path.right)}</div>` : ""}</div>`;
-    }
   }
   const subHint = k => k && known(k) ? `<p class="hint">${esc(yearsOf(k))}${k !== ME.anchor && relLabel(k) ? " · " + esc(relLabel(k)) : ""}</p>` : "";
+  const swapBar = a && b ? `<div class="relswapbar"><a class="btn ghost" href="#/related/${b}/${a}">Swap direction</a><a class="btn ghost" href="#/related/${a}">Clear second person</a></div>` : "";
   $("#view").innerHTML = `<div class="related"><h1>How are we related?</h1>
-    <p class="sub">Pick any two people in the family to see the link between them.</p>
+    <p class="sub">Pick any two people in the family to see the link between them, or explore ancestors reached along more than one family line.</p>
+    ${sideSwitchHtml()}
     <div class="pickers">
       <div class="search"><label for="ra">First person</label><input id="ra" type="search" autocomplete="off" placeholder="Type a name" value="${esc(whoA)}"><div class="qres" id="rares" role="listbox"></div>${subHint(a)}</div>
       <div class="search"><label for="rb">Second person</label><input id="rb" type="search" autocomplete="off" placeholder="Type a name" value="${esc(whoB)}"><div class="qres" id="rbres" role="listbox"></div>${subHint(b)}</div>
     </div>
-    <div id="relout">${out}</div></div>`;
+    ${swapBar}
+    <div id="relout">${out}</div>
+    ${tangledExplorerHtml(a, b)}</div>`;
   attachSearch($("#ra"), $("#rares"), k => { location.hash = `#/related/${k}/${b || ""}`; }, {keepValue: true});
   attachSearch($("#rb"), $("#rbres"), k => { location.hash = `#/related/${a || k}/${a ? k : ""}`; }, {keepValue: true});
 }
