@@ -1907,6 +1907,124 @@ class FrontEndTests(unittest.TestCase):
         self.assertIn("Family almanac", out["lwSw"])
         self.assertEqual(out["monParse"], [10, 10, 11])
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_mortality_medicine_and_survival_across_sides(self):
+        out = self.run_app("""
+          ROOTNAME = "Adrian";
+          D = {
+            root: "I900",
+            curiosities: [
+              {slug: "rugles-plague-brothers-of-charity-1632", short: "Rugles plague", title: "Rugles plague", people: ["I10"]},
+              {slug: "glory-eller-ninety-four-years-1911", short: "Glory Eller 94", title: "Glory Eller 94", people: ["I12"]},
+            ],
+          };
+          IMG = {};
+          P = {
+            I900: {sx: "M", lv: 1, famc: ["F_ROOT"], fams: []},
+            I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", lv: 1, by: 1980, famc: ["F_OWN"], fams: ["F_ROOT"]},
+            I2: {n: "Laura Rose", sn: "Rose", sx: "F", lv: 1, by: 1981, famc: ["F_SP"], fams: ["F_ROOT"]},
+            // Own side: Seitenstechen, childbirth confinement peritonitis + census parity, exact-date 94-yr nonagenarian,
+            // disambiguation "Identity: another man drowned" that must NOT be extracted, respectful self-harm normalization,
+            // and open "died before 1800" terminus that must NOT count as nonagenarian.
+            I10: {
+              n: "Caspar Wiedemann", sn: "Wiedemann", sx: "M", by: 1781, dy: 1830,
+              famc: ["F_OWN_UP"], fams: ["F_OWN"],
+              ev: [{t: "Died", d: "14 Mar 1830", y: 1830, nt: ["Cause: Seitenstechen (pleurisy)"], ev: "Evidence: direct, original."}],
+            },
+            I11: {
+              n: "Frances Kuethe", sn: "Kuethe", sx: "F", by: 1876, dy: 1914,
+              famc: [], fams: ["F_OWN"],
+              notes: ["1910 census: mother of 7 children, 5 living."],
+              ev: [{t: "Died", d: "20 Apr 1914", y: 1914, nt: ["Cause: Peritonitis following confinement (13 days)"], ev: "Evidence: direct, original."}],
+            },
+            I12: {
+              n: "Glory Eller", sn: "Eller", sx: "F", by: 1816, dy: 1911,
+              famc: [], fams: ["F_OWN_UP"],
+              ev: [
+                {t: "Born", d: "5 Oct 1816", y: 1816},
+                {t: "Died", d: "18 Jun 1911", y: 1911},
+              ],
+            },
+            I13: {
+              n: "Joseph Reiss", sn: "Reiss", sx: "M", by: 1765, dy: 1819,
+              famc: [], fams: ["F_OWN_UP"],
+              ev: [{t: "Buried", d: "19 Oct 1819", y: 1819, nt: [], ev: "Evidence: direct, original. Died 17 Oct 1819. Identity: another Joseph drowned in the Rhine in 1812."}],
+            },
+            I14: {
+              n: "Charles Rehm", sn: "Rehm", sx: "M", by: 1857, dy: 1915,
+              famc: ["F_OWN_UP"], fams: [],
+              ev: [{t: "Died", d: "4 May 1915", y: 1915, nt: ["Cause: Suicide by shotgun"]}],
+            },
+            I15: {
+              n: "Jeanne Hurel", sn: "Hurel", sx: "F", by: 1702, bq: "about ", dy: 1800, dq: "before ",
+              famc: ["F_OWN_UP"], fams: [],
+              ev: [{t: "Died", d: "before 1800", y: 1800}],
+            },
+            I16: {
+              n: "Infant Sibling", sn: "Houlette", sx: "F", by: 1914, dy: 1914,
+              famc: ["F_OWN"], fams: [],
+              ev: [{t: "Died", d: "26 May 1914", y: 1914, nt: [], ev: "Evidence: direct, original. variolis tacta [smallpox]"}],
+            },
+            // Spouse side: cited paralytic stroke & 99-yr nonagenarian
+            I20: {
+              n: "Harrison Berkey", sn: "Berkey", sx: "M", by: 1888, dy: 1987,
+              famc: [], fams: ["F_SP"],
+              ev: [
+                {t: "Born", d: "10 Jan 1888", y: 1888},
+                {t: "Died", d: "20 Nov 1987", y: 1987},
+              ],
+            },
+            I21: {
+              n: "Dora Behrens", sn: "Behrens", sx: "F", by: 1825, dy: 1903,
+              famc: [], fams: ["F_SP"],
+              ev: [{t: "Died", d: "19 Oct 1903", y: 1903, nt: [], ev: "Evidence: direct, original. Died at the family home in Mt. Jackson at six o'clock on Monday morning, aged 78, of a paralytic stroke suffered two weeks before."}],
+            },
+          };
+          F = {
+            F_ROOT: {h: "I1", w: "I2", c: ["I900"]},
+            F_OWN: {h: "I10", w: "I11", c: ["I1", "I16"]},
+            F_OWN_UP: {h: "I13", w: "I12", c: ["I10", "I14", "I15"]},
+            F_SP: {h: "I20", w: "I21", c: ["I2"]},
+          };
+          ME = {anchor: "I1", self: true}; FAMSCOPE = null;
+          SIDE = "own";
+          const ownTree = new Set(["I1", "I10", "I11", "I12", "I13", "I14", "I15", "I16"]);
+          const ownMed = buildMedicineData(ownTree, ["F_OWN", "F_OWN_UP"]);
+          SIDE = "spouse";
+          const spTree = new Set(["I2", "I20", "I21"]);
+          const spMed = buildMedicineData(spTree, ["F_SP"]);
+          JSON.stringify({
+            tabMed: TAB_OF.medicine,
+            gloryLs: medTrueLifespan("I12"),
+            jeanneLs: medTrueLifespan("I15"),
+            reissCause: medExtractCause("I13"),
+            ownCauses: ownMed.causes.map(c => [c.k, c.cat, c.cause]),
+            ownNona: ownMed.nonagenarians.map(n => [n.k, n.age, n.exact]),
+            ownMaternal: ownMed.maternal.map(m => [m.k, m.child]),
+            ownParity: ownMed.parity,
+            ownScenes: ownMed.medCuriosities.map(c => c.slug),
+            spCauses: spMed.causes.map(c => [c.k, c.cat, c.cause]),
+            spNona: spMed.nonagenarians.map(n => [n.k, n.age, n.exact]),
+            spScenes: spMed.medCuriosities,
+          })""")
+        self.assertEqual(out["tabMed"], "work")
+        self.assertEqual(out["gloryLs"], {"by": 1816, "dy": 1911, "age": 94, "exact": True})
+        self.assertIsNone(out["jeanneLs"])
+        self.assertIsNone(out["reissCause"])
+        self.assertEqual(out["ownCauses"], [
+            ["I10", "lung", "Seitenstechen (pleurisy)"],
+            ["I11", "maternal", "Peritonitis following confinement (13 days)"],
+            ["I16", "infectious", "Variolis tacta (smallpox)"],
+            ["I14", "external", "Self-inflicted wound"],
+        ])
+        self.assertEqual(out["ownNona"], [["I12", 94, True]])
+        self.assertEqual(out["ownMaternal"], [["I11", "I16"]])
+        self.assertEqual(out["ownParity"], [{"k": "I11", "born": 7, "living": 5}])
+        self.assertEqual(out["ownScenes"], ["rugles-plague-brothers-of-charity-1632", "glory-eller-ninety-four-years-1911"])
+        self.assertEqual(out["spCauses"], [["I21", "vascular", "Paralytic stroke"]])
+        self.assertEqual(out["spNona"], [["I20", 99, True]])
+        self.assertEqual(out["spScenes"], [])
+
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")
 class DeepPedigreeTests(unittest.TestCase):

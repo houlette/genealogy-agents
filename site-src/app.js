@@ -65,7 +65,7 @@ async function boot() {
   } catch (e) { /* storage not available */ }
   addEventListener("hashchange", route);
   addEventListener("popstate", () => { if (!(history.state && history.state.lightbox)) hideLightbox(); });
-  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); if (current === "work") showWork(); if (current === "years") showYears({keepState: true}); if (current === "numbers") showNumbers(); lbFit(); }, 150); });
+  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); if (current === "work") showWork(); if (current === "years") showYears({keepState: true}); if (current === "numbers") { const sy = window.scrollY; showNumbers(); window.scrollTo(0, sy); } lbFit(); }, 150); });
   document.addEventListener("pointerdown", e => { if (!e.target.closest("svg")) tip(); });
   route();
 }
@@ -340,7 +340,7 @@ function navGroups() {
         {href: "#/work", routes: ["work"], label: "Work & wealth", sub: "Trades, workplaces, farms & estates"},
         {href: "#/years", routes: ["years", "timemachine"], label: "Time machine & ages", sub: "Any year in the family, or ancestors at your age"},
         {href: "#/almanac", routes: ["almanac"], label: "Family almanac", sub: "366-day calendar of births, weddings & milestones"},
-        {href: "#/numbers", routes: ["numbers"], label: "Numbers & patterns", sub: "Lifespans, seasonal rhythms & family stats"},
+        {href: "#/numbers", routes: ["numbers", "medicine"], label: "Numbers & patterns", sub: "Lifespans, seasonal rhythms, medicine & survival"},
       ],
     },
     {tab: "records", label: "Records", href: "#/records", items: recItems},
@@ -463,7 +463,7 @@ function closeMenu() {
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", almanac: "work", numbers: "work", records: "records", signatures: "records"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", almanac: "work", numbers: "work", medicine: "work", records: "records", signatures: "records"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -495,7 +495,7 @@ function route() {
   if (h[0] === "almanac") return showAlmanac({monArg: decodeURIComponent(h[1] || ""), dayArg: decodeURIComponent(h[2] || "")});
   if (h[0] === "curiosities") return showCuriosities(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "stories") return showStories();
-  if (h[0] === "numbers") return showNumbers();
+  if (h[0] === "numbers" || h[0] === "medicine") return showNumbers({focus: h[0] === "medicine" || h[1] === "medicine" ? "medicine" : ""});
   if (h[0] === "story") { const st = (D.stories || []).find(x => x.slug === h[1]); return st ? showStory(st) : showStories(); }
   if (h[0] === "tree") return showTree(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
   if (h[0] === "kin") return showKin(h[1] && P[h[1]] ? h[1] : sideTreeRoot(), h[2] && P[h[2]] ? h[2] : null);
@@ -555,7 +555,7 @@ function viewClick(ev) {
       showNeighborhoods(keepNb, null);
       return;
     }
-    if (current === "numbers") { showNumbers(); return; }
+    if (current === "numbers") { MED.cat = "all"; showNumbers({focus: location.hash.startsWith("#/medicine") ? "medicine" : ""}); return; }
     if (current === "related") {
       const roots = new Set([si.me, si.sp, si.both, D?.root].filter(Boolean));
       const nextA = known(target) ? target : (known(si.me) ? si.me : null);
@@ -4560,7 +4560,403 @@ function showAlmanac(opts = {}) {
   });
 }
 
-function showNumbers() {
+// ---------- mortality, medicine & survival (#/numbers & #/medicine) ----------
+const MED_CATS = [
+  {id: "lung", label: "Lung, pleurisy & consumption", short: "Lung & TB", color: "var(--c-2)"},
+  {id: "vascular", label: "Heart, stroke & vascular", short: "Heart & stroke", color: "var(--accent)"},
+  {id: "infectious", label: "Epidemics & acute fevers", short: "Epidemics & fevers", color: "var(--ev-red)"},
+  {id: "age", label: "Old age & frailty", short: "Old age", color: "var(--ev-purple)"},
+  {id: "organ", label: "Kidney, abdominal & systemic", short: "Kidney & internal", color: "var(--c-6)"},
+  {id: "maternal", label: "Childbirth & maternal", short: "Childbirth", color: "var(--c-5)"},
+  {id: "external", label: "Accidents, war & external", short: "Accidents & war", color: "var(--ev-amber)"},
+];
+const MED_GLOSSARY = [
+  {term: "Seitenstechen", origin: "German parish registers ('side-stabbing')", match: /seitenstechen|pleurisy|pleuritic/i,
+   meaning: "Acute pleurisy or lobar pneumonia causing sharp chest pain with each breath, frequently recorded in 18th- and early 19th-century German church books."},
+  {term: "Blattern / Variolis tacta", origin: "German & Latin registers", match: /blattern|variol|smallpox/i,
+   meaning: "Smallpox, one of the deadliest childhood and epidemic illnesses before cowpox vaccination spread in the early 1800s."},
+  {term: "Phthisis pulmonalis / Schwindsucht", origin: " Greco-Latin & German ('wasting' / consumption)", match: /phthisis|schwindsucht|consumption|tubercul/i,
+   meaning: "Pulmonary tuberculosis, a slow wasting lung infection that was a leading cause of young- and middle-adult death in 18th- and 19th-century towns."},
+  {term: "Wassersucht / Dropsy", origin: "German & English registers", match: /wassersucht|dropsy/i,
+   meaning: "Edema (fluid retention and swelling of the limbs or abdomen), typically an end-stage sign of congestive heart, kidney, or liver failure."},
+  {term: "Apoplexy / Schlagfluss", origin: "Greek & German ('struck down')", match: /apoplexy|schlagfluss|paralytic stroke|cerebral thrombosis/i,
+   meaning: "Sudden cerebral stroke or brain hemorrhage, often recorded alongside paralysis on 19th-century death registers."},
+  {term: "Febris nervosa", origin: "Latin parish registers ('nervous fever')", match: /febris nervosa|typhoid|dysentery/i,
+   meaning: "Prolonged high fever with stupor or delirium, most often corresponding to typhoid fever, typhus, or severe enteric infection."},
+  {term: "Albumen Uretis / Nephritis", origin: "19th-century medical certificates", match: /albumen uretis|nephritis|uremia/i,
+   meaning: "Proteinuria and chronic kidney failure (historically called Bright's disease), newly diagnosed as chemical urinalysis entered 19th-century medicine."},
+  {term: "Altersschwäche", origin: "German burial registers ('weakness of old age')", match: /altersschw|old age|senility/i,
+   meaning: "Natural physical decline in advanced age when parish pastors or county clerks recorded no single acute disease."},
+];
+const MED = {cat: "all", allCases: false, allNona: false};
+
+function medTrueLifespan(k) {
+  const p = P?.[k];
+  if (!p || !p.n || p.lv) return null;
+  const by = p.by, dy = p.dy, bq = p.bq || "", dq = p.dq || "";
+  if (!by || !dy) return null;
+  const evs = p.ev || [];
+  const hasChr = evs.some(e => (e.t === "Christened" || e.t === "Baptized") && e.y && Math.abs(Math.floor(e.y) - by) <= 2);
+  const hasBuri = evs.some(e => e.t === "Buried" && e.y && Math.abs(Math.floor(e.y) - dy) <= 1 && !/^(?:before|after)\b/i.test(e.d || ""));
+  if (bq === "after " || (bq === "before " && !hasChr)) return null;
+  if (dq === "after " || (dq === "before " && !hasBuri)) return null;
+  let bDt = null, dDt = null;
+  for (const e of evs) {
+    if (e.t === "Born" && !bDt) { const dt = parseAlmDate(e.d); if (dt?.exact) bDt = dt; }
+    if (e.t === "Died" && !dDt) { const dt = parseAlmDate(e.d); if (dt?.exact) dDt = dt; }
+  }
+  if (bDt && dDt && bq === "" && dq === "") {
+    const age = dDt.y - bDt.y - ((dDt.mon < bDt.mon || (dDt.mon === bDt.mon && dDt.day < bDt.day)) ? 1 : 0);
+    return age >= 0 && age <= 108 ? {by, dy, age, exact: true} : null;
+  }
+  const age = dy - by;
+  return age >= 0 && age <= 108 ? {by, dy, age, exact: false} : null;
+}
+
+function medClassifyCause(raw) {
+  const s = String(raw || "").toLowerCase();
+  if (/childbirth|childbed|confinement|puerperal|^the birth$/.test(s)) return "maternal";
+  if (/accidental|burns|asphyxiat|drowned|killed|railroad|self-inflicted|suicide|wound/.test(s)) return "external";
+  if (/smallpox|blattern|variol|plague|pestilence|febris nervosa|typhoid|typhus|cholera|dysentery|scarlet|diphtheria|croup|inflammation of the throat/.test(s)) return "infectious";
+  if (/pneumonia|lungenentz|pleurisy|pleuritic|seitenstechen|phthisis|consumption|schwindsucht|tubercul|brustkrankheit|chest illness/.test(s)) return "lung";
+  if (/coronary|myocarditis|heart|arteriosclerosis|apoplexy|schlagfluss|stroke|cerebral thrombosis|paralysis|embolism|wassersucht|dropsy/.test(s)) return "vascular";
+  if (/nephritis|uremia|albumen uretis|peritonitis|cirrhosis|acromegaly|splenic|tumor|cancer/.test(s)) return "organ";
+  if (/altersschw|old age|senility/.test(s)) return "age";
+  return "organ";
+}
+
+function medCleanCauseDisplay(raw) {
+  let s = String(raw || "").trim().replace(/[.,;]+$/, "");
+  if (/^suicide\b/i.test(s)) return "Self-inflicted wound";
+  if (/^the birth$/i.test(s)) return "Childbirth";
+  if (/^a cough and pleurisy$/i.test(s)) return "Cough and pleurisy (Seitenstechen)";
+  if (/^an der schwindsucht/i.test(s)) return "Schwindsucht (consumption)";
+  if (/^variolis tacta/i.test(s)) return "Variolis tacta (smallpox)";
+  s = s.replace(/^an?\s+/i, "");
+  return s[0] ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+function medExtractCause(k) {
+  const p = P?.[k];
+  if (!p || !p.n || p.lv) return null;
+  const evs = p.ev || [];
+  for (const e of evs) {
+    if (e.t !== "Died" && e.t !== "Buried") continue;
+    for (const n of (e.nt || [])) {
+      const m = /^Cause:\s*(.+)$/i.exec(String(n || "").trim());
+      if (m) {
+        const clean = m[1].split(/\.\s+(?:Born|Father|Mother|Informant|Buried)\b/i)[0].trim();
+        if (clean) return {raw: medCleanCauseDisplay(clean), cat: medClassifyCause(clean), explicit: true, y: (e.y ? Math.floor(e.y) : p.dy) || null, pl: e.pl || ""};
+      }
+    }
+  }
+  for (const e of evs) {
+    if (e.t !== "Died" && e.t !== "Buried") continue;
+    const texts = [...(e.nt || []), e.ev || ""];
+    for (const full of texts) {
+      const t = String(full || "").split(/\b(?:Identity|Disambiguation|Earlier\s+(?:note|grade|date|range|basis|lower))\b/)[0];
+      if (!t) continue;
+      let hit = null;
+      const mq = /\bcause\s+['"]([^'"]{3,65})['"]/i.exec(t);
+      if (mq && !/no doctor|unknown|not stated/i.test(mq[1])) hit = mq[1];
+      if (!hit) {
+        const mc = /\bcause\s+(?:read\s+as\s+|reported\s+as\s+|given\s+as\s+|stated\s+as\s+|is\s+a\s+|probable\s+|read\s+)?((?:inflammation of the throat|pleuritic fever|apoplexy|senility|embolism[^.;()\n]{0,48}|acromegaly[^.;()\n]{0,35}|schlagfluss|peritonitis|pneumonia|tubercul\w+|consumption|dropsy|wassersucht|smallpox|blattern|plague|typhoid|cholera|dysentery)[^.;()\n]{0,45})/i.exec(t);
+        if (mc) hit = mc[1].replace(/\[\?\]/g, "");
+      }
+      if (!hit) {
+        const md = /\b(?:died\b[^\n]{0,130}?\bof|succumbed\s+to|illness\b[^\n]{0,45}?\bwith|death\b[^\n]{0,50}?\bfrom)\s+((?:a\s+)?(?:lobar pneumonia|double pneumonia|pneumonia|pulmonary tuberculosis|tuberculosis|phthisis(?:\s+pulmonalis)?|consumption|cough and pleurisy|pleurisy|seitenstechen|apoplexy(?:\s+and\s+pneumonia)?|paralytic stroke|paralysis|peritonitis|smallpox|blattern|plague|pestilence|cholera|typhoid(?:\s+fever)?|dysentery|dropsy|wassersucht|scarlet fever|diphtheria|croup|childbirth|the birth))\b/i.exec(t);
+        if (md) hit = md[1];
+      }
+      if (!hit) {
+        const mb = /\b(dying in childbirth|died in childbirth|in the plague year|during the smallpox epidemic|an der Schwindsucht|Seitenstechen|Wassersucht|Altersschwäche|Brustkrankheit|Lungenentzündung|Febris\s+nervosa|killed by Indians)\b|\b(variolis tacta(?:\s*\[smallpox\])?)/i.exec(t);
+        if (mb) {
+          const v = mb[1] || mb[2];
+          hit = /plague year/i.test(v) ? "Plague year epidemic" : /smallpox epidemic/i.test(v) ? "Smallpox epidemic" : /dying in childbirth|died in childbirth/i.test(v) ? "Childbirth" : v;
+        }
+      }
+      if (!hit) {
+        const ma = /(?:^|[;.]\s*)(apoplexy|pneumonia|consumption|pulmonary tuberculosis|peritonitis|dysentery|smallpox)(?:[;.,)]|$)/i.exec(t);
+        if (ma) hit = ma[1];
+      }
+      if (hit) {
+        const disp = medCleanCauseDisplay(hit);
+        return {raw: disp, cat: medClassifyCause(hit), explicit: false, y: (e.y ? Math.floor(e.y) : p.dy) || null, pl: e.pl || ""};
+      }
+    }
+  }
+  return null;
+}
+
+function medSpanNote(by, dy) {
+  if (!by || !dy) return "";
+  if (by <= 1645 && dy >= 1700) return "Spanned the 17th-century religious wars into the 1700s";
+  if (by <= 1740 && dy >= 1800) return "Spanned the colonial & ancien-regime world into the 19th century";
+  if (by <= 1776 && dy >= 1850) return "From the Revolutionary era to the eve of the Civil War";
+  if (by <= 1820 && dy >= 1905) return "From the horse-and-sail era of 1812-1820 to the dawn of aviation";
+  if (by <= 1865 && dy >= 1940) return "From the mid-19th century into the Second World War";
+  if (by <= 1905 && dy >= 1980) return "From the horse-drawn turn of the century into the computer age";
+  if (by <= 1935 && dy >= 2005) return "From the early 20th century into the 21st century";
+  return `Lived across ${dy - by} years of changing daily life`;
+}
+
+function buildMedicineData(tree, fams) {
+  const causes = [], nonagenarians = [], parity = [], paritySeen = new Set();
+  const catCounts = Object.fromEntries(MED_CATS.map(c => [c.id, 0]));
+  const byCent = {};
+  let parishEra = 0, certEra = 0;
+
+  const wordNum = s => {
+    const map = {none: 0, zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14};
+    const low = String(s || "").toLowerCase();
+    return low in map ? map[low] : (/^\d+$/.test(low) ? +low : null);
+  };
+
+  for (const k of tree) {
+    const p = P?.[k];
+    if (!p || !p.n || p.lv) continue;
+    const ls = medTrueLifespan(k);
+    if (ls) {
+      const c = centuryOf(ls.by);
+      const bucket = (byCent[c] ||= {c, total: 0, u15: 0, a60: 0, a80: 0, a90: 0});
+      bucket.total++;
+      if (ls.age < 15) bucket.u15++;
+      if (ls.age >= 60) bucket.a60++;
+      if (ls.age >= 80) bucket.a80++;
+      if (ls.age >= 90) {
+        bucket.a90++;
+        nonagenarians.push({k, age: ls.age, exact: ls.exact, by: ls.by, dy: ls.dy, span: medSpanNote(ls.by, ls.dy)});
+      }
+    }
+    const cs = medExtractCause(k);
+    if (cs) {
+      const age = ls ? ls.age : (p.by && cs.y && cs.y >= p.by && cs.y - p.by <= 108 ? cs.y - p.by : null);
+      causes.push({k, y: cs.y, age, pl: cs.pl, cause: cs.raw, cat: cs.cat, explicit: cs.explicit});
+      catCounts[cs.cat] = (catCounts[cs.cat] || 0) + 1;
+      if (cs.y && cs.y < 1890) parishEra++; else if (cs.y) certEra++;
+    }
+    // 1900 & 1910 census "N children, M living" statements
+    if (!paritySeen.has(k) && p.sx === "F") {
+      const blob = [...(p.notes || []), ...(p.ev || []).flatMap(e => [e.ev || "", ...(e.nt || [])])].join(" ");
+      const matches = [...blob.matchAll(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen)\s+children[,;:\s]+(?:of whom\s+)?(\d+|none|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:still\s+|were\s+|are\s+)?living\b/gi)];
+      if (matches.length) {
+        let best = null;
+        for (const m of matches) {
+          const bN = wordNum(m[1]), lN = wordNum(m[2]);
+          if (bN !== null && lN !== null && bN >= 1 && bN <= 22 && lN <= bN && (!best || bN > best.born)) best = {k, born: bN, living: lN};
+        }
+        if (best) { paritySeen.add(k); parity.push(best); }
+      }
+    }
+  }
+
+  // Maternal deaths in childbirth or within the calendar year a child was born
+  const maternalMap = new Map();
+  for (const c of causes) {
+    if (c.cat === "maternal") maternalMap.set(c.k, {k: c.k, y: c.y, child: null, cause: c.cause});
+  }
+  for (const fid of fams) {
+    const fam = F?.[fid];
+    const w = fam?.w;
+    if (!w || !tree.has(w) || !known(w) || P[w].lv) continue;
+    const wp = P[w];
+    const wLs = medTrueLifespan(w);
+    const wDy = wLs ? wLs.dy : (wp.dy && (wp.dq || "") === "" ? wp.dy : null);
+    if (!wDy) continue;
+    for (const cid of (fam.c || [])) {
+      const cp = P?.[cid];
+      if (!cp || !cp.n || cp.lv || !cp.by || (cp.bq || "") === "after ") continue;
+      if (cp.by === wDy) {
+        const existing = maternalMap.get(w);
+        maternalMap.set(w, {k: w, y: wDy, child: cid, cause: existing ? existing.cause : "Died in the year of childbirth"});
+      }
+    }
+  }
+  const maternal = [...maternalMap.values()].sort((a, b) => (a.y || 9999) - (b.y || 9999));
+
+  causes.sort((a, b) => (a.y || 9999) - (b.y || 9999) || P[a.k].n.localeCompare(P[b.k].n));
+  nonagenarians.sort((a, b) => (b.age - a.age) || ((a.exact === b.exact) ? (a.by - b.by) : (a.exact ? -1 : 1)));
+  parity.sort((a, b) => (P[a.k].by || 9999) - (P[b.k].by || 9999));
+
+  const centuryRows = Object.keys(byCent).map(Number).sort((a, b) => a - b).filter(c => byCent[c].total >= 5).map(c => {
+    const b = byCent[c];
+    return {
+      c, label: centuryName(c), total: b.total, u15: b.u15, a60: b.a60, a80: b.a80, a90: b.a90,
+      pct60: Math.round((b.a60 / b.total) * 100),
+      pct80: Math.round((b.a80 / b.total) * 100),
+      pctU15: Math.round((b.u15 / b.total) * 100),
+    };
+  });
+
+  const medCuriosities = (curiositiesForSide(SIDE).list || []).filter(c =>
+    /plague|hospital|mortuus|carried-home|salt-pork|ninety-four|locked-door/i.test(c.slug || "")
+  );
+
+  return {causes, catCounts, parishEra, certEra, centuryRows, maternal, parity, nonagenarians, medCuriosities};
+}
+
+function renderMedicineSectionHtml(med, whose, CW) {
+  if (!med.causes.length && !med.nonagenarians.length && !med.centuryRows.length) return "";
+  const activeCats = MED_CATS.filter(c => med.catCounts[c.id] > 0).sort((a, b) => med.catCounts[b.id] - med.catCounts[a.id]);
+  if (MED.cat !== "all" && !med.catCounts[MED.cat]) MED.cat = "all";
+
+  // 1. Cause-of-death horizontal bar chart + filterable chronological ledger
+  let causeBlock = "";
+  if (med.causes.length) {
+    const maxCat = Math.max(...activeCats.map(c => med.catCounts[c.id]), 1);
+    const catBars = activeCats.map(c => {
+      const cnt = med.catCounts[c.id], pct = Math.round((cnt / med.causes.length) * 100);
+      const wPct = Math.max(4, Math.round((cnt / maxCat) * 100));
+      const isSel = MED.cat === c.id;
+      return `<button type="button" class="medcatrow${isSel ? " on" : ""}" data-medcat="${c.id}" aria-pressed="${isSel}">
+        <span class="medcatlab"><i style="background:${c.color}"></i>${esc(c.label)}</span>
+        <span class="medcatbar"><span style="width:${wPct}%;background:${c.color}"></span></span>
+        <span class="medcatval"><b>${cnt}</b> <small>(${pct}%)</small></span>
+      </button>`;
+    }).join("");
+
+    const chipBar = `<div class="chips medchips">
+      <button type="button" data-medcat="all" aria-pressed="${MED.cat === "all"}">All recorded causes (${med.causes.length})</button>
+      ${activeCats.map(c => `<button type="button" data-medcat="${c.id}" aria-pressed="${MED.cat === c.id}"><i class="almcatdot" style="background:${c.color}"></i>${esc(c.short)} (${med.catCounts[c.id]})</button>`).join("")}
+    </div>`;
+
+    const shownCauses = MED.cat === "all" ? med.causes : med.causes.filter(x => x.cat === MED.cat);
+    const limit = MED.allCases ? shownCauses.length : 12;
+    const catById = Object.fromEntries(MED_CATS.map(c => [c.id, c]));
+    const caseRows = shownCauses.slice(0, limit).map(x => {
+      const catMeta = catById[x.cat] || MED_CATS[0];
+      const ageTxt = x.age !== null ? (x.age === 0 ? "under 1 yr" : `aged ${x.age}`) : "";
+      return `<div class="medcase">
+        <div class="medcaseyr">${x.y || "?"}</div>
+        <div class="medcasebody">
+          <div class="medcasetop"><a href="#/p/${x.k}">${esc(P[x.k].n)}</a>${ageTxt ? `<span class="medage">${esc(ageTxt)}</span>` : ""}<span class="medtag" style="--mc:${catMeta.color}">${esc(catMeta.short)}</span></div>
+          <div class="medcause">${esc(x.cause)}</div>
+          ${x.pl ? `<div class="medplace">${esc(x.pl)}</div>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+    const moreBtn = shownCauses.length > limit
+      ? `<p class="morerow" style="margin-top:12px"><button type="button" class="btn ghost" data-medmore="cases">Show all ${shownCauses.length} recorded causes</button></p>`
+      : (MED.allCases && shownCauses.length > 12 ? `<p class="morerow" style="margin-top:12px"><button type="button" class="btn ghost" data-medmore="cases">Show fewer</button></p>` : "");
+
+    const eraNote = med.parishEra && med.certEra
+      ? ` (${med.parishEra} from pre-1890 parish and county registers; ${med.certEra} from modern medical death certificates)`
+      : "";
+    causeBlock = `<div class="medsubsec">
+      <h3>Recorded causes of death across the eras</h3>
+      <p class="cap">Drawn from ${med.causes.length} death and burial records on ${whose} side that state a specific illness or circumstance${eraNote}. Tap any category bar or chip to filter the historical ledger.</p>
+      <div class="medcatchart" role="group" aria-label="Causes of death by category">${catBars}</div>
+      ${chipBar}
+      <div class="medcases">${caseRows}</div>
+      ${moreBtn}
+    </div>`;
+  }
+
+  // 2. Survival milestones by century + Maternal & Childhood Household Survival
+  let survivalBlock = "";
+  if (med.centuryRows.length) {
+    const survRows = med.centuryRows.map(r => `<div class="medsurvrow">
+      <div class="medsurvcent"><b>${esc(r.label)}</b><span>${r.total} people</span></div>
+      <div class="medsurvbars">
+        <div class="medsurvtrack" title="Born in the ${esc(r.label)}: ${r.a60} of ${r.total} (${r.pct60}%) reached age 60; ${r.a80} (${r.pct80}%) reached age 80.">
+          <span class="ms60" style="width:${r.pct60}%"></span>
+          <span class="ms80" style="width:${r.pct80}%"></span>
+        </div>
+        <div class="medsurvnums"><span><b>${r.pct60}%</b> reached 60+</span><span><b>${r.pct80}%</b> reached 80+</span>${r.u15 ? `<span class="msyoung">${r.u15} recorded under age 15</span>` : ""}</div>
+      </div>
+    </div>`).join("");
+    const survTbl = table(
+      ["Born in", "Known lifespans", "Recorded under 15", "Reached 60+", "Reached 80+", "Reached 90+"],
+      med.centuryRows.map(r => [r.label, r.total, r.u15, `${r.a60} (${r.pct60}%)`, `${r.a80} (${r.pct80}%)`, r.a90])
+    );
+
+    const parityTotalBorn = med.parity.reduce((s, x) => s + x.born, 0);
+    const parityTotalLiv = med.parity.reduce((s, x) => s + x.living, 0);
+    const parityLost = parityTotalBorn - parityTotalLiv;
+    const parityHtml = med.parity.length ? `<div class="medcallout">
+      <b>What mothers told the 1900 &amp; 1910 census</b>
+      <p>Direct-line trees naturally favor survivors, because every direct ancestor lived long enough to have children. In 1900 and 1910, US census takers asked mothers how many children they had borne and how many were still living: across ${med.parity.length} recorded ${med.parity.length === 1 ? "mother" : "mothers"} on ${whose} side, <b>${parityTotalBorn} children had been born and ${parityTotalLiv} were living</b> (${parityLost} lost in infancy or youth).</p>
+      <div class="medpills">${med.parity.slice(0, 6).map(x => `<a class="medpill" href="#/p/${x.k}">${esc(P[x.k].n)} <span>(${x.living} of ${x.born} living)</span></a>`).join("")}</div>
+    </div>` : "";
+
+    const maternalHtml = med.maternal.length ? `<div class="medcallout">
+      <b>Maternal risk around childbirth (${med.maternal.length})</b>
+      <p>Before antibiotics and modern obstetrics, childbirth carried acute risk across every social class. Records on ${whose} side note ${med.maternal.length === 1 ? "one mother" : `${med.maternal.length} mothers`} who died in childbirth or within the calendar year a child was born:</p>
+      <ul class="medmatlist">${med.maternal.slice(0, 8).map(m => `<li><a href="#/p/${m.k}">${esc(P[m.k].n)}</a> (${m.y || "?"})${m.child && known(m.child) ? `, birth year of <a href="#/p/${m.child}">${esc(P[m.child].n)}</a>` : ""}${m.cause && m.cause !== "Died in the year of childbirth" ? ` &middot; <em>${esc(m.cause)}</em>` : ""}</li>`).join("")}</ul>
+    </div>` : "";
+
+    const scenesHtml = med.medCuriosities.length ? `<div class="medcallout">
+      <b>Epidemics, wartime hospitals &amp; survival in the archives</b>
+      <p>Read one-minute primary-record scenes from parish plague registers, Civil War camp hospitals, and village survival rolls:</p>
+      <div class="medpills">${med.medCuriosities.map(c => `<a class="medpill accent" href="#/curiosities/${encodeURIComponent(c.slug)}">${esc(c.short || c.title)} &rsaquo;</a>`).join("")}</div>
+    </div>` : "";
+
+    survivalBlock = `<div class="medsubsec">
+      <h3>Adult survival, childhood loss &amp; maternal risk</h3>
+      <p class="cap">Share of relatives with known birth and death years who reached ages 60 and 80, by century of birth. Once a person survived infancy and infectious youth, reaching 60 or 70 was common even in the 1600s and 1700s.</p>
+      <div class="legendrow" style="margin-bottom:10px"><span><i style="background:color-mix(in srgb, var(--ev-green) 42%, var(--line))"></i>Reached age 60+</span><span><i style="background:var(--ev-green)"></i>Reached age 80+</span></div>
+      <div class="medsurvlist">${survRows}</div>
+      ${survTbl}
+      ${parityHtml || maternalHtml || scenesHtml ? `<div class="medcallgrid">${parityHtml}${maternalHtml}${scenesHtml}</div>` : ""}
+    </div>`;
+  }
+
+  // 3. Remarkable Nonagenarians & Centenarians (90+)
+  let nonaBlock = "";
+  if (med.nonagenarians.length) {
+    const nLimit = MED.allNona ? med.nonagenarians.length : 9;
+    const gloryCu = (D.curiosities || []).find(c => c.slug === "glory-eller-ninety-four-years-1911");
+    const nonaCards = med.nonagenarians.slice(0, nLimit).map(n => {
+      const rel = relLabel(n.k);
+      const cuLink = gloryCu && (gloryCu.people || []).includes(n.k) && n.k === "I287"
+        ? `<a class="mednonalink" href="#/curiosities/glory-eller-ninety-four-years-1911">Read archive scene &rsaquo;</a>`
+        : "";
+      return `<div class="mednonacard">
+        <div class="mednonaage">${n.exact ? "" : "<small>abt</small> "}${n.age}<span>years</span></div>
+        <div class="mednonabody">
+          <a class="nm" href="#/p/${n.k}">${esc(P[n.k].n)}</a>
+          <div class="yr">${esc(yearsOf(n.k))}${rel ? " &middot; " + esc(rel) : ""}</div>
+          <div class="span">${esc(n.span)}</div>
+          ${cuLink}
+        </div>
+      </div>`;
+    }).join("");
+    const nonaMore = med.nonagenarians.length > nLimit
+      ? `<p class="morerow" style="margin-top:12px"><button type="button" class="btn ghost" data-medmore="nona">Show all ${med.nonagenarians.length} relatives who reached 90+</button></p>`
+      : (MED.allNona && med.nonagenarians.length > 9 ? `<p class="morerow" style="margin-top:12px"><button type="button" class="btn ghost" data-medmore="nona">Show top 9</button></p>` : "");
+    nonaBlock = `<div class="medsubsec">
+      <h3>Remarkable nonagenarians &amp; centenarians (${med.nonagenarians.length} reached age 90+)</h3>
+      <p class="cap">Relatives on ${whose} side with attested birth and death records spanning 90 years or more (open "died before" limits are excluded).</p>
+      <div class="mednonagrid">${nonaCards}</div>
+      ${nonaMore}
+    </div>`;
+  }
+
+  // 4. Historical Medical Glossary
+  const causeBlob = med.causes.map(c => c.cause).join(" ");
+  const glossCards = MED_GLOSSARY.map(g => {
+    const seenHere = g.match.test(causeBlob);
+    return `<div class="wgitem medglossitem${seenHere ? " seen" : ""}">
+      <dt>${esc(g.term)}${seenHere ? `<span class="medglosstag">In ${whose} records</span>` : ""}</dt>
+      <div class="medglossorig">${esc(g.origin)}</div>
+      <dd>${esc(g.meaning)}</dd>
+    </div>`;
+  }).join("");
+  const glossBlock = `<details class="medglossdet"${med.causes.length ? " open" : ""}>
+    <summary>Historical medical glossary: reading old parish &amp; certificate diagnoses</summary>
+    <dl class="wgloss medgloss">${glossCards}</dl>
+  </details>`;
+
+  return `<section class="chart medsec" id="medicine">
+    <h2>Mortality, medicine &amp; survival through the centuries</h2>
+    <p class="cap">A respectful look at what parish burial registers, obituaries, and death certificates record about illness, childbirth, medical language, and long life across ${whose} family.</p>
+    ${causeBlock}
+    ${survivalBlock}
+    ${nonaBlock}
+    ${glossBlock}
+  </section>`;
+}
+
+function showNumbers(opts = {}) {
   current = "numbers"; stop();
   // Counted from the active side (reader, spouse, or both) when the tree has their ancestors, otherwise from the site's root person.
   const roots = activeRoots(), rootSet = new Set(roots), whose = esc(sideWhosePlain());
@@ -4700,6 +5096,17 @@ function showNumbers() {
       : (wedSec || birthSec);
   }
 
+  const medData = buildMedicineData(tree, fams);
+  const medicineHtml = renderMedicineSectionHtml(medData, whose, CW);
+  const jumpItems = [
+    ["num-origins", "Reach & origins"],
+    ["num-lifespans", "Lifespans & families"],
+    ...(seasonalHtml ? [["num-seasons", "Seasonal rhythms"]] : []),
+    ...(medicineHtml ? [["medicine", "Medicine & survival"]] : []),
+    ["num-names", "Names handed down"],
+  ];
+  const jumpBar = `<nav class="chips numjumps" aria-label="Sections on this page">${jumpItems.map(([id, lab]) => `<button type="button" data-numjump="${id}">${esc(lab)}</button>`).join("")}</nav>`;
+
   $("#view").innerHTML = `<div class="numbers">
     <div class="lwbar">${lifeWorkSwitchHtml("numbers")}${sideSwitchHtml()}</div>
     <h1>The family in numbers</h1>
@@ -4711,12 +5118,15 @@ function showNumbers() {
       <div class="tile"><b>${recs.length}</b><span>original records to look at</span></div>
       <div class="tile"><b>${places.size}</b><span>places on the map</span></div>
     </div>
+    ${jumpBar}
+    <div id="num-origins">
     ${sec("How far back the tree reaches", `Ancestors found in each generation, out of the number ${roots.length > 1 ? "both sides have together" : "every person has"} (${roots.length * 2} parents, ${roots.length * 4} grandparents, ${roots.length * 8} great-grandparents and so on).`, hbars(frontRows, {max: 100, labelW: 215, W: CW}),
       table(["Generation", "Found", "Possible"], front.map((f, i) => [frontRows[i].label, f.n, f.of])))}
     ${sec("Where the family came from", `Each branch of the tree counted back to its earliest known ancestor and that person's country of birth (or, where it is not recorded, the birth country of the nearest descendant on the branch whose birthplace is), as shares of ${whose} ancestry.${D.site?.origins_note ? " " + esc(D.site.origins_note) : ""}`, origBar +
       `<div class="legendrow">${orig.map(o => `<span><i style="background:var(${o.v})"></i>${o.t} ${(o.f * 100).toFixed(1)}%</span>`).join("")}</div>`,
       table(["Country", "Share"], orig.map(o => [o.t, (o.f * 100).toFixed(1) + "%"])))}
-    <div class="cols2">
+    </div>
+    <div class="cols2" id="num-lifespans">
       ${sec("How long they lived", "Median age at death, by century of birth. Children who died young are included, which pulls the earlier centuries down.", vbars(lifeRows, {W: CW2}),
         table(["Born in", "People", "Median age at death"], lifeRows.map(r => [r.label, r.n, Math.round(r.value)])))}
       ${sec("Children per family", `Average number of children recorded in ${whose} ancestors' families, by century the parents were born. Records of babies who died soon after birth are often missing, so these are low.`, vbars(kidRows, {W: CW2}),
@@ -4728,10 +5138,39 @@ function showNumbers() {
       ${sec("The most common first names", `First given names of everyone in ${whose} tree, with spellings in other languages counted together (Johann, Jean and John are all John).`, hbars(nameRows, {labelW: 100, W: CW2}),
         table(["Name", "People"], nameRows.map(r => [r.label, r.value])))}
     </div>
-    ${seasonalHtml}
+    ${seasonalHtml ? `<div id="num-seasons">${seasonalHtml}</div>` : ""}
+    ${medicineHtml}
+    <div id="num-names">
     ${sec("Names handed down", `Where a child on ${whose} direct line carries a parent's given name, generation after generation. Spellings in other languages count as the same name (Louis and Lewis, Johann and John).`,
       `<ul class="chains">${chainsMerged.slice(0, 14).map(c => `<li><span class="nm">${esc(c.names.join(" / "))}, ${c.ch.length} generations:</span> ${c.ch.map(k => `<a href="#/p/${k}">${esc(P[k].n)}</a> (${P[k].by || "?"})`).join(" &rarr; ")}</li>`).join("") || "<li>None found.</li>"}</ul>`)}
+    </div>
   </div>`;
+  const numBox = $("#view .numbers");
+  numBox?.addEventListener("click", e => {
+    const jb = e.target.closest("[data-numjump]");
+    if (jb) {
+      const el = document.getElementById(jb.dataset.numjump);
+      if (el) el.scrollIntoView({behavior: "smooth", block: "start"});
+      return;
+    }
+    const cb = e.target.closest("[data-medcat]");
+    if (cb) {
+      MED.cat = MED.cat === cb.dataset.medcat && cb.dataset.medcat !== "all" && cb.classList.contains("medcatrow") ? "all" : cb.dataset.medcat;
+      MED.allCases = false;
+      showNumbers({keepScroll: "medicine"});
+      return;
+    }
+    const mb = e.target.closest("[data-medmore]");
+    if (mb) {
+      if (mb.dataset.medmore === "cases") MED.allCases = !MED.allCases;
+      if (mb.dataset.medmore === "nona") MED.allNona = !MED.allNona;
+      showNumbers({keepScroll: "medicine"});
+    }
+  });
+  if (opts.focus === "medicine" || opts.keepScroll === "medicine") {
+    const medEl = document.getElementById("medicine");
+    if (medEl) medEl.scrollIntoView({behavior: opts.keepScroll ? "instant" : "smooth", block: "start"});
+  }
   document.querySelectorAll(".numbers .hov").forEach(g => {
     g.addEventListener("pointerenter", ev => g.dataset.tip && tip(ev, esc(g.dataset.tip)));
     g.addEventListener("pointermove", ev => g.dataset.tip && tip(ev, esc(g.dataset.tip)));
@@ -7153,7 +7592,7 @@ function showHome() {
       <a class="tile2" href="#/almanac"><b>Family almanac</b><span>Browse all 12 months of family birthdays, weddings, and milestones, or check your own date.</span></a>
       <a class="tile2" href="#/records"><b>Records</b><span>${recCount} original documents you can look at closely.</span></a>
       ${(D.signatures || []).length ? `<a class="tile2" href="#/signatures"><b>In their own hand</b><span>${(D.signatures || []).length} ancestor signatures, monograms, house marks, and seals across four centuries.</span></a>` : ""}
-      <a class="tile2" href="#/numbers"><b>Numbers</b><span>How long they lived, the names handed down, and more.</span></a>
+      <a class="tile2" href="#/numbers"><b>Numbers &amp; survival</b><span>Lifespans, seasonal weddings, historical medicine and survival, and names handed down.</span></a>
     </div>
     <p style="margin-top:16px"><button class="btn" type="button" data-surprise>Surprise me: show me an ancestor</button></p></section>
     ${ME.email ? `<section class="askbox"><h2>Do you have a photo or a memory?</h2><p>Old photographs, letters and the stories you were told are the parts of this history no archive holds. Open any person's page and press "Add a memory or photo". It goes to ${esc(OWNER)}, who will add it with your name.</p></section>` : ""}
