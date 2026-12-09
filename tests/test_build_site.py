@@ -865,7 +865,15 @@ A closing note.
 
 ### Ludwig Brandt (1880 to 1990)
 
-Ludwig made bricks. See [the census](sources/1900-06-census-Springfield-Ludwig-Brandt.md).
+Ludwig made bricks [C1900-Brandt, FS]. See [the census](sources/1900-06-census-Springfield-Ludwig-Brandt.md). TODO: check 1910 directory.
+<!-- Historical context TODO: brickyards in Springfield. -->
+- TODO, context: clay pits along the river.
+
+### Ernst and Frieda in Musterdorf {#I5 #I6 #I11 #I999}
+
+Caution (1 November 2026 review): earlier generations unverified.
+
+Ernst and Frieda married in Musterdorf, where directories listed Mrs. Karl [Louise] Brandt [M1955].
 
 ### Clara Brandt (1962 to 2020)
 
@@ -880,11 +888,24 @@ Unmatched.
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("1 headings unmatched", r.stdout)
         self.assertIn("Nobody Known (1700)", r.stdout)
+        self.assertIn("biographies.md: no such person I999 in Ernst and Frieda in Musterdorf", r.stdout)
         pub, priv = outputs(self.p)
         story = pub["people"]["I11"]["story"][0]
         self.assertEqual(story["head"], "Ludwig Brandt (1880 to 1990)")
         self.assertIn("the census", story["html"])
         self.assertNotIn("sources/", story["html"])  # local links become plain text
+        self.assertNotIn("C1900-Brandt", story["html"])  # raw source keys stripped
+        self.assertNotIn("TODO", story["html"])  # inline and comment TODOs stripped
+        tagged_pub = pub["people"]["I11"]["story"][1]
+        self.assertEqual(tagged_pub["head"], "Ernst and Frieda in Musterdorf")
+        self.assertNotIn("#I5", tagged_pub["head"])
+        self.assertNotIn("Caution", tagged_pub["html"])
+        self.assertNotIn("M1955", tagged_pub["html"])
+        self.assertIn("[Louise] Brandt", tagged_pub["html"])  # editorial name brackets kept
+        self.assertEqual(pub["people"]["I5"]["story"], [])  # I5 and I6 are recent in fixture
+        self.assertEqual(pub["people"]["I6"]["story"], [])
+        self.assertEqual(priv["people"]["I5"]["story"][0]["head"], "Ernst and Frieda in Musterdorf")
+        self.assertEqual(priv["people"]["I6"]["story"][0]["head"], "Ernst and Frieda in Musterdorf")
         self.assertEqual(pub["people"]["I3"]["story"], [])  # recent: private
         self.assertIn("living relatives", priv["people"]["I3"]["story"][0]["html"])
 
@@ -2097,6 +2118,8 @@ class FrontEndTests(unittest.TestCase):
 
           // 1. Main-tree married sibling (I11, spouse I766 has 0 parents in tree)
           reset("I11", "Bro Main");
+          showPerson("I50");
+          const p50Html = viewEl.innerHTML;
           const mainSib = {
             hasSide: !!sideInfo(),
             ownFilter: hasOwnBranchFilter(),
@@ -2107,6 +2130,7 @@ class FrontEndTests(unittest.TestCase):
             vyFiltered: voyagesForSide("own").filtered,
             vySwitch: branchSwitchHtml(false, voyagesForSide),
             stOwn: storiesForSide("own").list.length,
+            personStoryLink: p50Html.includes('href="#/story/main-st"') && p50Html.includes("Story chapter: Main Story"),
           };
 
           // 2. Joined-tree sibling (I1000004, Laura's brother)
@@ -2160,6 +2184,7 @@ class FrontEndTests(unittest.TestCase):
         self.assertTrue(out["mainSib"]["vyFiltered"])
         self.assertIn('data-allbranch="1"', out["mainSib"]["vySwitch"])
         self.assertEqual(out["mainSib"]["stOwn"], 1)
+        self.assertTrue(out["mainSib"]["personStoryLink"])
 
         self.assertFalse(out["joinedSib"]["hasSide"])
         self.assertTrue(out["joinedSib"]["ownFilter"])

@@ -673,8 +673,33 @@ def fold(s):
     return re.sub(r"[^a-z ]", " ", s)
 
 
-def biography_sections(people, names):
-    """Map sections of biographies.md to the people their headings name."""
+BIO_IDS_RE = re.compile(r"\s*\{([#@I0-9, \t]+)\}\s*$")
+BIO_CITE_BRACKET_RE = re.compile(
+    r"[ \t]*\[(?![^\]]+\]\()"
+    r"(?:sources/[^\]\n]+|[A-Z]{2,12}|[^\]\n]*(?:\d|[-;/`])[^\]\n]*|[A-Z][A-Za-z0-9., ]*(?=\][ \t]*(?:[.;)](?:\s|$)|\n|$)))"
+    r"\](?!\()"
+)
+
+
+def clean_biography_body(body):
+    """Strip HTML comments, inline TODO lines, internal review banners and bracketed source keys from biographies.md."""
+    body = re.sub(r"<!--.*?-->", "", body or "", flags=re.S)
+    body = re.sub(r"\[([^\]]+)\]\((?:sources/|\.\./)[^)]*\)", r"\1", body)  # local links become plain text
+    body = re.sub(r"(?m)^[ \t]*(?:[-*][ \t]+)?TODO\b[^\n]*\n?", "", body)
+    body = re.sub(
+        r"(?m)^[ \t]*(?:Caution \([^)\n]*review\):|Draft additions by |Evidence update, )[^\n]*\n?",
+        "",
+        body,
+    )
+    body = re.sub(r"[ \t]*\bTODO\b[,:][^\n]*", "", body)
+    body = BIO_CITE_BRACKET_RE.sub("", body)
+    body = re.sub(r"[ \t]+([.,;:!?])", r"\1", body)
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    return body.strip()
+
+
+def biography_sections(people, names, problems=None):
+    """Map sections of biographies.md to the people their headings name (or explicit {#I.. #I..} tags)."""
     if not os.path.exists("biographies.md"):
         return {}, []
     import markdown
@@ -683,34 +708,46 @@ def biography_sections(people, names):
     parts = re.split(r"(?m)^(#{2,4}) (.+)$", text)
     sections, unmatched = {}, []
     for i in range(1, len(parts) - 2, 3):
-        level, head, body = parts[i], parts[i + 1], parts[i + 2]
+        level, raw_head, body = parts[i], parts[i + 1], parts[i + 2]
         if len(level) < 3:
             continue
+        m_ids = BIO_IDS_RE.search(raw_head)
+        head = raw_head[:m_ids.start()].strip() if m_ids else raw_head.strip()
         found = []
-        for seg in re.split(r"\band\b|,? & ", head):
-            m = re.match(r"\s*([^(,]+)", seg)
-            if not m:
-                continue
-            nm = fold(re.sub(r"\b(Sr|Jr|I{1,3})\b\.?", "", m.group(1))).split()
-            if len(nm) < 2:
-                continue
-            years = [int(y) for y in re.findall(r"\b(1[4-9]\d\d|20\d\d)\b", seg)]
-            best = None
-            for pid, full in names.items():
-                f = fold(full).split()
-                if not f or f[-1] != nm[-1] or f[0] != nm[0]:
+        if m_ids:
+            for pid in re.findall(r"I\d+", m_ids.group(1)):
+                if pid in people:
+                    if pid not in found:
+                        found.append(pid)
+                elif problems is not None:
+                    problems.append(f"biographies.md: no such person {pid} in {head}")
+        else:
+            for seg in re.split(r"\band\b|,? & ", head):
+                m = re.match(r"\s*([^(,]+)", seg)
+                if not m:
                     continue
-                by = people[pid]["by"]
-                if years and by and abs(years[0] - by) > 3:
+                nm = fold(re.sub(r"\b(Sr|Jr|I{1,3})\b\.?", "", m.group(1))).split()
+                if len(nm) < 2:
                     continue
-                best = pid if best is None else best
-            if best:
-                found.append(best)
+                years = [int(y) for y in re.findall(r"\b(1[4-9]\d\d|20\d\d)\b", seg)]
+                best = None
+                for pid, full in names.items():
+                    f = fold(full).split()
+                    if not f or f[-1] != nm[-1] or f[0] != nm[0]:
+                        continue
+                    by = people[pid]["by"]
+                    if years and by and abs(years[0] - by) > 3:
+                        continue
+                    best = pid if best is None else best
+                if best and best not in found:
+                    found.append(best)
         if not found:
             unmatched.append(head)
             continue
-        body = re.sub(r"\[([^\]]+)\]\((?:sources/|\.\./)[^)]*\)", r"\1", body)  # local links become plain text
-        rendered = markdown.markdown(body.strip(), extensions=["sane_lists"])
+        cleaned = clean_biography_body(body)
+        if not cleaned:
+            continue
+        rendered = markdown.markdown(cleaned, extensions=["sane_lists"])
         for pid in found:
             sections.setdefault(pid, []).append({"head": head, "html": rendered})
     return sections, unmatched
@@ -1037,8 +1074,8 @@ def main():
     for k, v in read_json(os.path.join(SRC, "places-overrides.json"), {}).items():
         if not k.startswith("_"):
             places_raw[k] = dict(places_raw.get(k, {}), **v)
-    stories, unmatched = biography_sections(people, names)
     chapters, story_problems = read_stories(people, living, places_raw)
+    stories, unmatched = biography_sections(people, names, story_problems)
     persp_left = mark_perspective(stories, chapters, people, graph, names, cfg.ROOT.strip("@"))
 
     for d in (SITE, PRIV):

@@ -21,7 +21,7 @@ To look at the result before any server exists, run the sign-in app locally (`fa
 | File | Who writes it | What it holds |
 |---|---|---|
 | `tree.ged` | the agents | people, families, events, citations and `Evidence:` notes |
-| `biographies.md` | the agents | sections whose `###` headings name a person and their years become that person's story |
+| `biographies.md` | the agents | sections whose `###` or `####` headings name a person and their years (or carry explicit `{#I.. #I..}` tags) become that person's story, with HTML comments, `TODO` lines and bracketed source keys omitted |
 | `stories/*.md` | the agents | story chapters (below) |
 | `sources/` | the agents | record images; a citation's images are shown if `site-src/rights.json` allows it |
 | `site-src/site.json` | the project | the settings below |

@@ -1034,6 +1034,7 @@ function showPerson(k) {
         ${onMap ? `<a class="btn ghost" href="#/map/${k}">See ${first} on the map</a>` : ""}
         <a class="btn ghost" href="#/kin/${k}">${first}'s family tree</a>
         ${relBtn}
+        ${personStories(k).slice(0, 3).map(st => `<a class="btn ghost" href="#/story/${encodeURIComponent(st.slug)}">Story chapter: ${esc(st.title)}</a>`).join("")}
         ${personVoyages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/voyages/${encodeURIComponent(v.slug)}">${v.ship ? `Voyage of the ${esc(v.ship)}` : "Atlantic crossing"}</a>`).join("")}
         ${personVillages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/villages/${encodeURIComponent(v.slug)}">${esc(v.short)} villages</a>`).join("")}
         ${personPlats(k).slice(0, 2).map(pl => `<a class="btn ghost" href="#/plats/${encodeURIComponent(pl.slug)}">Survey plat: ${esc(pl.short || pl.title)}</a>`).join("")}
@@ -1998,13 +1999,19 @@ function storiesForSide(mode = SIDE, forceAll = false) {
   const tset = treeSetForRoots(activeRoots(mode));
   const lineNames = new Set([...(myLines(mode) || []).map(l => l.sn), ...[...tset].map(k => P?.[k]?.sn).filter(Boolean)]);
   const matched = all.filter(st => {
-    const stepPids = (st.steps || []).map(s => s.person).filter(Boolean);
-    if (stepPids.length) return stepPids.some(p => tset.has(p));
+    const pids = [...(st.people || []).map(x => String(x).replace(/^@|@$/g, "")), ...(st.steps || []).map(s => String(s.person || "").replace(/^@|@$/g, ""))].filter(Boolean);
+    if (pids.length) return pids.some(p => tset.has(p));
     if (st.line) return lineNames.has(st.line);
     return true;
   });
   if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched, total: all.length, filtered: matched.length < all.length};
+}
+function personStories(k) {
+  return (D?.stories || []).filter(st =>
+    (st.people || []).some(x => String(x).replace(/^@|@$/g, "") === k) ||
+    (st.steps || []).some(s => String(s.person || "").replace(/^@|@$/g, "") === k)
+  ).map(st => ({slug: st.slug, title: st.title, line: st.line || ""}));
 }
 function serviceForSide(mode = SIDE, forceAll = false) {
   const all = D?.service || [];
@@ -2220,6 +2227,11 @@ function showCuriosities(slug) {
 const S = {map: null, obs: null, layers: null, i: -1};
 function showStory(st) {
   endStory(); current = "story"; stop();
+  syncSideForSlug(
+    storiesForSide("own").list.some(x => x.slug === st.slug),
+    storiesForSide("spouse").list.some(x => x.slug === st.slug),
+    ST, "allSides"
+  );
   const steps = st.steps, chapters = D.stories || [], at = chapters.indexOf(st), prevSt = chapters[at - 1], nextSt = chapters[at + 1];
   $("#view").innerHTML = `<div class="story">
     <div class="storytext">
