@@ -2365,13 +2365,19 @@ class JoinedContentAndPortraitsTests(unittest.TestCase):
                         "portraits": {
                             "I11": {"file": "sources/1900-06-census-Springfield-Ludwig-Brandt.jpg", "title": "Ludwig Brandt portrait", "yr": 1905},
                             "I1": {"file": "sources/1900-06-census-Springfield-Ludwig-Brandt.jpg", "title": "Living root photo"},
-                        }
+                        },
+                        "photos": [
+                            {"file": "sources/1902-family-group-Brandt-Roe.jpg", "title": "Brandt and Roe family group", "yr": 1902, "people": ["I11", "I1000002"]},
+                            {"file": "sources/1990-family-visit.jpg", "title": "Multi-generation visit", "yr": 1990, "people": ["I11", "I1"]},
+                        ],
                     },
                 },
             )
             p_src = os.path.join(tmp, "site-src", "trees", "partner-sources")
             os.makedirs(p_src, exist_ok=True)
             Image.new("RGB", (120, 90), (200, 180, 150)).save(os.path.join(p_src, "1900-census-Boston-Arthur-Roe.jpg"))
+            Image.new("RGB", (120, 90), (190, 170, 140)).save(os.path.join(p_src, "1902-family-group-Brandt-Roe.jpg"))
+            Image.new("RGB", (120, 90), (180, 160, 130)).save(os.path.join(p_src, "1990-family-visit.jpg"))
             r = build(tmp)
             self.assertEqual(r.returncode, 0, r.stderr)
             pub, priv = outputs(tmp)
@@ -2381,7 +2387,7 @@ class JoinedContentAndPortraitsTests(unittest.TestCase):
         self.assertNotIn("@I", arthur["story"][0]["html"])
         self.assertNotIn("CENSUS-1900", arthur["story"][0]["html"])
         self.assertNotIn("Batch 99", json.dumps(pub))
-        self.assertEqual(len(arthur["img"]), 1)
+        self.assertEqual(len(arthur["img"]), 2)
         self.assertTrue(any(st["slug"] == "boston" and st["people"] == ["I1000002"] for st in pub["stories"]))
         # Living Clara (I1000003) has no public name or story; her story is in private.json only.
         self.assertNotIn("n", pub["people"]["I1000003"])
@@ -2391,8 +2397,23 @@ class JoinedContentAndPortraitsTests(unittest.TestCase):
         self.assertIn("portrait", pub["people"]["I11"])
         pkey = pub["people"]["I11"]["portrait"]["key"]
         self.assertEqual(pub["images"][pkey]["group"], "Family photographs")
+        self.assertEqual(pub["images"][pkey]["title"], "Ludwig Brandt portrait")
         self.assertNotIn("portrait", pub["people"]["I1"])
         self.assertIn("portrait", priv["people"]["I1"])
+        # Shared public photo attaches to both non-recent ancestors without overwriting Ludwig's individual portrait.
+        group_imgs = [k for k, v in pub["images"].items() if v.get("title") == "Brandt and Roe family group"]
+        self.assertEqual(len(group_imgs), 1)
+        gkey = group_imgs[0]
+        self.assertEqual(pub["images"][gkey]["group"], "Family photographs")
+        self.assertEqual(pub["images"][gkey]["people"], ["I11", "I1000002"])
+        self.assertIn(gkey, pub["people"]["I11"]["img"])
+        self.assertIn(gkey, arthur["img"])
+        # Shared photo including a living person routes to private.json only and preserves Ludwig's public images on merge.
+        self.assertFalse(any(v.get("title") == "Multi-generation visit" for v in pub["images"].values()))
+        priv_visit = [k for k, v in priv["images"].items() if v.get("title") == "Multi-generation visit"]
+        self.assertEqual(len(priv_visit), 1)
+        self.assertIn(gkey, priv["people"]["I11"]["img"])
+        self.assertIn(priv_visit[0], priv["people"]["I11"]["img"])
 
     def test_signatures_and_curiosities_register_allowed_images_and_respect_rights(self):
         from PIL import Image

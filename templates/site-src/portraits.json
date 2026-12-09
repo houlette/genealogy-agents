@@ -1,4 +1,5 @@
 {
-  "_note": "Optional portrait or family photographs for people in the tree. Map each person ID (such as 'I54') to {\"file\": \"sources/...\", \"title\": \"...\", \"yr\": 1910, \"crop\": \"center 20%\"}. Photographs listed here are family-held or cleared portraits and follow the same living and recent-relative privacy rules as every other record.",
-  "portraits": {}
+  "_note": "Optional portrait or family photographs for people in the tree. Map each person ID (such as 'I54') under 'portraits' to {\"file\": \"sources/...\", \"title\": \"...\", \"yr\": 1910, \"crop\": \"50% 35%\"}, and list shared multi-person photographs under 'photos' as [{\"file\": \"sources/...\", \"title\": \"...\", \"yr\": 1920, \"people\": [\"I24\", \"I25\"]}]. Photographs listed here follow the same living and recent-relative privacy rules as every other record.",
+  "portraits": {},
+  "photos": []
 }

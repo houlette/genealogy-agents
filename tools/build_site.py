@@ -1323,12 +1323,19 @@ def main():
 
     # Street-level neighborhood tours (site-src/neighborhoods.json): only non-living people may appear.
     # Portraits & family photographs (site-src/portraits.json + optional joined portraits): follow living/recent privacy.
-    raw_portraits = dict(read_json(os.path.join(SRC, "portraits.json"), {}).get("portraits", {}))
+    p_doc = read_json(os.path.join(SRC, "portraits.json"), {})
+    raw_portraits = dict(p_doc.get("portraits", {}))
+    raw_photos = list(p_doc.get("photos", []))
     for entry, idmap in joined_specs:
         if entry.get("portraits"):
-            for rpid, pinfo in read_json(entry["portraits"], {}).get("portraits", {}).items():
+            jp_doc = read_json(entry["portraits"], {})
+            for rpid, pinfo in jp_doc.get("portraits", {}).items():
                 mapped_pid = idmap.get(rpid.strip("@"), rpid.strip("@"))
                 raw_portraits.setdefault(mapped_pid, pinfo)
+            for ph in jp_doc.get("photos", []):
+                ph_copy = dict(ph)
+                ph_copy["people"] = [idmap.get(str(x).strip("@"), str(x).strip("@")) for x in ph.get("people", [])]
+                raw_photos.append(ph_copy)
     portrait_count = 0
     for rpid, pinfo in raw_portraits.items():
         pid = str(rpid).strip("@")
@@ -1363,10 +1370,54 @@ def main():
         if is_priv:
             pe = priv_people.setdefault(pid, {})
             pe["portrait"] = p_obj
-            pe["img"] = sorted(set((pe.get("img") or []) + [key]))
+            pe["img"] = sorted(set((pub_people.get(pid, {}).get("img") or []) + (pe.get("img") or []) + [key]))
         else:
             pub_people[pid]["portrait"] = p_obj
             pub_people[pid]["img"] = sorted(set((pub_people[pid].get("img") or []) + [key]))
+        portrait_count += 1
+
+    for ph in raw_photos:
+        if not isinstance(ph, dict) or not ph.get("file"):
+            continue
+        pids = []
+        for rpid in ph.get("people", []):
+            pid = str(rpid).strip("@")
+            if pid not in people:
+                story_problems.append(f"portraits.json: no such person {pid}")
+            else:
+                pids.append(pid)
+        if not pids:
+            continue
+        fpath = resolve_source_path(ph["file"])
+        if not fpath:
+            story_problems.append(f"portraits.json: missing image {ph['file']}")
+            continue
+        is_priv = any(pid in living or pid in recent for pid in pids)
+        cite_str = ph.get("cite") or ph.get("title") or "Family photograph"
+        target_imgs = priv_imgs if is_priv else pub_imgs
+        key = make_image(fpath, bool(is_priv), target_imgs, cite_str, pids[0])
+        if not key:
+            continue
+        for pid in pids[1:]:
+            if pid not in target_imgs[key]["people"]:
+                target_imgs[key]["people"].append(pid)
+        target_imgs[key]["group"] = "Family photographs"
+        if ph.get("title"):
+            t_str = str(ph["title"]).strip()
+            if not is_priv and any(re.search(rf"\b{re.escape(lnm.lower())}\b", t_str.lower()) for lnm in living_only_names):
+                raise SystemExit("portraits.json: living person named in public family photograph title")
+            target_imgs[key]["title"] = t_str
+        if ph.get("yr"):
+            target_imgs[key]["yr"] = int(ph["yr"])
+        photo_aud = sorted({x for p in pids for x in ([p] if p in living else audience.get(p, []))}) if is_priv else []
+        for pid in pids:
+            if is_priv:
+                pe = priv_people.setdefault(pid, {})
+                pe["img"] = sorted(set((pub_people.get(pid, {}).get("img") or []) + (pe.get("img") or []) + [key]))
+                if pid not in living and photo_aud:
+                    audience[pid] = sorted(set(audience.get(pid, [])) | set(photo_aud))
+            else:
+                pub_people[pid]["img"] = sorted(set((pub_people[pid].get("img") or []) + [key]))
         portrait_count += 1
 
     neighborhoods = []
