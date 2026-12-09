@@ -177,6 +177,7 @@ def read_json(path, default=None):
 # ---------- images ----------
 
 RIGHTS = {"show": [], "never": []}   # loaded from site-src/rights.json in main()
+EXTRA_SOURCE_DIRS = []               # optional sources_dir folders from joined_trees
 
 
 # ---------- record images kept in the archive (tools/sources_archive.py) ----------
@@ -184,6 +185,7 @@ RIGHTS = {"show": [], "never": []}   # loaded from site-src/rights.json in main(
 # its web copy is reused from site/img or private/img, and only an image with no web copy yet is fetched, one at a time,
 # into a temporary file. Without this a build on such a disk finds no images, and a deploy deletes them all from the site.
 _ARCHIVE = {}
+_SKIPPED_ARCHIVE = set()
 
 
 def archive():
@@ -194,23 +196,42 @@ def archive():
     return _ARCHIVE
 
 
+def resolve_source_path(f):
+    """Resolve a 'sources/...' path against local disk, the S3 manifest, or joined_trees sources_dir folders."""
+    if not f:
+        return None
+    if os.path.exists(f) or f in archive()["listed"]:
+        return f
+    rel = f[len("sources/"):] if f.startswith("sources/") else f
+    base = os.path.basename(f)
+    for sdir in EXTRA_SOURCE_DIRS:
+        for cand in (os.path.join(sdir, rel), os.path.join(sdir, f), os.path.join(sdir, base)):
+            if os.path.exists(cand):
+                return cand
+    return None
+
+
 def have_image(f):
-    return os.path.exists(f) or f in archive()["listed"]
+    return resolve_source_path(f) is not None
 
 
 def fetch_image(f):
     """A temporary local copy of an archived image, or None. The caller deletes it."""
     a = archive()
-    if not a["s"].get("bucket") or f not in a["listed"]:
+    if not a["s"].get("bucket") or f not in a["listed"] or not shutil.which("aws"):
         return None
     import subprocess
     import tempfile
     fd, tmp = tempfile.mkstemp(suffix=os.path.splitext(f)[1])
     os.close(fd)
     url = a["sa"].s3_url(a["s"]) + f[len("sources/"):]
-    if subprocess.call(a["sa"].aws(["s3", "cp", url, tmp, "--only-show-errors"], a["s"])) == 0:
-        return tmp
-    os.remove(tmp)
+    try:
+        if subprocess.call(a["sa"].aws(["s3", "cp", url, tmp, "--only-show-errors"], a["s"])) == 0:
+            return tmp
+    except OSError:
+        pass
+    if os.path.exists(tmp):
+        os.remove(tmp)
     return None
 
 
@@ -219,11 +240,16 @@ def files_in(citation):
     out = []
     for f in re.findall(r"sources/[^ ;),]+", citation):
         f = f.rstrip(".")
-        if re.search(r"\.(jpe?g|png)$", f, re.I) and have_image(f):
-            out.append(f)
+        if re.search(r"\.(jpe?g|png)$", f, re.I):
+            resolved = resolve_source_path(f)
+            if resolved:
+                out.append(resolved)
         elif f.endswith(".md"):
             stem = f[:-3]
             near = set(glob.glob(glob.escape(stem) + "*")) | {g for g in archive()["listed"] if g.startswith(stem)}
+            rel_stem = stem[len("sources/"):] if stem.startswith("sources/") else stem
+            for sdir in EXTRA_SOURCE_DIRS:
+                near |= set(glob.glob(glob.escape(os.path.join(sdir, rel_stem)) + "*"))
             out += sorted(g for g in near
                           if re.search(r"\.(jpe?g|png)$", g, re.I) and not os.path.basename(g)[len(os.path.basename(stem)):].lstrip("-_").startswith(("p0", "page")))
     seen = []
@@ -240,6 +266,7 @@ def allowed(citation):
 
 
 KINDS = [
+    (r"portrait|family-photo|photograph", "Family photographs", "Family photograph"),
     (r"census", "Censuses", "Census"),
     (r"baptism|christening", "Births and baptisms", "Baptism record"),
     (r"birth", "Births and baptisms", "Birth record"),
@@ -254,6 +281,8 @@ KINDS = [
     (r"muster", "Military", "Muster roll"),
     (r"morning-report", "Military", "Army morning report"),
     (r"wwi|wwii|pow|service|pension|military", "Military", "Military record"),
+    (r"will|probate|estate|orphans|inventory|administration|renunciation|codicil", "Wills and estates", "Probate record"),
+    (r"deed|grant|plat|survey|lease|agreement|tax|notarial|tabellionage|court|equity|deposition|pardon|bond", "Land and court records", "Court or land record"),
 ]
 MONTH_NAMES = "January February March April May June July August September October November December".split()
 
@@ -430,8 +459,10 @@ def enrich_magic_lens(pub_imgs, living_only_names):
                 pub_imgs[ck]["page_key"] = p0
 
     readings_index = {}
-    if os.path.isdir("sources"):
-        for jpath in sorted(glob.glob(os.path.join("sources", "*readings*.json"))):
+    for rdir in ("sources", *EXTRA_SOURCE_DIRS):
+        if not os.path.isdir(rdir):
+            continue
+        for jpath in sorted(glob.glob(os.path.join(rdir, "*readings*.json"))):
             try:
                 with open(jpath, encoding="utf-8") as f:
                     d = json.load(f)
@@ -451,7 +482,7 @@ def enrich_magic_lens(pub_imgs, living_only_names):
         if not yr or yr > 1900:
             continue
         fn = im["file"]
-        path = os.path.join("sources", fn)
+        path = resolve_source_path(os.path.join("sources", fn)) or os.path.join("sources", fn)
         rd_doc = readings_index.get(fn)
         if not rd_doc:
             stem = os.path.splitext(path)[0]
@@ -640,7 +671,7 @@ def make_image(path, private, images, citation, pid):
             from PIL import Image
             src = path if here else fetch_image(path)
             if not src:
-                print("  image not on disk and not fetched from the archive:", path)
+                _SKIPPED_ARCHIVE.add(path)
                 return None
             try:
                 im = Image.open(src)
@@ -660,7 +691,7 @@ def make_image(path, private, images, citation, pid):
             w, h = im.size
         images[key] = {"src": ("pimg/" if private else "img/") + key + ".webp", "th": ("pimg/" if private else "img/") + key + "_t.webp",
                        "w": w, "h": h, "file": os.path.basename(path), "cite": citation, "people": [], **caption_of(path, citation)}
-    if pid not in images[key]["people"]:
+    if pid and pid not in images[key]["people"]:
         images[key]["people"].append(pid)
     return key
 
@@ -682,37 +713,47 @@ BIO_CITE_BRACKET_RE = re.compile(
 
 
 def clean_biography_body(body):
-    """Strip HTML comments, inline TODO lines, internal review banners and bracketed source keys from biographies.md."""
+    """Strip HTML comments, inline TODO lines, internal review banners, raw @I..@ IDs and bracketed source keys from biographies.md."""
     body = re.sub(r"<!--.*?-->", "", body or "", flags=re.S)
     body = re.sub(r"\[([^\]]+)\]\((?:sources/|\.\./)[^)]*\)", r"\1", body)  # local links become plain text
-    body = re.sub(r"(?m)^[ \t]*(?:[-*][ \t]+)?TODO\b[^\n]*\n?", "", body)
+    body = re.sub(r"(?m)^[ \t]*(?:[-*][ \t]+)?\*{0,2}TODO\b[^\n]*\n?", "", body)
     body = re.sub(
         r"(?m)^[ \t]*(?:Caution \([^)\n]*review\):|Draft additions by |Evidence update, )[^\n]*\n?",
         "",
         body,
     )
-    body = re.sub(r"[ \t]*\bTODO\b[,:][^\n]*", "", body)
+    body = re.sub(r"[ \t]*\*{0,2}\bTODO\b(?:\s*\([^)\n]*\))?\*{0,2}[,:][^\n]*", "", body)
+    body = re.sub(r"\(\s*`?@[IF]\d+@`?\s*,\s*", "(", body)
+    body = re.sub(r",\s*`?@[IF]\d+@`?\s*\)", ")", body)
+    body = re.sub(r"[ \t]*\(\s*`?@[IF]\d+@`?(?:\s*(?:[-–,]|and|or|to)\s*`?@[IF]\d+@`?)*\s*\)", "", body)
+    body = re.sub(r"`?@[IF]\d+@`?[ \t]*", "", body)
     body = BIO_CITE_BRACKET_RE.sub("", body)
     body = re.sub(r"[ \t]+([.,;:!?])", r"\1", body)
     body = re.sub(r"\n{3,}", "\n\n", body)
     return body.strip()
 
 
-def biography_sections(people, names, problems=None):
+def biography_sections(people, names, problems=None, path="biographies.md", idmap=None, restrict_ids=None):
     """Map sections of biographies.md to the people their headings name (or explicit {#I.. #I..} tags)."""
-    if not os.path.exists("biographies.md"):
+    if not path or not os.path.exists(path):
         return {}, []
     import markdown
-    with open("biographies.md", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         text = f.read()
+    text = re.split(r"(?m)^## Source keys\b", text, maxsplit=1)[0]
+    if idmap:
+        import join_trees
+        text = join_trees.remap_person_ids(text, idmap)
     parts = re.split(r"(?m)^(#{2,4}) (.+)$", text)
     sections, unmatched = {}, []
+    cand_pool = [pid for pid in names if restrict_ids is None or pid in restrict_ids]
     for i in range(1, len(parts) - 2, 3):
         level, raw_head, body = parts[i], parts[i + 1], parts[i + 2]
         if len(level) < 3:
             continue
         m_ids = BIO_IDS_RE.search(raw_head)
         head = raw_head[:m_ids.start()].strip() if m_ids else raw_head.strip()
+        head = clean_biography_body(head)
         found = []
         if m_ids:
             for pid in re.findall(r"I\d+", m_ids.group(1)):
@@ -720,7 +761,7 @@ def biography_sections(people, names, problems=None):
                     if pid not in found:
                         found.append(pid)
                 elif problems is not None:
-                    problems.append(f"biographies.md: no such person {pid} in {head}")
+                    problems.append(f"{os.path.basename(path)}: no such person {pid} in {head}")
         else:
             for seg in re.split(r"\band\b|,? & ", head):
                 m = re.match(r"\s*([^(,]+)", seg)
@@ -731,7 +772,8 @@ def biography_sections(people, names, problems=None):
                     continue
                 years = [int(y) for y in re.findall(r"\b(1[4-9]\d\d|20\d\d)\b", seg)]
                 best = None
-                for pid, full in names.items():
+                for pid in cand_pool:
+                    full = names[pid]
                     f = fold(full).split()
                     if not f or f[-1] != nm[-1] or f[0] != nm[0]:
                         continue
@@ -741,6 +783,12 @@ def biography_sections(people, names, problems=None):
                     best = pid if best is None else best
                 if best and best not in found:
                     found.append(best)
+            if not found and idmap:
+                for pid in re.findall(r"@(I\d+)@", body):
+                    if pid in people and (restrict_ids is None or pid in restrict_ids) and pid not in found:
+                        found.append(pid)
+                    if len(found) >= 8:
+                        break
         if not found:
             unmatched.append(head)
             continue
@@ -758,14 +806,19 @@ def biography_sections(people, names, problems=None):
 STEP_RE = re.compile(r"^\{\{(step|note)([^}]*)\}\}\s*$", re.M)
 
 
-def read_stories(people, living, places_raw):
+def read_stories(people, living, places_raw, stories_dir="stories", idmap=None):
     """Parse stories/*.md: front matter, then sections each opened by {{step place="..." year=... person=I.. zoom=..}}
     or {{note}}. HTML comments become a collapsed 'About the sources' note, without their TODO sentences."""
+    if not stories_dir or not os.path.isdir(stories_dir):
+        return [], []
     import markdown
     out, problems = [], []
-    for path in sorted(glob.glob("stories/*.md")):
+    for path in sorted(glob.glob(os.path.join(stories_dir, "*.md"))):
         with open(path, encoding="utf-8") as f:
             text = f.read()
+        if idmap:
+            import join_trees
+            text = join_trees.remap_person_ids(text, idmap)
         m = re.match(r"---\n(.*?)\n---\n", text, re.S)
         meta = dict(re.findall(r"^(\w+):\s*(.+)$", m.group(1), re.M)) if m else {}
         body = text[m.end():] if m else text
@@ -811,7 +864,7 @@ def read_stories(people, living, places_raw):
 
 PERSP_GEN = r"(?:(?P<n>\d+)(?:st|nd|rd|th|x) great-|(?P<gr>(?:great-)+))?(?P<w>(?:grand)?(?:father|mother|parent)s?)"
 PERSP_ANC = r"(?:(?:paternal|maternal)(?:-(?:paternal|maternal))* )?(?P<anc>ancestors?)"
-PERSP_SIDE = r"(?P<side> on his (?:(?:father|mother)['\u2019]s )+side)?"
+PERSP_SIDE = r"(?P<side> on (?:his|her|their) (?:(?:father|mother)['\u2019]s )+side)?"
 
 
 def mark_perspective(sections, chapters, people, graph, names, writer):
@@ -884,7 +937,7 @@ def mark_perspective(sections, chapters, people, graph, names, writer):
             st["html"] = mark(st["html"], one, f"stories, {ch['slug']}", [x.strip("@") for x in ch["people"]])
     # Mentions of the writer by name that are not a relationship ("two of Ryan's lines"), for the report.
     # Ryan as the person who remembered or reported something ("[Ryan]", "Ryan says") is a source, not a point of view.
-    bare = re.compile(rf"[^.>]{{0,60}}(?<!\[)\b{re.escape(first)}\b(?!\]|['\u2019]s (?:own|decision|request|rule|approval|memory)"
+    bare = re.compile(rf"[^.>]{{0,60}}(?<!\[)\b{re.escape(first)}\b(?!\]|['\u2019]s (?:own|decision|request|rule|approval|memory|family|Ancestry|research|tree)"
                       r"| (?:says|said|reports|reported|remembers|remembered|recalls|recalled)\b)[^.<]{0,60}")
     texts = [(f"biographies.md, {hd}", h) for (hd, _), h in done.items()] + [(f"stories, {c['slug']}", s["html"]) for c in chapters for s in c["steps"]]
     for where, h in texts:
@@ -1035,9 +1088,29 @@ def use_joined_trees():
 
 
 def main():
-    global RIGHTS
+    global RIGHTS, EXTRA_SOURCE_DIRS
     os.chdir(cfg.PROJECT_DIR)
     RIGHTS = read_json(os.path.join(SRC, "rights.json"), {"show": [], "never": []})
+    EXTRA_SOURCE_DIRS = [
+        entry["sources_dir"]
+        for entry in (SITE_CONF.get("joined_trees") or [])
+        if entry.get("sources_dir")
+    ]
+    joined_specs = []
+    if SITE_CONF["joined_trees"]:
+        import join_trees
+        for idx, entry in enumerate(SITE_CONF["joined_trees"]):
+            jfile = os.path.join(cfg.PROJECT_DIR, entry["file"])
+            if os.path.exists(jfile):
+                with open(jfile, encoding="utf-8-sig") as f:
+                    extra_txt = f.read()
+                idmap = join_trees.build_id_map(
+                    extra_txt,
+                    entry.get("same_people"),
+                    entry.get("same_families"),
+                    entry.get("offset", 1000000 * (idx + 1)),
+                )
+                joined_specs.append((entry, idmap))
     use_joined_trees()
     root = (SITE_CONF["root"] or cfg.ROOT).strip("@")
     people, fams = livingmod.load()
@@ -1069,6 +1142,9 @@ def main():
 
     audience = {k: sorted(living_desc(k, 2)) for k in people if k not in living}
     recent = {k for k, a in audience.items() if a}
+    non_living_names = {names[k].strip().lower() for k in people if k not in living and names.get(k)}
+    living_only_names = [names[k].strip() for k in living if names.get(k) and len(names[k].strip()) > 3
+                         and names[k].strip().lower() not in non_living_names]
 
     places_raw = read_json(os.path.join(SRC, "places.json"), {})
     for k, v in read_json(os.path.join(SRC, "places-overrides.json"), {}).items():
@@ -1077,6 +1153,29 @@ def main():
     chapters, story_problems = read_stories(people, living, places_raw)
     stories, unmatched = biography_sections(people, names, story_problems)
     persp_left = mark_perspective(stories, chapters, people, graph, names, cfg.ROOT.strip("@"))
+    for entry, idmap in joined_specs:
+        j_restrict = {v for k_id, v in idmap.items() if k_id.startswith("I")}
+        j_writer = (entry.get("writer") or "").strip("@") or idmap.get("I1") or ""
+        j_secs, j_unmatched = {}, []
+        if entry.get("biographies"):
+            j_secs, j_unmatched = biography_sections(
+                people, names, story_problems, path=entry["biographies"], idmap=idmap, restrict_ids=j_restrict
+            )
+            unmatched.extend(j_unmatched)
+        j_chaps, j_probs = [], []
+        if entry.get("stories_dir"):
+            j_chaps, j_probs = read_stories(people, living, places_raw, stories_dir=entry["stories_dir"], idmap=idmap)
+            story_problems.extend(j_probs)
+        if (j_secs or j_chaps) and j_writer and j_writer in people:
+            persp_left.extend(mark_perspective(j_secs, j_chaps, people, graph, names, j_writer))
+        for pid, sec_list in j_secs.items():
+            stories.setdefault(pid, []).extend(sec_list)
+        existing_slugs = {c["slug"] for c in chapters}
+        for ch in j_chaps:
+            if ch["slug"] in existing_slugs:
+                ch["slug"] = f"joined-{ch['slug']}"
+            existing_slugs.add(ch["slug"])
+            chapters.append(ch)
 
     for d in (SITE, PRIV):
         os.makedirs(d, exist_ok=True)
@@ -1123,12 +1222,25 @@ def main():
         if k in living:
             priv_people[k] = dict(rec, lv=1, ev=evs_priv, story=story, notes=notes, img=sorted(set(imgs_priv + imgs_pub)))
             continue
+        pub_story, priv_only_story = [], []
+        if k not in recent and story:
+            for sec in story:
+                sec_low = (sec.get("head", "") + " " + sec.get("html", "")).lower()
+                if any(re.search(rf"\b{re.escape(lnm.lower())}\b", sec_low) for lnm in living_only_names):
+                    priv_only_story.append(sec)
+                else:
+                    pub_story.append(sec)
         pub_people[k] = dict(rec, ev=evs_pub, img=sorted(set(imgs_pub)),
-                             story=[] if k in recent else story, notes=[] if k in recent else notes, rc=1 if k in recent else 0)
+                             story=[] if k in recent else pub_story, notes=[] if k in recent else notes, rc=1 if k in recent else 0)
         if k in recent:
             priv_people[k] = {"ev": evs_priv, "story": story, "notes": notes, "img": sorted(set(imgs_priv))}
-        elif imgs_priv:
-            priv_people[k] = {"img": sorted(set(imgs_priv))}
+        elif imgs_priv or priv_only_story:
+            priv_entry = {}
+            if imgs_priv:
+                priv_entry["img"] = sorted(set(imgs_priv))
+            if priv_only_story:
+                priv_entry["story"] = story
+            priv_people[k] = priv_entry
             audience[k] = sorted(living_desc(k, 8))
 
     pub_fams, priv_fams = {}, {}
@@ -1210,10 +1322,53 @@ def main():
             service.append(s)
 
     # Street-level neighborhood tours (site-src/neighborhoods.json): only non-living people may appear.
-    non_living_names = {names[k].strip().lower() for k in people if k not in living and names.get(k)}
-    living_only_names = [names[k].strip() for k in living if names.get(k) and len(names[k].strip()) > 3
-                         and names[k].strip().lower() not in non_living_names]
-    lens_count = enrich_magic_lens(pub_imgs, living_only_names)
+    # Portraits & family photographs (site-src/portraits.json + optional joined portraits): follow living/recent privacy.
+    raw_portraits = dict(read_json(os.path.join(SRC, "portraits.json"), {}).get("portraits", {}))
+    for entry, idmap in joined_specs:
+        if entry.get("portraits"):
+            for rpid, pinfo in read_json(entry["portraits"], {}).get("portraits", {}).items():
+                mapped_pid = idmap.get(rpid.strip("@"), rpid.strip("@"))
+                raw_portraits.setdefault(mapped_pid, pinfo)
+    portrait_count = 0
+    for rpid, pinfo in raw_portraits.items():
+        pid = str(rpid).strip("@")
+        if pid not in people:
+            story_problems.append(f"portraits.json: no such person {pid}")
+            continue
+        if isinstance(pinfo, str):
+            pinfo = {"file": pinfo}
+        if not isinstance(pinfo, dict) or not pinfo.get("file"):
+            continue
+        fpath = resolve_source_path(pinfo["file"])
+        if not fpath:
+            story_problems.append(f"portraits.json: missing image {pinfo['file']} for {pid}")
+            continue
+        is_priv = pid in living or pid in recent
+        cite_str = pinfo.get("cite") or pinfo.get("title") or f"Family photograph of {names.get(pid) or pid}"
+        target_imgs = priv_imgs if is_priv else pub_imgs
+        key = make_image(fpath, bool(is_priv), target_imgs, cite_str, pid)
+        if not key:
+            continue
+        target_imgs[key]["group"] = "Family photographs"
+        if pinfo.get("title"):
+            t_str = str(pinfo["title"]).strip()
+            if not is_priv and any(re.search(rf"\b{re.escape(lnm.lower())}\b", t_str.lower()) for lnm in living_only_names):
+                raise SystemExit(f"portraits.json: living person named in public portrait title for {pid}")
+            target_imgs[key]["title"] = t_str
+        if pinfo.get("yr"):
+            target_imgs[key]["yr"] = int(pinfo["yr"])
+        p_obj = {"key": key}
+        if pinfo.get("crop"):
+            p_obj["pos"] = str(pinfo["crop"]).strip()
+        if is_priv:
+            pe = priv_people.setdefault(pid, {})
+            pe["portrait"] = p_obj
+            pe["img"] = sorted(set((pe.get("img") or []) + [key]))
+        else:
+            pub_people[pid]["portrait"] = p_obj
+            pub_people[pid]["img"] = sorted(set((pub_people[pid].get("img") or []) + [key]))
+        portrait_count += 1
+
     neighborhoods = []
     for nb in read_json(os.path.join(SRC, "neighborhoods.json"), {}).get("neighborhoods", []):
         nb_copy = dict(nb)
@@ -1363,11 +1518,43 @@ def main():
                 raise SystemExit(f"plats.json: {lnm} is living and may not appear")
         plats.append(pl_copy)
 
+    def _register_curated_image(fname, cite_str, pid_list):
+        if not fname:
+            return fname
+        base_fn = os.path.basename(str(fname).strip())
+        if not cite_str or not allowed(cite_str):
+            return base_fn
+        fpath = resolve_source_path(str(fname).strip()) or resolve_source_path(os.path.join("sources", base_fn))
+        if not fpath:
+            return base_fn
+        is_priv = any(p in living or p in recent for p in (pid_list or [])) or bool(
+            re.search(r"\b19[45]0\s+(?:US\s+|U\.S\.\s+|federal\s+)?census\b|\bcensus\b[^;]{0,30}\b19[45]0\b", cite_str, re.I)
+        )
+        target_imgs = priv_imgs if is_priv else pub_imgs
+        lead_pid = (pid_list or [""])[0]
+        key = make_image(fpath, bool(is_priv), target_imgs, cite_str, lead_pid)
+        if key:
+            for pid in (pid_list or [])[1:]:
+                if pid and pid not in target_imgs[key]["people"]:
+                    target_imgs[key]["people"].append(pid)
+            for pid in (pid_list or []):
+                if not pid:
+                    continue
+                if is_priv:
+                    pe = priv_people.setdefault(pid, {})
+                    pe["img"] = sorted(set((pe.get("img") or []) + [key]))
+                elif pid in pub_people:
+                    pub_people[pid]["img"] = sorted(set((pub_people[pid].get("img") or []) + [key]))
+        return os.path.basename(fpath)
+
     # Short 1-minute archival scene cards (site-src/curiosities.json): only non-living people may appear.
     curiosities = []
     for cu in read_json(os.path.join(SRC, "curiosities.json"), {}).get("curiosities", []):
         cu_copy = dict(cu)
         cu_copy["people"] = _clean_pid_list(cu.get("people"), "curiosities.json")
+        if cu_copy.get("files"):
+            cu_cite = cu_copy.get("src") or cu_copy.get("title") or ""
+            cu_copy["files"] = [_register_curated_image(fn, cu_cite, cu_copy["people"]) for fn in cu_copy["files"]]
         if (cu_copy.get("lat") is None or cu_copy.get("lon") is None) and cu_copy.get("place"):
             r = places_raw.get(cu_copy["place"])
             if r and r.get("precision") == "place":
@@ -1386,11 +1573,17 @@ def main():
     for sg in read_json(os.path.join(SRC, "signatures.json"), {}).get("signatures", []):
         sg_copy = dict(sg)
         sg_copy["people"] = _clean_pid_list(sg.get("people"), "signatures.json")
+        if sg_copy.get("file"):
+            sg_copy["file"] = _register_curated_image(
+                sg_copy["file"], sg_copy.get("src") or sg_copy.get("title") or "", sg_copy["people"]
+            )
         blob_low = json.dumps(sg_copy, ensure_ascii=False).lower()
         for lnm in living_only_names:
             if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
                 raise SystemExit(f"signatures.json: {lnm} is living and may not appear")
         signatures.append(sg_copy)
+
+    lens_count = enrich_magic_lens(pub_imgs, living_only_names)
 
     joined_meta = [
         {
@@ -1430,6 +1623,8 @@ def main():
     print(f"site/: {len(pub_people)} people ({len(living)} living as stubs, {len(recent)} recent), "
           f"{len(pub_imgs)} public images, {len(places)} mapped places, {len(lines)} lines, {len(history)} historical events")
     print(f"private/: {len(priv_people)} records, {len(priv_imgs)} private images")
+    if _SKIPPED_ARCHIVE:
+        print(f"archive: {len(_SKIPPED_ARCHIVE)} manifest images skipped (not on local disk and S3 unavailable)")
     print(f"{len(service)} service records")
     if neighborhoods:
         print(f"{len(neighborhoods)} neighborhood tours")
@@ -1443,6 +1638,8 @@ def main():
         print(f"{len(curiosities)} curiosity scenes")
     if signatures:
         print(f"{len(signatures)} signatures and marks")
+    if portrait_count:
+        print(f"{portrait_count} family portraits")
     if lens_count:
         print(f"{lens_count} deciphered manuscripts")
     print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))

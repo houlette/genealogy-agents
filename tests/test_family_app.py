@@ -7,6 +7,7 @@ sent. The whole file skips when fastapi or httpx is missing. The people are
 fictional (I1 to I14).
 """
 import contextlib
+import copy
 import importlib.util
 import json
 import logging
@@ -72,7 +73,7 @@ def make_private():
     return {"people": people,
             "fams": {"F1": {"m": ["I3", "I5"]}, "F2": {"m": ["I8", "I9"]}, "F3": {"m": ["I12"]}, "F4": {"m": ["I13"]}},
             "images": {"pic6": {"c": "Nora"}, "pic13": {"c": "Vera"}},
-            "graph": GRAPH, "living": LIVING, "audience": {"I2": ["I8"], "I11": ["I12"]}, "names": NAMES}
+            "graph": copy.deepcopy(GRAPH), "living": list(LIVING), "audience": {"I2": ["I8"], "I11": ["I12"]}, "names": dict(NAMES)}
 
 
 def make_public():
@@ -298,10 +299,36 @@ class SignIn(AppCase):
         # Only the hash of the link and of the session is stored.
         self.assertNotIn(tok, json.dumps([dict(x) for x in self.sql("select * from links")]))
 
-        # The link works once.
-        again = self.client().post("/auth/login", data={"t": tok})
-        self.assertIn("expired", again.text)
-        self.assertNotIn("set-cookie", again.headers)
+        # A setup link stays reusable across devices (phone + tablet) up to LINK_MAX_USES, then expires.
+        for _ in range(self.mod.LINK_MAX_USES - 1):
+            r_more = self.client().post("/auth/login", data={"t": tok}, follow_redirects=False)
+            self.assertEqual(r_more.status_code, 303)
+        exhausted = self.client().post("/auth/login", data={"t": tok})
+        self.assertIn("expired", exhausted.text)
+        self.assertNotIn("set-cookie", exhausted.headers)
+
+    def test_password_and_six_digit_code_signin(self):
+        self.add_reader("amy@example.org", name="Amy")
+        c = self.client()
+        r = c.post("/signin", data={"email": "amy@example.org"})
+        self.assertIn("Check your email", r.text)
+        code = re.search(r"\b(\d{6})\b", self.sent[-1][2]).group(1)
+        # Wrong code fails cleanly without session.
+        bad = c.post("/auth/code", data={"email": "amy@example.org", "code": "000000", "password": "secret-password"})
+        self.assertIn("did not match", bad.text)
+        # Right 6-digit code signs in AND saves the reader's password.
+        ok = c.post("/auth/code", data={"email": "amy@example.org", "code": code, "password": "secret-password"}, follow_redirects=False)
+        self.assertEqual(ok.status_code, 303)
+        self.assertTrue(c.get("/api/me").json()["has_password"])
+        # Next device signs straight in with email + password and zero emails sent.
+        self.sent.clear()
+        ipad = self.client()
+        wrong_pw = ipad.post("/signin", data={"email": "amy@example.org", "password": "wrong-password"})
+        self.assertIn("did not match", wrong_pw.text)
+        self.assertEqual(self.sent, [])
+        good_pw = ipad.post("/signin", data={"email": "amy@example.org", "password": "secret-password", "hash": "#/p/I6"}, follow_redirects=False)
+        self.assertEqual((good_pw.status_code, good_pw.headers["location"]), (303, "/#/p/I6"))
+        self.assertEqual(self.sent, [])
 
     def test_signin_link_carries_page_hash_across_browsers(self):
         self.add_reader("amy@example.org", name="Amy")
@@ -525,10 +552,10 @@ class Review(AppCase):
         self.assertEqual(r.status_code, 303)
         self.assertEqual(c.get("/api/me").json()["anchor"], "I6")
 
-    def test_welcome_link_lasts_seven_days(self):
+    def test_welcome_link_lasts_fourteen_days(self):
         self.client().post(f"/review/{self.tok}", data={"decision": "approved"})
         exp = self.sql("select expires from links")[0]["expires"]
-        self.assertAlmostEqual(exp - time.time(), 7 * 86400, delta=60)
+        self.assertAlmostEqual(exp - time.time(), self.mod.WELCOME_LINK_DAYS * 86400, delta=60)
 
     def test_approve_without_person_leaves_reader_unlinked(self):
         self.client().post(f"/review/{self.tok}", data={"decision": "approved", "person": ""})
@@ -746,7 +773,7 @@ class GrandparentsRule(AppCase):
         self.add_reader("amy@example.org", "I6", name="Amy")
         self.add_reader("lone@example.org", None, name="Lone")
         self.assertEqual(self.client("amy@example.org").get("/api/me").json(),
-                         {"email": "amy@example.org", "name": "Amy", "anchor": "I6", "self": True, "admin": False})
+                         {"email": "amy@example.org", "name": "Amy", "anchor": "I6", "self": True, "admin": False, "has_password": False})
         lone = self.client("lone@example.org").get("/api/me").json()
         self.assertEqual((lone["anchor"], lone["self"], lone["admin"]), ("I1", False, False))
         me = self.client(ADMIN).get("/api/me").json()
@@ -877,6 +904,43 @@ class Contribute(AppCase):
         r = self.post(files={"photo": ("", b"", "application/octet-stream")})
         self.assertEqual(r.status_code, 200)
         self.assertIsNone(self.sql("select file_type from contributions")[0]["file_type"])
+
+    def test_voice_memory_and_shared_family_memories_privacy(self):
+        # Voice-only submission with codec parameter in MIME type succeeds.
+        r_pub = self.amy.post(
+            "/api/contribute",
+            data={"message": "", "person": "I1", "prompt": "What do you remember about Hugo?"},
+            files={"audio": ("voice.webm", b"WEBM-AUDIO", "audio/webm;codecs=opus")},
+        )
+        self.assertEqual(r_pub.status_code, 200)
+        # Recent/living person memory (I2 has audience I8; Vera I13 is outside close family).
+        r_priv = self.amy.post(
+            "/api/contribute",
+            data={"message": "Grandma Ida baked strudel.", "person": "I2"},
+            files={"photo": ("ida.png", b"\x89PNG-IDA", "image/png")},
+        )
+        self.assertEqual(r_priv.status_code, 200)
+        # Before admin shares them, neither appears in /api/private memories or /api/mfile.
+        self.assertNotIn("memories", self.amy.get("/api/private").json())
+        self.assertEqual(self.amy.get("/api/mfile/1/audio").status_code, 404)
+        # Admin publishes both memories.
+        admin = self.client(ADMIN)
+        self.assertEqual(admin.post("/admin/share/1", follow_redirects=False).status_code, 303)
+        self.assertEqual(admin.post("/admin/share/2", follow_redirects=False).status_code, 303)
+        # Amy (I6, close family of I2) sees both I1 (public deceased) and I2 (close family recent).
+        amy_mems = self.amy.get("/api/private").json()["memories"]
+        self.assertIn("I1", amy_mems)
+        self.assertIn("I2", amy_mems)
+        self.assertEqual(self.amy.get("/api/mfile/1/audio").content, b"WEBM-AUDIO")
+        self.assertEqual(self.amy.get("/api/mfile/2/photo").content, b"\x89PNG-IDA")
+        # Unrelated reader Vera (I13) sees public ancestor I1's memory, but NOT close-family I2's memory or photo.
+        self.add_reader("vera@example.org", "I13", name="Vera")
+        vera = self.client("vera@example.org")
+        vera_mems = vera.get("/api/private").json()["memories"]
+        self.assertIn("I1", vera_mems)
+        self.assertNotIn("I2", vera_mems)
+        self.assertEqual(vera.get("/api/mfile/1/audio").status_code, 200)
+        self.assertEqual(vera.get("/api/mfile/2/photo").status_code, 404)
 
 
 class Settings(AppCase):

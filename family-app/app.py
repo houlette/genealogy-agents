@@ -21,6 +21,7 @@ import sqlite3
 import time
 import unicodedata
 from contextlib import closing
+from typing import Optional
 from urllib.parse import quote, urlparse
 
 import re
@@ -47,9 +48,12 @@ SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
 SECURE = BASE_URL.startswith("https://")
 
 COOKIE = "fh_session"
-SESSION_DAYS = 90
-LINK_MINUTES = 30
-WELCOME_LINK_DAYS = 7
+SESSION_DAYS = 365
+LINK_MINUTES = 60
+WELCOME_LINK_DAYS = 14
+LINK_MAX_USES = 5
+MIN_PASSWORD_LEN = 6
+PBKDF2_ITERS = 240_000
 
 DEFAULT_REQUEST_EXAMPLE = "for example, \"Aunt Carol's daughter\""
 
@@ -111,23 +115,39 @@ def db():
 
 SCHEMA = """
 create table if not exists readers (email text primary key, name text, person text, status text not null,
-  note text, created real, decided real);
+  note text, created real, decided real, pw_hash text);
 create table if not exists requests (id integer primary key, email text not null, name text, relation text,
   message text, created real, status text not null default 'pending', review_hash text);
-create table if not exists links (hash text primary key, email text not null, expires real not null, used real);
+create table if not exists links (hash text primary key, email text not null, expires real not null, used real,
+  code_hash text, uses integer not null default 0);
 create table if not exists sessions (hash text primary key, email text not null, created real, expires real, seen real);
 create table if not exists hits (key text not null, at real not null);
 create table if not exists contributions (id integer primary key, email text not null, name text, person text, message text,
-  file text, file_type text, created real, status text not null default 'new');
+  file text, file_type text, created real, status text not null default 'new',
+  prompt text, audio text, audio_type text, shared integer not null default 0);
 """
+
+
+def _ensure_columns(con, table, cols):
+    existing = {c[1] for c in con.execute(f"pragma table_info({table})")}
+    for col_name, col_def in cols:
+        if col_name not in existing:
+            con.execute(f"alter table {table} add column {col_name} {col_def}")
 
 
 @app.on_event("startup")
 def startup():
     with closing(db()) as con:
         con.executescript(SCHEMA)
-        if "birth_name" not in [c[1] for c in con.execute("pragma table_info(requests)")]:
-            con.execute("alter table requests add column birth_name text")
+        _ensure_columns(con, "requests", [("birth_name", "text")])
+        _ensure_columns(con, "readers", [("pw_hash", "text")])
+        _ensure_columns(con, "links", [("code_hash", "text"), ("uses", "integer not null default 0")])
+        _ensure_columns(con, "contributions", [
+            ("prompt", "text"),
+            ("audio", "text"),
+            ("audio_type", "text"),
+            ("shared", "integer not null default 0"),
+        ])
         if ADMIN_EMAIL:
             con.execute("insert into readers(email, name, person, status, created, decided) values(?, ?, ?, 'approved', ?, ?) "
                         "on conflict(email) do update set status='approved'", (ADMIN_EMAIL, owner_name(), admin_person(), time.time(), time.time()))
@@ -136,6 +156,27 @@ def startup():
 
 def h(token):
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERS)
+    return f"pbkdf2_sha256${salt.hex()}${dk.hex()}"
+
+
+def verify_password(password, stored):
+    if not password or not stored or not stored.startswith("pbkdf2_sha256$"):
+        return False
+    parts = stored.split("$")
+    if len(parts) != 3:
+        return False
+    try:
+        salt = bytes.fromhex(parts[1])
+        expected = bytes.fromhex(parts[2])
+    except ValueError:
+        return False
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERS)
+    return secrets.compare_digest(dk, expected)
 
 
 def norm(email):
@@ -234,13 +275,33 @@ def send_email(to, subject, text):
 SAFE_HASH = re.compile(r"^#/[\w/%.~-]*$")
 
 
-def new_link(email, minutes, next_hash=""):
+def new_link_and_code(email, minutes, next_hash=""):
     tok = secrets.token_urlsafe(32)
+    code = f"{secrets.randbelow(900000) + 100000}"
+    code_h = h(f"{norm(email)}:{code}")
     with closing(db()) as con:
-        con.execute("insert into links values(?, ?, ?, null)", (h(tok), email, time.time() + minutes * 60))
+        con.execute("insert into links(hash, email, expires, used, code_hash, uses) values(?, ?, ?, null, ?, 0)",
+                    (h(tok), norm(email), time.time() + minutes * 60, code_h))
         con.commit()
     tail = f"&next={quote(next_hash)}" if next_hash and SAFE_HASH.match(next_hash) else ""
-    return f"{BASE_URL}/auth/login?t={tok}{tail}"
+    return f"{BASE_URL}/auth/login?t={tok}{tail}", code
+
+
+def new_link(email, minutes, next_hash=""):
+    url, _ = new_link_and_code(email, minutes, next_hash)
+    return url
+
+
+def _start_session_response(email, next_hash=""):
+    nh = next_hash if SAFE_HASH.match(next_hash or "") else ""
+    now = time.time()
+    tok = secrets.token_urlsafe(32)
+    with closing(db()) as con:
+        con.execute("insert into sessions values(?, ?, ?, ?, ?)", (h(tok), email, now, now + SESSION_DAYS * 86400, now))
+        con.commit()
+    resp = RedirectResponse("/" + nh, 303)
+    resp.set_cookie(COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, secure=SECURE, samesite="lax")
+    return resp
 
 
 # ---------- pages ----------
@@ -252,9 +313,12 @@ STYLE = """<style>
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Source Sans 3",system-ui,sans-serif}
 main{max-width:560px;margin:8vh auto;padding:0 16px}.box{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px}
 h1{font:600 1.7rem/1.2 Fraunces,Georgia,serif;margin:0 0 12px}p{margin:0 0 14px}.muted{color:var(--muted);font-size:.92rem}
-label{display:block;font-weight:600;margin:14px 0 4px}input,select,textarea{width:100%;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
-button,.btn{display:inline-block;margin-top:18px;font:600 1rem inherit;font-family:inherit;color:var(--accent-ink);background:var(--accent);border:0;border-radius:999px;padding:10px 22px;cursor:pointer;text-decoration:none}
-button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}.hp{position:absolute;left:-5000px}
+label{display:block;font-weight:600;margin:14px 0 4px}input,select,textarea{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+button,.btn{display:inline-block;margin-top:18px;font:600 1rem inherit;font-family:inherit;color:var(--accent-ink);background:var(--accent);border:0;border-radius:999px;padding:11px 22px;min-height:44px;cursor:pointer;text-decoration:none}
+button.ghost,.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}.hp{position:absolute;left:-5000px}
+.alert{padding:11px 14px;border-radius:8px;background:color-mix(in srgb,var(--accent) 12%,var(--bg));border:1px solid var(--accent);margin:0 0 14px;font-size:.95rem}
+.sep{margin:22px 0 16px;padding-top:16px;border-top:1px solid var(--line)}
+.codein{letter-spacing:.22em;font-weight:600;font-size:1.3rem;text-align:center;max-width:220px}
 table{width:100%;border-collapse:collapse;font-size:.92rem}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .wide{max-width:980px}a{color:var(--accent)}form.inline{display:inline}form.inline button{margin-top:0;padding:5px 14px;font-size:.88rem}
 </style>"""
@@ -276,37 +340,81 @@ REMEMBER_PAGE = """<script>try{if(location.hash.length>2){localStorage.setItem("
 
 
 @app.get("/signin")
-def signin_form(email: str = "", next: str = "/", hash: str = ""):
+def signin_form(email: str = "", next: str = "/", hash: str = "", err: str = ""):
     nh = hash if SAFE_HASH.match(hash or "") else ""
+    alert = f'<div class="alert" role="alert">{E(err)}</div>' if err else ""
     return page(f"Sign in: {site_name()}", f"""<h1>{E(site_name())}</h1>
-<p>This is a private family history. Enter your email address and we will send you a link to sign in. There is no password.</p>
-<form method="post" action="/signin"><label for="e">Email address</label><input id="e" name="email" type="email" required autocomplete="email" value="{E(email)}">
+<p>This is a private family history. Sign in with your email and password, or leave the password blank on your first visit to get a setup code or ask to join.</p>
+{alert}<form method="post" action="/signin"><label for="e">Email address</label>
+<input id="e" name="email" type="email" required autocomplete="username" value="{E(email)}">
+<label for="pw">Password <span class="muted">(leave blank if you have not set one yet)</span></label>
+<input id="pw" name="password" type="password" autocomplete="current-password">
 <input type="hidden" id="nhash" name="hash" value="{E(nh)}">
-<input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true"><button type="submit">Send me a link</button></form>
+<input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+<button type="submit" name="mode" value="pw">Sign in</button>
+<button type="submit" name="mode" value="code" class="ghost">Send me a link or 6-digit code</button>
+</div></form>
 {REMEMBER_PAGE}""")
 
 
+def check_email_page(email, nh="", note="", err=""):
+    alert = f'<div class="alert" role="alert">{E(err)}</div>' if err else ""
+    extra_note = f"<p>{E(note)}</p>" if note else ""
+    return page("Check your email", f"""<h1>Check your email</h1>
+{extra_note}<p>We sent a 6-digit sign-in code and a link to <b>{E(email)}</b> (good for {LINK_MINUTES} minutes, and reusable across your phone and tablet).</p>
+{alert}<form method="post" action="/auth/code">
+<input type="hidden" name="email" value="{E(email)}">
+<input type="hidden" name="next" value="{E(nh)}">
+<label for="cd">6-digit code from the email</label>
+<input id="cd" class="codein" name="code" type="text" inputmode="numeric" pattern="[0-9 ]*" maxlength="10" required autocomplete="one-time-code" placeholder="123456">
+<label for="npw">Save a password for next time <span class="muted">(optional, at least {MIN_PASSWORD_LEN} characters)</span></label>
+<input id="npw" name="password" type="password" autocomplete="new-password">
+<div><button type="submit">Sign in</button></div></form>
+<p class="muted sep">Nothing there? Check your spam folder, or <a href="/signin">go back to sign in</a>.</p>""")
+
+
 @app.post("/signin")
-def signin(request: Request, email: str = Form(""), website: str = Form(""), hash: str = Form("")):
+def signin(request: Request, email: str = Form(""), password: str = Form(""), mode: str = Form("pw"),
+           website: str = Form(""), hash: str = Form("")):
     if not same_origin(request):
         return Response("Bad origin", 403)
     nh = hash if SAFE_HASH.match(hash or "") else ""
     email = norm(email)
     if website or not valid_email(email):
         return signin_form(email, hash=nh)
+    with closing(db()) as con:
+        r = con.execute("select status, pw_hash from readers where email = ?", (email,)).fetchone()
+    if not r or r["status"] != "approved":
+        if limited("ip:" + client_ip(request), 20, 3600):
+            return page("Please wait", "<h1>Please wait a little</h1><p>Too many sign-in attempts. Try again in an hour.</p>")
+        return request_form(email)
+
+    pw = (password or "").strip()
+    if mode != "code" and pw:
+        if limited("ip:" + client_ip(request), 30, 3600) or limited("pw:" + email, 12, 3600):
+            return page("Please wait", "<h1>Please wait a little</h1><p>Too many password attempts. Try again in an hour, or use an email code.</p>")
+        if r["pw_hash"]:
+            if verify_password(pw, r["pw_hash"]):
+                return _start_session_response(email, nh)
+            return signin_form(email, hash=nh, err="That password did not match. Try again, or press 'Send me a link or 6-digit code' below to reset it.")
+        # Reader has no password set yet: fall through to send a setup code with a helpful note.
+
     if limited("ip:" + client_ip(request), 20, 3600) or limited("signin:" + email, 5, 3600):
         return page("Please wait", "<h1>Please wait a little</h1><p>Too many sign-in attempts. Try again in an hour.</p>")
-    with closing(db()) as con:
-        r = con.execute("select status from readers where email = ?", (email,)).fetchone()
-    if r and r["status"] == "approved":
-        if not send_email(email, f"Your sign-in link for {site_name()}",
-                          f"Here is your link to sign in to {site_name()}:\n\n{new_link(email, LINK_MINUTES, nh)}\n\n"
-                          f"It works once and expires in {LINK_MINUTES} minutes. If you did not ask for it, ignore this email."):
-            return page("Email not sent", f"<h1>We could not send the email</h1><p>The site could not send a sign-in link to <b>{E(email)}</b> just now. "
-                        f"Please try again later, or ask {E(owner_name())} for a link.</p>")
-        return page("Check your email", f"<h1>Check your email</h1><p>We sent a sign-in link to <b>{E(email)}</b>. It expires in {LINK_MINUTES} minutes.</p>"
-                    "<p class=muted>Nothing there? Check your spam folder, or <a href='/signin'>try again</a>.</p>")
-    return request_form(email)
+    link_url, code = new_link_and_code(email, LINK_MINUTES, nh)
+    if not send_email(
+        email,
+        f"Your sign-in code for {site_name()}: {code}",
+        f"Your 6-digit sign-in code for {site_name()} is:\n\n    {code}\n\n"
+        f"Type that code on the page you have open (for example on an iPad), or open this link directly:\n\n{link_url}\n\n"
+        f"You can also save a password when you sign in so your browser remembers you next time. "
+        f"This code and link expire in {LINK_MINUTES} minutes.",
+    ):
+        return page("Email not sent", f"<h1>We could not send the email</h1><p>The site could not send a sign-in code to <b>{E(email)}</b> just now. "
+                    f"Please try again later, or ask {E(owner_name())} for help.</p>")
+    first_note = "You have not saved a password yet, so let's verify your email once." if (pw and not r["pw_hash"]) else ""
+    return check_email_page(email, nh, note=first_note)
 
 
 def request_form(email, name="", relation="", message="", note="", birth_name=""):
@@ -355,31 +463,93 @@ def request_access(request: Request, email: str = Form(""), name: str = Form("")
 
 
 @app.get("/auth/login")
-def login_confirm(t: str = "", next: str = ""):
-    # A button press is needed because email security scanners open links and would use them up.
+def login_confirm(t: str = "", next: str = "", err: str = ""):
+    # A button press is needed because email security scanners open links and would trigger sign-in automatically.
     nh = next if SAFE_HASH.match(next or "") else ""
     extra = f'<input type="hidden" name="next" value="{E(nh)}">' if nh else ""
-    return page("Sign in", f"""<h1>{E(site_name())}</h1><p>Press the button to finish signing in on this device.</p>
-<form method="post" action="/auth/login"><input type="hidden" name="t" value="{E(t)}">{extra}<button type="submit">Sign in</button></form>""")
+    alert = f'<div class="alert" role="alert">{E(err)}</div>' if err else ""
+    return page("Sign in", f"""<h1>{E(site_name())}</h1>
+<p>Press <b>Sign in</b> to open the family history on this device (you stay signed in for a year). You may also save a password below so your browser remembers you without needing email links.</p>
+{alert}<form method="post" action="/auth/login"><input type="hidden" name="t" value="{E(t)}">{extra}
+<label for="lpw">Save a password for next time <span class="muted">(optional, at least {MIN_PASSWORD_LEN} characters)</span></label>
+<input id="lpw" name="password" type="password" autocomplete="new-password">
+<button type="submit">Sign in</button></form>""")
 
 
 @app.post("/auth/login")
-def login(request: Request, t: str = Form(""), next: str = Form("")):
+def login(request: Request, t: str = Form(""), next: str = Form(""), password: str = Form("")):
     if not same_origin(request):
         return Response("Bad origin", 403)
     nh = next if SAFE_HASH.match(next or "") else ""
+    pw = (password or "").strip()
+    if pw and len(pw) < MIN_PASSWORD_LEN:
+        return login_confirm(t=t, next=nh, err=f"Please choose a password of at least {MIN_PASSWORD_LEN} characters, or leave it blank.")
     now = time.time()
     with closing(db()) as con:
-        row = con.execute("select email from links where hash = ? and used is null and expires > ?", (h(t), now)).fetchone()
+        row = con.execute(
+            "select l.email, l.uses from links l join readers r on r.email = l.email "
+            "where l.hash = ? and l.expires > ? and l.uses < ? and r.status = 'approved'",
+            (h(t), now, LINK_MAX_USES),
+        ).fetchone()
         if not row:
-            return page("Link expired", "<h1>That link has expired</h1><p>Sign-in links work once and expire after a while.</p><a class=btn href='/signin'>Send a new link</a>")
-        con.execute("update links set used = ? where hash = ?", (now, h(t)))
-        tok = secrets.token_urlsafe(32)
-        con.execute("insert into sessions values(?, ?, ?, ?, ?)", (h(tok), row["email"], now, now + SESSION_DAYS * 86400, now))
+            return page("Link expired", "<h1>That link has expired</h1><p>Sign-in links expire after a while.</p><a class=btn href='/signin'>Sign in or send a new code</a>")
+        new_uses = int(row["uses"] or 0) + 1
+        con.execute("update links set used = coalesce(used, ?), uses = ? where hash = ?", (now, new_uses, h(t)))
+        if pw:
+            con.execute("update readers set pw_hash = ? where email = ?", (hash_password(pw), row["email"]))
+            con.execute("update links set expires = ? where email = ? and expires > ?", (now, row["email"], now))
         con.commit()
-    resp = RedirectResponse("/" + nh, 303)
-    resp.set_cookie(COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, secure=SECURE, samesite="lax")
-    return resp
+    return _start_session_response(row["email"], nh)
+
+
+@app.post("/auth/code")
+def login_with_code(request: Request, email: str = Form(""), code: str = Form(""), password: str = Form(""), next: str = Form("")):
+    if not same_origin(request):
+        return Response("Bad origin", 403)
+    nh = next if SAFE_HASH.match(next or "") else ""
+    email = norm(email)
+    digits = re.sub(r"\D+", "", code or "")
+    pw = (password or "").strip()
+    if not valid_email(email):
+        return signin_form(email, hash=nh)
+    if limited("ip:" + client_ip(request), 30, 3600) or limited("code:" + email, 10, 3600):
+        return page("Please wait", "<h1>Please wait a little</h1><p>Too many code attempts. Try again in an hour.</p>")
+    if len(digits) != 6:
+        return check_email_page(email, nh, err="Please enter all 6 digits of the code from your email.")
+    if pw and len(pw) < MIN_PASSWORD_LEN:
+        return check_email_page(email, nh, err=f"Please choose a password of at least {MIN_PASSWORD_LEN} characters, or leave it blank.")
+    now = time.time()
+    ch = h(f"{email}:{digits}")
+    with closing(db()) as con:
+        row = con.execute(
+            "select l.hash, l.uses from links l join readers r on r.email = l.email "
+            "where l.email = ? and l.code_hash = ? and l.expires > ? and l.uses < ? and r.status = 'approved'",
+            (email, ch, now, LINK_MAX_USES),
+        ).fetchone()
+        if not row:
+            return check_email_page(email, nh, err="That 6-digit code did not match or has expired. Check the latest email or ask for a new code.")
+        con.execute("update links set used = coalesce(used, ?), uses = ? where hash = ?", (now, int(row["uses"] or 0) + 1, row["hash"]))
+        if pw:
+            con.execute("update readers set pw_hash = ? where email = ?", (hash_password(pw), email))
+            con.execute("update links set expires = ? where email = ? and expires > ?", (now, email, now))
+        con.commit()
+    return _start_session_response(email, nh)
+
+
+@app.post("/api/password")
+def set_password_api(request: Request, password: str = Form("")):
+    r = reader_for(request)
+    if not r:
+        return Response("Please sign in again.", 401)
+    if not same_origin(request):
+        return Response("Bad origin", 403)
+    pw = (password or "").strip()
+    if len(pw) < MIN_PASSWORD_LEN:
+        return Response(f"Please choose a password of at least {MIN_PASSWORD_LEN} characters.", 400)
+    with closing(db()) as con:
+        con.execute("update readers set pw_hash = ? where email = ?", (hash_password(pw), r["email"]))
+        con.commit()
+    return {"ok": True}
 
 
 @app.get("/auth/signout")
@@ -491,7 +661,51 @@ def me(request: Request):
     # A reader not yet linked to a person reads the site from its root person, by name, never from the admin's person
     # as if it were their own (Ryan, 23 November 2026: every page from the perspective of the person viewing it).
     return {"email": r["email"], "name": r["name"], "anchor": r["person"] or public_data().get("root"), "self": bool(r["person"]),
-            "admin": r["email"] == ADMIN_EMAIL}
+            "admin": r["email"] == ADMIN_EMAIL, "has_password": bool(r.get("pw_hash"))}
+
+
+def visible_memories_for(reader, allowed_priv_people):
+    """Approved family memories visible to this reader: public non-recent deceased people plus allowed close-family people."""
+    is_admin = bool(ADMIN_EMAIL and reader.get("email") == ADMIN_EMAIL)
+    pub_p = (public_data().get("people") or {})
+    priv_d = private_data()
+    priv_living = set(priv_d.get("living") or [])
+    priv_aud = priv_d.get("audience") or {}
+    out = {}
+    with closing(db()) as con:
+        rows = con.execute(
+            "select id, name, email, person, prompt, message, file, file_type, audio, audio_type, created "
+            "from contributions where shared = 1 order by created asc"
+        ).fetchall()
+    for row in rows:
+        pid = row["person"]
+        if not is_admin:
+            is_pub_non_recent = (
+                pid in pub_p
+                and not pub_p[pid].get("lv")
+                and not pub_p[pid].get("rc")
+                and not priv_aud.get(pid)
+                and pid not in priv_living
+            )
+            if not is_pub_non_recent and pid not in allowed_priv_people:
+                continue
+        item = {
+            "id": row["id"],
+            "who": row["name"] or (row["email"].split("@")[0] if row["email"] else "Family member"),
+            "date": time.strftime("%d %b %Y", time.localtime(row["created"] or time.time())).lstrip("0"),
+            "message": row["message"] if row["message"] != "(Voice memory)" else "",
+        }
+        if row["prompt"]:
+            item["prompt"] = row["prompt"]
+        if row["file"] and (row["file_type"] or "").startswith("image/"):
+            item["img"] = f"api/mfile/{row['id']}/photo"
+        elif row["file"]:
+            item["doc"] = f"api/mfile/{row['id']}/photo"
+        if row["audio"]:
+            item["audio"] = f"api/mfile/{row['id']}/audio"
+            item["audio_type"] = row["audio_type"] or "audio/webm"
+        out.setdefault(pid, []).append(item)
+    return out
 
 
 @app.get("/api/private")
@@ -499,7 +713,51 @@ def api_private(request: Request):
     r = reader_for(request)
     if not r:
         return JSONResponse({}, 401)
-    return JSONResponse(private_for(r), headers={"Cache-Control": "private, no-store"})
+    payload = private_for(r)
+    mems = visible_memories_for(r, set(payload.get("people") or {}))
+    if mems:
+        payload = dict(payload, memories=mems)
+    return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/mfile/{cid}/{kind}")
+def memory_file(cid: int, kind: str, request: Request):
+    r = reader_for(request)
+    if not r:
+        return Response(status_code=401)
+    if kind not in ("photo", "audio"):
+        return Response(status_code=404)
+    with closing(db()) as con:
+        row = con.execute("select person, file, file_type, audio, audio_type, shared from contributions where id = ?", (cid,)).fetchone()
+    if not row:
+        return Response(status_code=404)
+    is_admin = bool(ADMIN_EMAIL and r.get("email") == ADMIN_EMAIL)
+    if not is_admin:
+        if not row["shared"]:
+            return Response(status_code=404)
+        pid = row["person"]
+        pub_p = (public_data().get("people") or {})
+        priv_d = private_data()
+        priv_living = set(priv_d.get("living") or [])
+        priv_aud = priv_d.get("audience") or {}
+        allowed_priv = set(private_for(r).get("people") or {})
+        is_pub_non_recent = (
+            pid in pub_p
+            and not pub_p[pid].get("lv")
+            and not pub_p[pid].get("rc")
+            and not priv_aud.get(pid)
+            and pid not in priv_living
+        )
+        if not is_pub_non_recent and pid not in allowed_priv:
+            return Response(status_code=404)
+    fname = row["file"] if kind == "photo" else row["audio"]
+    mtype = row["file_type"] if kind == "photo" else row["audio_type"]
+    if not fname or "/" in fname or ".." in fname:
+        return Response(status_code=404)
+    path = os.path.join(DATA_DIR, "uploads", fname)
+    if not os.path.isfile(path):
+        return Response(status_code=404)
+    return FileResponse(path, media_type=mtype or "application/octet-stream", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/pimg/{name}")
@@ -520,7 +778,14 @@ def pimg(name: str, request: Request):
 
 UPLOAD_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp",
                 "image/heic": ".heic", "image/heif": ".heif", "application/pdf": ".pdf"}
+AUDIO_TYPES = {"audio/webm": ".webm", "video/webm": ".webm", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
+               "audio/aac": ".m4a", "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/ogg": ".ogg",
+               "audio/wav": ".wav", "audio/x-wav": ".wav"}
 MAX_UPLOAD = 15 * 1024 * 1024
+
+
+def _base_mime(ct):
+    return (ct or "").split(";", 1)[0].strip().lower()
 
 
 def person_name(pid):
@@ -531,42 +796,92 @@ def person_name(pid):
 
 
 @app.post("/api/contribute")
-async def contribute(request: Request, message: str = Form(""), person: str = Form(""), photo: UploadFile | None = File(None)):
+async def contribute(request: Request, message: str = Form(""), person: str = Form(""), prompt: str = Form(""),
+                     photo: Optional[UploadFile] = File(None), audio: Optional[UploadFile] = File(None)):
     r = reader_for(request)
     if not r:
         return Response("Please sign in again.", 401)
     if not same_origin(request):
         return Response("Bad origin", 403)
     message = message.strip()[:5000]
-    if not message or not re.fullmatch(r"I\d+", person or ""):
-        return Response("Please write something first.", 400)
+    prompt = prompt.strip()[:400]
+    has_audio_in = audio is not None and bool(audio.filename)
+    if (not message and not has_audio_in) or not re.fullmatch(r"I\d+", person or ""):
+        return Response("Please write something or record a voice memory first.", 400)
     if limited("contrib:" + r["email"], 20, 86400):
         return Response("That is a lot for one day; please send the rest tomorrow.", 429)
-    fname = ftype = None
+    fname = ftype = data = None
     if photo is not None and photo.filename:
-        ftype = (photo.content_type or "").lower()
+        ftype = _base_mime(photo.content_type)
         if ftype not in UPLOAD_TYPES:
             return Response("Please send a photo (JPEG, PNG, HEIC) or a PDF.", 400)
         data = await photo.read(MAX_UPLOAD + 1)
         if len(data) > MAX_UPLOAD:
             return Response("That file is over 15 MB; please send a smaller one.", 400)
+    aname = atype = adata = None
+    if has_audio_in:
+        atype = _base_mime(audio.content_type)
+        if atype not in AUDIO_TYPES:
+            return Response("Please record or upload a standard audio clip (M4A, MP3, WebM, WAV, or OGG).", 400)
+        adata = await audio.read(MAX_UPLOAD + 1)
+        if len(adata) > MAX_UPLOAD:
+            return Response("That audio recording is over 15 MB; please record a shorter clip.", 400)
+    stored_msg = message or "(Voice memory)"
     with closing(db()) as con:
-        cur = con.execute("insert into contributions(email, name, person, message, file_type, created) values(?,?,?,?,?,?)",
-                          (r["email"], r["name"], person, message, ftype, time.time()))
+        cur = con.execute(
+            "insert into contributions(email, name, person, message, file_type, created, prompt, audio_type, shared) "
+            "values(?,?,?,?,?,?,?,?,0)",
+            (r["email"], r["name"], person, stored_msg, ftype, time.time(), prompt or None, atype),
+        )
         cid = cur.lastrowid
-        if ftype:
+        if ftype or atype:
             os.makedirs(os.path.join(DATA_DIR, "uploads"), exist_ok=True)
+        if ftype:
             fname = f"{cid}{UPLOAD_TYPES[ftype]}"
             with open(os.path.join(DATA_DIR, "uploads", fname), "wb") as fh:
                 fh.write(data)
             con.execute("update contributions set file = ? where id = ?", (fname, cid))
+        if atype:
+            aname = f"{cid}-voice{AUDIO_TYPES[atype]}"
+            with open(os.path.join(DATA_DIR, "uploads", aname), "wb") as fh:
+                fh.write(adata)
+            con.execute("update contributions set audio = ? where id = ?", (aname, cid))
         con.commit()
     who = r["name"] or r["email"]
     if ADMIN_EMAIL:
+        prompt_line = f"Prompt: {prompt}\n\n" if prompt else ""
+        attach_bits = []
+        if fname:
+            attach_bits.append("A file is attached on the site.")
+        if aname:
+            attach_bits.append("A voice recording is attached on the site.")
+        attach_str = (" ".join(attach_bits) + " ") if attach_bits else ""
         send_email(ADMIN_EMAIL, f"Family site: {who} wrote about {person_name(person)}",
-                   f"{who} <{r['email']}> wrote about {person_name(person)} ({person}):\n\n{message}\n\n"
-                   f"{'A file is attached on the site. ' if fname else ''}See it on the admin page: {BASE_URL}/admin#contributions")
+                   f"{who} <{r['email']}> wrote about {person_name(person)} ({person}):\n\n{prompt_line}{stored_msg}\n\n"
+                   f"{attach_str}See it on the admin page: {BASE_URL}/admin#contributions")
     return {"ok": True}
+
+
+@app.get("/admin/audio/{cid}")
+def admin_audio(cid: int, request: Request):
+    if not admin_or_none(request):
+        return Response(status_code=403)
+    with closing(db()) as con:
+        row = con.execute("select audio, audio_type from contributions where id = ?", (cid,)).fetchone()
+    if not row or not row["audio"]:
+        return Response(status_code=404)
+    return FileResponse(os.path.join(DATA_DIR, "uploads", row["audio"]), media_type=row["audio_type"] or "audio/webm",
+                        headers={"Cache-Control": "private, no-store", "Content-Disposition": f'inline; filename="voice-{cid}{os.path.splitext(row["audio"])[1]}"'})
+
+
+@app.post("/admin/share/{cid}")
+def admin_share(cid: int, request: Request):
+    if not admin_or_none(request) or not same_origin(request):
+        return Response("Forbidden", 403)
+    with closing(db()) as con:
+        con.execute("update contributions set shared = case shared when 1 then 0 else 1 end where id = ?", (cid,))
+        con.commit()
+    return RedirectResponse("/admin#contributions", 303)
 
 
 @app.get("/admin/upload/{cid}")
@@ -658,24 +973,30 @@ def person_options(selected=""):
         f"<option value='{E(k)}'{' selected' if k == selected else ''}>{E(v)}{' (living)' if k in living else ''} [{E(k)}]</option>" for k, v in opts)
 
 
-def decide(email, name, decision, person):
-    """Record the decision; on approval, email the welcome link.
+def decide(email, name, decision, person, password=""):
+    """Record the decision; on approval, email the welcome link and 6-digit setup code.
 
     Returns the welcome link if that email could not be sent, so the admin page
     can show it for the admin to pass on by hand; otherwise None.
     """
     now = time.time()
+    pw = (password or "").strip()
+    pw_h = hash_password(pw) if len(pw) >= MIN_PASSWORD_LEN else None
     with closing(db()) as con:
-        con.execute("insert into readers(email, name, person, status, created, decided) values(?,?,?,?,?,?) "
-                    "on conflict(email) do update set status = excluded.status, person = excluded.person, name = coalesce(excluded.name, readers.name), decided = excluded.decided",
-                    (email, name, person or None, decision, now, now))
+        con.execute("insert into readers(email, name, person, status, created, decided, pw_hash) values(?,?,?,?,?,?,?) "
+                    "on conflict(email) do update set status = excluded.status, person = excluded.person, "
+                    "name = coalesce(excluded.name, readers.name), decided = excluded.decided, "
+                    "pw_hash = coalesce(excluded.pw_hash, readers.pw_hash)",
+                    (email, name, person or None, decision, now, now, pw_h))
         con.execute("update requests set status = ? where email = ? and status = 'pending'", (decision, email))
         con.commit()
     if decision == "approved":
-        link = new_link(email, WELCOME_LINK_DAYS * 1440)
+        link, code = new_link_and_code(email, WELCOME_LINK_DAYS * 1440)
+        pw_note = (f"\n{owner_name()} also set an initial password for you, so you can sign in anytime at {BASE_URL} with your email and password.\n"
+                   if pw_h else f"\nWhen you open the link (or type your 6-digit code {code}), you can save a password so your phone, tablet, or computer remembers you.\n")
         if not send_email(email, f"You're in: {site_name()}",
-                          f"Hello {name or ''},\n\n{owner_name()} has added you to {site_name()}. Use this link to sign in (it works once, for {WELCOME_LINK_DAYS} days):\n\n"
-                          f"{link}\n\nAfter that, go to {BASE_URL} and enter your email address to get a new link whenever you need one."):
+                          f"Hello {name or ''},\n\n{owner_name()} has added you to {site_name()}. Use this link to sign in (good for {WELCOME_LINK_DAYS} days across your devices):\n\n"
+                          f"{link}\n{pw_note}\nWhenever you visit {BASE_URL}, sign in with your email and password, or leave the password blank to get a fresh 6-digit code."):
             return link
     return None
 
@@ -729,19 +1050,35 @@ def admin(request: Request):
     rq = "".join(f"""<tr><td><b>{E(q['name'])}</b><br>{E(q['email'])}</td><td>{E(q['relation'] or '')}<br><span class=muted>{E(q['message'] or '')}</span></td>
 <td><form method="post" action="/admin/decide"><input type="hidden" name="email" value="{E(q['email'])}"><input type="hidden" name="name" value="{E(q['name'])}">
 <select name="person">{person_options(single_guess(q['name'], q['birth_name']))}</select>{guess_note(q['name'], q['birth_name'])}<button name="decision" value="approved">Approve</button> <button class="ghost" name="decision" value="denied">Deny</button></form></td></tr>""" for q in reqs)
-    rd = "".join(f"""<tr><td>{E(r['name'] or '')}<br>{E(r['email'])}</td><td>{E(r['status'])}</td><td>{E(r['person'] or '')}</td>
+    rd = "".join(f"""<tr><td>{E(r['name'] or '')}<br>{E(r['email'])}</td><td>{E(r['status'])}{' · password set' if r['pw_hash'] else ''}</td><td>{E(r['person'] or '')}</td>
 <td>{time.strftime('%Y-%m-%d', time.localtime(r['seen'])) if r['seen'] else ''}</td><td>{'' if r['email'] == ADMIN_EMAIL else f'''<form class="inline" method="post" action="/admin/decide">
 <input type="hidden" name="email" value="{E(r['email'])}"><input type="hidden" name="person" value="{E(r['person'] or '')}">
 <button class="ghost" name="decision" value="{'denied' if r['status'] == 'approved' else 'approved'}">{'Remove' if r['status'] == 'approved' else 'Approve'}</button></form>'''}</td></tr>""" for r in readers)
+    def _contrib_row(c):
+        dt = time.strftime("%Y-%m-%d", time.localtime(c["created"]))
+        pr = f'<div class=muted><i>{E(c["prompt"])}</i></div>' if c["prompt"] else ""
+        fl = f'<br><a href="/admin/upload/{c["id"]}" target="_blank">Open the attached file</a>' if c["file"] else ""
+        au = f'<br><audio controls preload="none" src="/admin/audio/{c["id"]}" style="margin-top:6px;max-width:260px;height:36px"></audio>' if c["audio"] else ""
+        sh_cls = "ghost" if c["shared"] else ""
+        sh_lbl = "Shown on site (hide)" if c["shared"] else "Show on site"
+        st_cls = "ghost" if c["status"] == "entered" else ""
+        st_lbl = "Entered (undo)" if c["status"] == "entered" else "Mark entered"
+        return (
+            f"<tr><td>{E(c['name'] or '')}<br><span class=muted>{E(c['email'])}<br>{dt}</span></td>"
+            f"<td>{E(person_name(c['person']))}<br><span class=muted>{E(c['person'])}</span></td>"
+            f'<td style="white-space:pre-wrap">{pr}{E(c["message"])}{fl}{au}</td>'
+            f'<td style="white-space:nowrap"><form class="inline" method="post" action="/admin/share/{c["id"]}"><button class="{sh_cls}">{sh_lbl}</button></form> '
+            f'<form class="inline" method="post" action="/admin/contrib/{c["id"]}"><button class="{st_cls}">{st_lbl}</button></form></td></tr>'
+        )
+    cb = "".join(_contrib_row(c) for c in contribs) or "<tr><td colspan=4 class=muted>None yet.</td></tr>"
     return page("Admin", f"""<h1>Family site admin</h1><h2>Waiting for you ({len(reqs)})</h2>
 <table><tr><th>Who</th><th>Says</th><th>Decide</th></tr>{rq or '<tr><td colspan=3 class=muted>No requests waiting.</td></tr>'}</table>
 <h2 id="contributions" style="margin-top:28px">Contributions ({sum(1 for c in contribs if c['status'] == 'new')} new)</h2>
-<p class="muted">Enter each one in tree.ged as family knowledge, with the relative's name and the date, then mark it entered.</p>
-<table><tr><th>From</th><th>About</th><th>What they wrote</th><th></th></tr>{''.join(f"""<tr><td>{E(c['name'] or '')}<br><span class=muted>{E(c['email'])}<br>{time.strftime('%Y-%m-%d', time.localtime(c['created']))}</span></td>
-<td>{E(person_name(c['person']))}<br><span class=muted>{E(c['person'])}</span></td><td style="white-space:pre-wrap">{E(c['message'])}{f'<br><a href="/admin/upload/{c["id"]}" target="_blank">Open the attached file</a>' if c['file'] else ''}</td>
-<td><form class="inline" method="post" action="/admin/contrib/{c['id']}"><button class="{'ghost' if c['status'] == 'entered' else ''}">{'Entered (undo)' if c['status'] == 'entered' else 'Mark entered'}</button></form></td></tr>""" for c in contribs) or '<tr><td colspan=4 class=muted>None yet.</td></tr>'}</table>
+<p class="muted">Publish a memory to show it in "What the family remembers" on that person's page (following the close-family privacy rules), and mark it entered once recorded in tree.ged.</p>
+<table><tr><th>From</th><th>About</th><th>What they shared</th><th></th></tr>{cb}</table>
 <h2 style="margin-top:28px">Add someone directly</h2><form method="post" action="/admin/decide"><label>Email</label><input name="email" type="email" required>
 <label>Name</label><input name="name" id="addname"><label>Who are they in the tree? <span class=muted>(chosen from the name as you type; check it)</span></label><select name="person" id="addperson">{person_options()}</select>
+<label>Initial password <span class=muted>(optional, at least {MIN_PASSWORD_LEN} characters; leave blank to let them set their own)</span></label><input name="password" type="password" autocomplete="new-password">
 <button name="decision" value="approved">Add and send welcome email</button></form>
 <script>
 (() => {{
@@ -759,7 +1096,8 @@ def admin(request: Request):
 
 
 @app.post("/admin/decide")
-def admin_decide(request: Request, email: str = Form(""), name: str = Form(""), decision: str = Form(""), person: str = Form("")):
+def admin_decide(request: Request, email: str = Form(""), name: str = Form(""), decision: str = Form(""),
+                 person: str = Form(""), password: str = Form("")):
     if not admin_or_none(request) or not same_origin(request):
         return Response("Forbidden", 403)
     email = norm(email)
@@ -769,7 +1107,7 @@ def admin_decide(request: Request, email: str = Form(""), name: str = Form(""), 
         with closing(db()) as con:
             con.execute("delete from sessions where email = ?", (email,))
             con.commit()
-    unsent = decide(email, name.strip() or None, decision, person)
+    unsent = decide(email, name.strip() or None, decision, person, password=password)
     if unsent:
         return email_failed_page(email, unsent)
     return RedirectResponse("/admin", 303)

@@ -119,14 +119,11 @@ def add_evidence(lines, note):
     return out
 
 
-def join(main_text, extra_text, same_people=None, same_families=None, evidence=None, offset=1000000):
-    """main_text with the records of extra_text added; see the module docstring."""
+def build_id_map(extra_text, same_people=None, same_families=None, offset=1000000):
+    """Map every INDI and FAM record ID in extra_text to its joined ID (without @)."""
     same = {k.strip("@"): v.strip("@") for k, v in (same_people or {}).items()}
     same.update({k.strip("@"): v.strip("@") for k, v in (same_families or {}).items()})
     recs = records(extra_text)
-    titles = source_titles(recs)
-    if highest_number(main_text) >= offset:
-        raise ValueError(f"joined tree: the main tree has IDs of {offset} or more; set a larger offset")
     idmap, n = dict(same), offset + highest_number(extra_text)
     for rid, tag, _ in recs:
         if rid and rid not in idmap and tag in ("INDI", "FAM"):
@@ -137,6 +134,37 @@ def join(main_text, extra_text, same_people=None, same_families=None, evidence=N
                 n += 1
                 num = n
             idmap[rid] = ("I" if tag == "INDI" else "F") + str(num)
+    return idmap
+
+
+def remap_person_ids(text, idmap):
+    """Remap @I..@, {#I..}, person=I.. and people: I.. references in markdown or story files."""
+    if not text or not idmap:
+        return text
+    text = re.sub(r"@(I\d+)@", lambda m: "@" + idmap.get(m.group(1), m.group(1)) + "@", text)
+    text = re.sub(
+        r"\{([#@I0-9, \t]+)\}",
+        lambda m: "{" + re.sub(r"I\d+", lambda im: idmap.get(im.group(0), im.group(0)), m.group(1)) + "}",
+        text,
+    )
+    text = re.sub(r"\b(person=)(@?)(I\d+)\2", lambda m: m.group(1) + idmap.get(m.group(3), m.group(3)), text)
+    text = re.sub(
+        r"(?m)^(people:\s*)(.+)$",
+        lambda m: m.group(1) + re.sub(r"@?(I\d+)@?", lambda im: idmap.get(im.group(1), im.group(1)), m.group(2)),
+        text,
+    )
+    return text
+
+
+def join(main_text, extra_text, same_people=None, same_families=None, evidence=None, offset=1000000):
+    """main_text with the records of extra_text added; see the module docstring."""
+    same = {k.strip("@"): v.strip("@") for k, v in (same_people or {}).items()}
+    same.update({k.strip("@"): v.strip("@") for k, v in (same_families or {}).items()})
+    recs = records(extra_text)
+    titles = source_titles(recs)
+    if highest_number(main_text) >= offset:
+        raise ValueError(f"joined tree: the main tree has IDs of {offset} or more; set a larger offset")
+    idmap = build_id_map(extra_text, same_people, same_families, offset)
 
     def remap(line):
         return re.sub(r"@([^@]+)@", lambda m: "@" + idmap.get(m.group(1), m.group(1)) + "@", line)

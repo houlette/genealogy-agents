@@ -32,6 +32,8 @@
 }
 * { box-sizing: border-box; }
 html { font-size: 112.5%; -webkit-text-size-adjust: 100%; }
+html[data-size="large"] { font-size: 125%; }
+html[data-size="xlarge"] { font-size: 137.5%; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--ink); font: 1rem/1.55 var(--sans); overflow-x: hidden; }
 a { color: var(--accent); }
@@ -910,7 +912,8 @@ button.tmjump:hover { border-color: var(--accent); background: var(--hist-bg); }
   .search input { width: 145px; }
 }
 @media (max-width: 1160px) {
-  .menubtn { display: inline-flex; align-items: center; margin-left: auto; min-height: var(--tap); padding: 0 18px; font-weight: 600; border-radius: 999px; border: 1px solid var(--muted); background: var(--surface); color: var(--ink); cursor: pointer; }
+  .aawrap { margin-left: auto; }
+  .menubtn { display: inline-flex; align-items: center; margin-left: 6px; min-height: var(--tap); padding: 0 18px; font-weight: 600; border-radius: 999px; border: 1px solid var(--muted); background: var(--surface); color: var(--ink); cursor: pointer; }
   .menu { display: none; position: absolute; left: 0; right: 0; top: 100%; flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 20px 18px; background: var(--surface); border-bottom: 1px solid var(--line); box-shadow: 0 8px 16px rgba(0,0,0,.15); max-height: calc(100vh - var(--top)); overflow: auto; }
   .top.open .menu { display: flex; }
   .tabs { flex-direction: column; align-items: stretch; gap: 3px; }
@@ -1141,7 +1144,7 @@ button.tmjump:hover { border-color: var(--accent); background: var(--hist-bg); }
 @media print {
   html { font-size: 11pt; }
   body { background: #fff; color: #000; }
-  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall, .cucontrols, .cudeal, .sgcontrols, .lwbar, .tmscrubber, .tmfilterbar, .relswapbar, .ptangledbtn, .almpicker, .almcal, .numjumps { display: none !important; }
+  .top, .skip, .storymap, .actions, .contrib, .back, .pnav, .storynav, .srcnote, #lightbox, #tip, .morerow, .chips, .bigsearch, .more, .workctl, .wclear, .sideswitch, .maptoggle, .nbtopbar, .nbcities, .nblinks, .vycontrols, .vlreset, .plcontrols, .wplatall, .cucontrols, .cudeal, .sgcontrols, .lwbar, .tmscrubber, .tmfilterbar, .relswapbar, .ptangledbtn, .almpicker, .almcal, .numjumps, .aawrap, .pfeatsec, .memcontrols { display: none !important; }
   .person, .storytext, .records, .numbers, .home, .work { max-width: none; padding: 0; }
   .story { display: block; }
   .step { min-height: 0; border: 0; padding: 0 0 10pt; }
@@ -1151,3 +1154,89 @@ button.tmjump:hover { border-color: var(--accent); background: var(--hist-bg); }
   a { color: #000; text-decoration: none; }
   ol.world li, .note { break-inside: avoid; }
 }
+
+/* Reading comfort popover (Aa: text size, theme & password), portraits, unified search, person featured links, and Guided Memory Prompts */
+.aawrap { position: relative; order: 2; }
+@media (min-width: 1161px) { .menu { order: 1; } .aawrap { order: 2; } }
+.aabtn { display: inline-flex; align-items: center; justify-content: center; min-width: var(--tap); min-height: var(--tap); padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: 700 .95rem/1 var(--serif); cursor: pointer; }
+.aabtn:hover, .aabtn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.aapop { position: absolute; right: 0; top: calc(100% + 8px); width: 300px; max-width: calc(100vw - 24px); padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 30px rgba(27,25,22,.2); z-index: 1400; }
+.aarow + .aarow { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.aalab { display: block; font: 700 .78rem/1.2 var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 6px; }
+.aachoice { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.aachoice button { min-height: 40px; padding: 4px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: 600 .86rem/1.15 var(--sans); cursor: pointer; }
+.aachoice button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.aapwform { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.aapwform input { min-height: 40px; padding: 6px 10px; border: 1px solid var(--muted); border-radius: 8px; background: var(--bg); color: var(--ink); font-size: .92rem; }
+.aapwform .btn { min-height: 38px; padding: 4px 14px; font-size: .88rem; align-self: flex-start; }
+
+/* Unified search category headers */
+.qres .qcat { padding: 6px 14px 4px; font: 700 .74rem/1.2 var(--sans); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); background: var(--bg); border-bottom: 1px solid var(--line); }
+.qres a .qtag { display: inline-block; font: 700 .72rem/1.2 var(--sans); text-transform: uppercase; letter-spacing: .03em; color: var(--accent); margin-right: 6px; }
+
+/* Portraits on person headers and family cards */
+.pheadtop { display: flex; align-items: flex-start; gap: 18px; }
+.pheadmain { flex: 1; min-width: 0; }
+.pportrait { flex: 0 0 auto; width: 112px; height: 138px; padding: 0; border: 2px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--hist-bg); cursor: zoom-in; box-shadow: var(--shadow); }
+.pportrait:hover { border-color: var(--accent); }
+.pportrait img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.card.with-pic { display: flex; align-items: center; gap: 12px; }
+.cardpic { flex: 0 0 auto; width: 52px; height: 52px; border-radius: 50%; object-fit: cover; border: 1.5px solid var(--line); background: var(--hist-bg); }
+.cards.big .cardpic { width: 60px; height: 60px; }
+@media (max-width: 520px) {
+  .pheadtop { gap: 12px; }
+  .pportrait { width: 84px; height: 104px; }
+}
+
+/* Person page Featured In strip & Family Memories */
+.pfeatsec { margin-top: 24px !important; }
+.pfeatured { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.pfeatcard { display: flex; flex-direction: column; gap: 2px; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); text-decoration: none; min-height: var(--tap); transition: border-color .14s; }
+.pfeatcard:hover { border-color: var(--accent); }
+.pfeatcard small { font: 700 .74rem/1.2 var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--accent); }
+.pfeatcard b { font: 600 1rem/1.28 var(--serif); }
+.pmemories { display: flex; flex-direction: column; gap: 12px; }
+.pmemcard { padding: 15px 18px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line)); border-left: 4px solid var(--accent); background: var(--surface); }
+.pmemhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 6px; font-size: .88rem; }
+.pmemwho { font-weight: 700; color: var(--ink); }
+.pmemdate { color: var(--muted); font-size: .83rem; }
+.pmemprompt { font: italic 600 .95rem/1.35 var(--serif); color: var(--muted); margin: 0 0 6px; }
+.pmembody { font: 400 1.06rem/1.62 var(--serif); margin: 0; white-space: pre-wrap; }
+.pmemmedia { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; }
+.pmemmedia img { max-width: 220px; max-height: 180px; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; }
+.pmemmedia audio { max-width: 100%; height: 40px; }
+
+/* Voice recorder widget (in person contribution form & Guided Memory Prompts) */
+.voicebox { margin: 10px 0 12px; padding: 12px 14px; border-radius: 10px; border: 1px dashed var(--muted); background: var(--bg); }
+.voicerow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.voicebtn { display: inline-flex; align-items: center; gap: 8px; min-height: 46px; padding: 6px 18px; border-radius: 999px; border: 1.5px solid var(--accent); background: var(--surface); color: var(--accent); font-weight: 700; cursor: pointer; }
+.voicebtn.rec { background: #b83227; border-color: #b83227; color: #fff; }
+.voicedot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.voicebtn.rec .voicedot { animation: pulse 1.2s infinite; }
+.voicetime { font: 700 .95rem/1 var(--sans); color: var(--ink); }
+.voiceprev { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.voiceprev audio { height: 40px; max-width: min(320px, 100%); }
+
+/* Home progressive disclosure & story reading time */
+.moreviews { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 4px 16px 14px; }
+.moreviews > summary { font: 600 1.05rem/1.3 var(--serif); color: var(--accent); padding: 12px 0; }
+.moreviews .tilegrid { margin-top: 8px; }
+.storymeta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 4px; }
+.readtime { font: 600 .78rem/1.2 var(--sans); color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+.resumebar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 12px 0 0; padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); font-size: .92rem; }
+.almclose { background: color-mix(in srgb, var(--ev-green) 18%, var(--surface)) !important; color: var(--ev-green) !important; border: 1px solid color-mix(in srgb, var(--ev-green) 40%, var(--line)); }
+
+/* Guided Memory Prompts (#/memories) */
+.memview { max-width: 1040px; }
+.memgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-top: 14px; align-items: start; }
+.memcard { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.memcard.open { grid-column: 1 / -1; border-color: var(--accent); border-width: 2px; }
+.memtop { display: flex; align-items: center; gap: 12px; }
+.memmeta { flex: 1; min-width: 0; }
+.memmeta .rel { display: block; margin-bottom: 1px; }
+.memmeta h2 { font: 600 1.25rem/1.22 var(--serif); margin: 0; }
+.memmeta h2 a { color: var(--ink); text-decoration: none; }
+.memmeta h2 a:hover { color: var(--accent); text-decoration: underline; }
+.memq { font: 400 1.08rem/1.55 var(--serif); color: var(--ink); margin: 0; padding: 10px 13px; border-radius: 9px; background: var(--bg); border-left: 3px solid var(--accent); }
+.memactions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+.memdone { padding: 12px 14px; border-radius: 9px; background: color-mix(in srgb, var(--ev-green) 12%, var(--surface)); border: 1px solid var(--ev-green); font-weight: 600; }

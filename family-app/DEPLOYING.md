@@ -36,7 +36,7 @@ The script builds the site, copies `site/`, `private/` and `family-app/` (never 
 
 ## First sign-in
 
-Open the site, enter `ADMIN_EMAIL`, and use the link (from the inbox, or from `docker logs family-api` while the console backend is on). The admin page is `/admin`: requests waiting for a decision, a form to add someone directly, the contributions relatives have sent, and the list of readers with a Remove button. When approving, choose who the reader is in the tree; the site opens on that person, and the choice decides which living relatives they see.
+Open the site, enter `ADMIN_EMAIL`, and sign in with your password or with a 6-digit email setup code or link (from the inbox, or from `docker logs family-api` while the console backend is on). Readers can save an email and password in their browser or keychain for 365-day sign-in, or use a 6-digit email code or reusable setup link whenever they need to set or reset a password. The admin page is `/admin`: requests waiting for a decision, a form to add someone directly (with an optional initial password), the text, photo and voice contributions relatives have sent (with a button to publish a family memory onto that person's page), and the list of readers with a Remove button. When approving, choose who the reader is in the tree; the site opens on that person, and the choice decides which living relatives they see.
 
 The request email to the admin has a link to a review page. The link alone never approves anyone, because email security scanners open links automatically; the decision needs a button press. A denied address may ask again, but its requests are recorded without emailing the admin.
 
@@ -54,7 +54,7 @@ With `SITE_DIR` set, the app serves the static site itself behind the same sessi
 
 ## What the app stores
 
-`/data/family/family.db` holds readers (email, name, person in the tree, approved or denied), access requests, single-use sign-in links (stored as hashes; 30 minutes, or 7 days for the welcome link), sessions (hashes, 90 days), contributions, and a rate-limit table. Attached photos and PDFs are in `/data/family/uploads/`, served only to the admin. Back up `/data/family/` with the server's other data. Removing a reader on the admin page also ends their sessions.
+`/data/family/family.db` holds readers (email, name, person in the tree, password hash, approved or denied), access requests, setup and reset links and 6-digit codes (stored as hashes; 60 minutes, or 14 days for the welcome link, up to 5 uses across devices), sessions (hashes, 365 days), contributions (including optional prompt text, voice audio, and whether shared on the site), and a rate-limit table. Attached photos, PDFs and voice recordings are in `/data/family/uploads/`, served only to the admin or (when the admin marks a memory as shared) to readers authorized to see that person. Back up `/data/family/` with the server's other data. Removing a reader on the admin page also ends their sessions.
 
 ## Known limits
 

@@ -961,7 +961,7 @@ class FrontEndTests(unittest.TestCase):
 
     def test_page_has_the_name_placeholder_and_the_assets(self):
         page = self.read("index.html")
-        self.assertEqual(page.count("{{SITE_NAME}}"), 2)
+        self.assertEqual(page.count("{{SITE_NAME}}"), 3)
         self.assertIn('"app.js"', page)
         self.assertIn('"style.css"', page)
 
@@ -1177,7 +1177,7 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(sorted(out["momBoth"]), ["auto-i60", "goethe-1843"])
         self.assertEqual(out["pVy"], ["goethe-1843"])
         self.assertIn("Atlantic voyages", out["switchHtml"])
-        self.assertIn("Old neighborhoods", out["switchHtml"])
+        self.assertNotIn("Old neighborhoods", out["switchHtml"])
 
     @unittest.skipUnless(shutil.which("node"), "needs Node.js")
     def test_village_side_filtering_and_family_circle(self):
@@ -1412,6 +1412,7 @@ class FrontEndTests(unittest.TestCase):
           const minimalHtml = navHtml();
           const minimalTabs = navGroups().map(g => [g.tab, g.label, g.items.length]);
           D = {
+            stories: [{slug: "s1"}],
             neighborhoods: [{slug: "lou", stops: []}],
             voyages: [{slug: "v1", people: []}],
             villages: [{slug: "vl1", places: []}],
@@ -1883,13 +1884,14 @@ class FrontEndTests(unittest.TestCase):
           const ownWithLeads = buildAlmanacData("own", true);
           const spChecked = buildAlmanacData("spouse", false);
           const bothChecked = buildAlmanacData("both", false);
-          // Unlinked reader sees 0 personal living presets
+          // Unlinked reader sees 0 personal living presets and 0 living events in almanac
           ME = {anchor: "I900", self: false}; FAMSCOPE = null;
           const presetsPublic = almPersonalPresets();
+          const pubBothCount = buildAlmanacData("both", false).exact.length;
           JSON.stringify({
             pExact, pBadLeap, pBefore, pMonth,
             presetsSignedIn: presetsSignedIn.map(x => [x.id, x.mon, x.day]),
-            presetsPublic,
+            presetsPublic, pubBothCount,
             ownExactBadges: ownChecked.exact.map(x => [x.mon, x.day, x.badge, x.people]),
             ownWeakSkipped: ownChecked.weakExactSkipped,
             ownWithLeadsCount: ownWithLeads.exact.length,
@@ -1909,22 +1911,24 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["pMonth"], {"mon": 5, "day": None, "y": 1862, "exact": False})
         self.assertEqual(out["presetsSignedIn"], [["me-bday", 4, 15], ["sp-bday", 8, 22], ["anniv", 9, 12]])
         self.assertEqual(out["presetsPublic"], [])
-        # Own side has 6 checked exact events (no living people, no census 'Lived', no 'before' terminus, no weak lead)
-        self.assertEqual(len(out["ownExactBadges"]), 6)
-        self.assertTrue(all("I1" not in p and "I2" not in p for _, _, _, p in out["ownExactBadges"]))
+        self.assertEqual(out["pubBothCount"], 9)
+        # Own side has 6 checked historical events + I1's own close-family birthday (strictly isolated from spouse I2)
+        self.assertEqual(len(out["ownExactBadges"]), 7)
+        self.assertTrue(any(b == "Family birthday" and p == ["I1"] for _, _, b, p in out["ownExactBadges"]))
+        self.assertTrue(all("I2" not in p for _, _, _, p in out["ownExactBadges"]))
         self.assertEqual(out["ownWeakSkipped"], 1)
-        self.assertEqual(out["ownWithLeadsCount"], 7)
-        # Seasonal births deduplicate I11 (Born Feb + Christened Mar counted once in Feb) and use Mar christening fallback for I10
+        self.assertEqual(out["ownWithLeadsCount"], 8)
+        # Seasonal births remain strictly historical (deduplicating I11 and using Mar christening fallback for I10)
         self.assertEqual(out["ownBirthsByMon"][1], 1)  # Feb
         self.assertEqual(out["ownBirthsByMon"][2], 1)  # Mar (I10 fallback only, not I11 double-count)
         self.assertEqual(sum(out["ownBirthsByMon"]), 2)
         self.assertEqual(out["ownBapFallback"], 1)
         self.assertEqual(out["ownWedPreNov"], 1)
-        # Spouse side isolates strictly to spouse ancestors
-        self.assertEqual(out["spExactBadges"], [[5, 18, "Wedding"], [10, 14, "Voyage"], [11, 8, "Birth"]])
+        # Spouse side isolates strictly to spouse ancestors + spouse I2's birthday
+        self.assertEqual(sorted(out["spExactBadges"]), [[5, 18, "Wedding"], [8, 22, "Family birthday"], [10, 14, "Voyage"], [11, 8, "Birth"]])
         self.assertEqual(out["spMonthOnly"], [[5, "Baptism"]])
         self.assertEqual(out["spWedPostJun"], 1)
-        self.assertEqual(out["bothCount"], 9)
+        self.assertEqual(out["bothCount"], 12)
         self.assertIn("Family almanac", out["lwSw"])
         self.assertEqual(out["monParse"], [10, 10, 11])
 
@@ -2130,7 +2134,7 @@ class FrontEndTests(unittest.TestCase):
             vyFiltered: voyagesForSide("own").filtered,
             vySwitch: branchSwitchHtml(false, voyagesForSide),
             stOwn: storiesForSide("own").list.length,
-            personStoryLink: p50Html.includes('href="#/story/main-st"') && p50Html.includes("Story chapter: Main Story"),
+            personStoryLink: p50Html.includes('href="#/story/main-st"') && p50Html.includes("Main Story"),
           };
 
           // 2. Joined-tree sibling (I1000004, Laura's brother)
@@ -2254,6 +2258,194 @@ class DeepPedigreeTests(unittest.TestCase):
         self.assertEqual(len(living), 3)
         for k in living:
             self.assertNotIn("n", people[k])
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")
+class JoinedContentAndPortraitsTests(unittest.TestCase):
+    def test_joined_biographies_stories_images_and_portraits_respect_privacy(self):
+        partner_ged = """0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Maria /Roe/
+1 SEX F
+1 BIRT
+2 DATE 1972
+1 FAMC @F1@
+0 @I2@ INDI
+1 NAME Arthur /Roe/
+1 SEX M
+1 BIRT
+2 DATE 1850
+2 PLAC Boston, Massachusetts, USA
+2 SOUR 1900 US census, NARA T623, Boston, sheet 8, with image (sources/1900-census-Boston-Arthur-Roe.jpg)
+2 NOTE Evidence: direct, original.
+1 DEAT
+2 DATE 1918
+2 PLAC Boston, Massachusetts, USA
+1 FAMS @F2@
+0 @I3@ INDI
+1 NAME Clara /Roe/
+1 SEX F
+1 BIRT
+2 DATE 1945
+1 FAMC @F4@
+1 FAMS @F1@
+0 @I4@ INDI
+1 NAME Helen /Roe/
+1 SEX F
+1 BIRT
+2 DATE 1885
+1 DEAT
+2 DATE 1955
+1 FAMC @F2@
+1 FAMS @F3@
+0 @I5@ INDI
+1 NAME George /Roe/
+1 SEX M
+1 BIRT
+2 DATE 1915
+1 DEAT
+2 DATE 1988
+1 FAMC @F3@
+1 FAMS @F4@
+0 @F1@ FAM
+1 WIFE @I3@
+1 CHIL @I1@
+0 @F2@ FAM
+1 HUSB @I2@
+1 CHIL @I4@
+0 @F3@ FAM
+1 WIFE @I4@
+1 CHIL @I5@
+0 @F4@ FAM
+1 HUSB @I5@
+1 CHIL @I3@
+0 TRLR
+"""
+        partner_bio = (
+            "### Arthur Roe (1850-1918) {#I2}\n\n"
+            "Arthur (`@I2@`) was Maria's 2nd great-grandfather on her mother's side [CENSUS-1900].\n\n"
+            "### Clara Roe (born 1945) {#I3}\n\n"
+            "Clara is living in Boston.\n\n"
+            "## Source keys\n\n"
+            "### Batch 99 raw research notes (`@I2@`)\n\n"
+            "Internal batch dump that must not appear.\n"
+        )
+        partner_story = (
+            "---\n"
+            "title: Boston Harbor\n"
+            "subtitle: Arthur Roe in Massachusetts\n"
+            "line: Roe\n"
+            "people: I2\n"
+            "---\n\n"
+            "{{step place=\"Boston, Massachusetts, USA\" year=1900 person=I2 zoom=9}}\n\n"
+            "Arthur settled in Boston.\n"
+        )
+        site_cfg = {
+            "joined_trees": [
+                {
+                    "file": "site-src/trees/partner.ged",
+                    "biographies": "site-src/trees/partner-biographies.md",
+                    "stories_dir": "site-src/trees/partner-stories",
+                    "sources_dir": "site-src/trees/partner-sources",
+                    "same_people": {"@I1@": "@I2@"},
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            site_project(
+                tmp,
+                site=site_cfg,
+                files={
+                    "site-src/trees/partner.ged": partner_ged,
+                    "site-src/trees/partner-biographies.md": partner_bio,
+                    "site-src/trees/partner-stories/01-boston.md": partner_story,
+                    "site-src/places.json": {"Boston, Massachusetts, USA": {"lat": 42.36, "lon": -71.06, "precision": "place"}},
+                    "site-src/portraits.json": {
+                        "portraits": {
+                            "I11": {"file": "sources/1900-06-census-Springfield-Ludwig-Brandt.jpg", "title": "Ludwig Brandt portrait", "yr": 1905},
+                            "I1": {"file": "sources/1900-06-census-Springfield-Ludwig-Brandt.jpg", "title": "Living root photo"},
+                        }
+                    },
+                },
+            )
+            p_src = os.path.join(tmp, "site-src", "trees", "partner-sources")
+            os.makedirs(p_src, exist_ok=True)
+            Image.new("RGB", (120, 90), (200, 180, 150)).save(os.path.join(p_src, "1900-census-Boston-Arthur-Roe.jpg"))
+            r = build(tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            pub, priv = outputs(tmp)
+
+        arthur = pub["people"]["I1000002"]
+        self.assertEqual(len(arthur["story"]), 1)
+        self.assertNotIn("@I", arthur["story"][0]["html"])
+        self.assertNotIn("CENSUS-1900", arthur["story"][0]["html"])
+        self.assertNotIn("Batch 99", json.dumps(pub))
+        self.assertEqual(len(arthur["img"]), 1)
+        self.assertTrue(any(st["slug"] == "boston" and st["people"] == ["I1000002"] for st in pub["stories"]))
+        # Living Clara (I1000003) has no public name or story; her story is in private.json only.
+        self.assertNotIn("n", pub["people"]["I1000003"])
+        self.assertNotIn("Clara Roe", json.dumps(pub))
+        self.assertTrue(priv["people"]["I1000003"]["story"])
+        # Portrait on public non-recent Ludwig (I11) is public; portrait on living I1 is private only.
+        self.assertIn("portrait", pub["people"]["I11"])
+        pkey = pub["people"]["I11"]["portrait"]["key"]
+        self.assertEqual(pub["images"][pkey]["group"], "Family photographs")
+        self.assertNotIn("portrait", pub["people"]["I1"])
+        self.assertIn("portrait", priv["people"]["I1"])
+
+    def test_signatures_and_curiosities_register_allowed_images_and_respect_rights(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            site_project(
+                tmp,
+                files={
+                    "site-src/signatures.json": {
+                        "signatures": [
+                            {
+                                "slug": "ludwig-sig-1890",
+                                "short": "L. Brandt (1890)",
+                                "title": "Ludwig Brandt signature",
+                                "kind": "kurrent",
+                                "literate": True,
+                                "y": 1890,
+                                "people": ["I11"],
+                                "diplomatic": "Ludwig Brandt",
+                                "file": "1890-will-Ludwig-Brandt-sig.jpg",
+                                "crop": [10, 20, 40, 15],
+                                "src": "NARA probate file, 1890.",
+                            },
+                            {
+                                "slug": "blocked-news-sig",
+                                "short": "Blocked",
+                                "title": "Find a Grave clipping signature",
+                                "kind": "english",
+                                "literate": True,
+                                "y": 1895,
+                                "people": ["I11"],
+                                "diplomatic": "L. Brandt",
+                                "file": "1895-newspaper-sig.jpg",
+                                "crop": [10, 20, 40, 15],
+                                "src": "Find a Grave clipping, 1895.",
+                            },
+                        ]
+                    }
+                },
+            )
+            Image.new("RGB", (200, 100), (240, 235, 220)).save(os.path.join(tmp, "sources", "1890-will-Ludwig-Brandt-sig.jpg"))
+            Image.new("RGB", (200, 100), (240, 235, 220)).save(os.path.join(tmp, "sources", "1895-newspaper-sig.jpg"))
+            r = build(tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            pub, _ = outputs(tmp)
+        pub_files = {im["file"]: im for im in pub["images"].values()}
+        self.assertIn("1890-will-Ludwig-Brandt-sig.jpg", pub_files)
+        self.assertEqual(pub_files["1890-will-Ludwig-Brandt-sig.jpg"]["group"], "Wills and estates")
+        self.assertNotIn("1895-newspaper-sig.jpg", pub_files)
+        cleaned = bs.clean_biography_body("Born 1820. TODO (historical context): check parish.\n- **TODO (historical context):** check regiment.\n")
+        self.assertEqual(cleaned, "Born 1820.")
+        with unittest.mock.patch.object(bs, "archive", return_value={"s": {"bucket": "test-bkt"}, "listed": {"sources/x.jpg"}, "sa": None}):
+            with unittest.mock.patch("shutil.which", return_value=None):
+                self.assertIsNone(bs.fetch_image("sources/x.jpg"))
 
 
 if __name__ == "__main__":

@@ -102,6 +102,21 @@ class JoinTrees(unittest.TestCase):
         with self.assertRaises(ValueError):
             jt.join(MAIN, EXTRA, {"@I1@": "@I99@"})
 
+    def test_remap_person_ids_rewrites_headings_steps_and_prose_tags(self):
+        idmap = jt.build_id_map(EXTRA, {"@I1@": "@I2@", "@I8@": "@I1@"}, {"@F9@": "@F1@"}, offset=1000000)
+        sample = (
+            "---\npeople: I1 I5\n---\n"
+            "### Pat Roe {#I5 #I1}\n"
+            "{{step place=\"Ohio\" year=1940 person=I5 zoom=8}}\n"
+            "Pat (`@I5@`) was the parent of Sam (`@I1@`).\n"
+        )
+        out = jt.remap_person_ids(sample, idmap)
+        self.assertIn("people: I2 I1000005", out)
+        self.assertIn("{#I1000005 #I2}", out)
+        self.assertIn("person=I1000005", out)
+        self.assertIn("@I1000005@", out)
+        self.assertIn("@I2@", out)
+
 
 if __name__ == "__main__":
     unittest.main()

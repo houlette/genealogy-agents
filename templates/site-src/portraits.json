@@ -1,0 +1,4 @@
+{
+  "_note": "Optional portrait or family photographs for people in the tree. Map each person ID (such as 'I54') to {\"file\": \"sources/...\", \"title\": \"...\", \"yr\": 1910, \"crop\": \"center 20%\"}. Photographs listed here are family-held or cleared portraits and follow the same living and recent-relative privacy rules as every other record.",
+  "portraits": {}
+}

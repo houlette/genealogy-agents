@@ -36,6 +36,7 @@ async function boot() {
     return;
   }
   try { const r = await fetch("api/me"); if (r.ok) ME = await r.json(); } catch (e) { /* no app: read-only preview */ }
+  D.memories = {};
   try {
     const r = await fetch("api/private");
     if (r.ok) {
@@ -43,6 +44,7 @@ async function boot() {
       for (const [k, v] of Object.entries(pv.people || {})) D.people[k] = Object.assign({}, D.people[k], v);
       for (const [k, v] of Object.entries(pv.fams || {})) Object.assign(D.fams[k], v);
       Object.assign(D.images, pv.images || {});
+      if (pv.memories) D.memories = pv.memories;
     }
   } catch (e) { /* ignore */ }
   P = D.people; F = D.fams; PL = D.places; IMG = D.images; H = D.history; LINES = D.lines;
@@ -55,6 +57,7 @@ async function boot() {
   for (const [k, v] of Object.entries(IMG)) FILEKEY[v.file] = k;
   ME.anchor = ME.anchor || D.root;
   renderMe();
+  setupComfortMenu();
   setupHeader();
   $("#view").addEventListener("click", viewClick);
   // The page a relative asked for before signing in (saved by the sign-in page; see family-app/app.py).
@@ -304,58 +307,224 @@ function viewRel(box) {
   });
 }
 
-// ---------- header, search ----------
+// ---------- header, reading comfort (Aa), unified search ----------
+function readPrefs() {
+  try { return JSON.parse(localStorage.getItem("fh_prefs") || "{}") || {}; } catch (e) { return {}; }
+}
+function savePrefs(next) {
+  const cur = Object.assign(readPrefs(), next);
+  try { localStorage.setItem("fh_prefs", JSON.stringify(cur)); } catch (e) { /* ignore */ }
+  const rootEl = document.documentElement;
+  if (cur.theme === "light" || cur.theme === "dark") rootEl.setAttribute("data-theme", cur.theme);
+  else rootEl.removeAttribute("data-theme");
+  if (cur.size === "large" || cur.size === "xlarge") rootEl.setAttribute("data-size", cur.size);
+  else rootEl.removeAttribute("data-size");
+  return cur;
+}
+function setupComfortMenu() {
+  const btn = $("#aabtn"), pop = $("#aapop"), wrap = $("#aawrap");
+  if (!btn || !pop || !wrap) return;
+  const renderPop = (pwMsg = "") => {
+    const pr = readPrefs(), sz = pr.size || "normal", th = pr.theme || "auto";
+    pop.innerHTML = `
+      <div class="aarow">
+        <span class="aalab">Text size</span>
+        <div class="aachoice" role="group" aria-label="Text size">
+          <button type="button" data-aasz="normal" aria-pressed="${sz === "normal"}">Standard</button>
+          <button type="button" data-aasz="large" aria-pressed="${sz === "large"}">Large</button>
+          <button type="button" data-aasz="xlarge" aria-pressed="${sz === "xlarge"}">Extra large</button>
+        </div>
+      </div>
+      <div class="aarow">
+        <span class="aalab">Reading background</span>
+        <div class="aachoice" role="group" aria-label="Page theme">
+          <button type="button" data-aath="light" aria-pressed="${th === "light"}">Warm paper</button>
+          <button type="button" data-aath="dark" aria-pressed="${th === "dark"}">Night</button>
+          <button type="button" data-aath="auto" aria-pressed="${th === "auto"}">Auto</button>
+        </div>
+      </div>
+      ${ME.email ? `<div class="aarow">
+        <span class="aalab">${ME.has_password ? "Change your password" : "Save a password for easy sign-in"}</span>
+        <form class="aapwform" id="aapwform">
+          <input type="password" name="password" minlength="6" required autocomplete="new-password" placeholder="At least 6 characters">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="submit" class="btn">Save password</button>
+            <span class="hint" id="aapwout">${esc(pwMsg)}</span>
+          </div>
+        </form>
+      </div>` : ""}`;
+    pop.querySelectorAll("[data-aasz]").forEach(b => b.addEventListener("click", () => { savePrefs({size: b.dataset.aasz}); renderPop(); }));
+    pop.querySelectorAll("[data-aath]").forEach(b => b.addEventListener("click", () => { savePrefs({theme: b.dataset.aath}); renderPop(); }));
+    $("#aapwform", pop)?.addEventListener("submit", async ev => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target), out = $("#aapwout", pop);
+      if (out) out.textContent = "Saving…";
+      try {
+        const r = await fetch("api/password", {method: "POST", body: fd});
+        if (!r.ok) throw new Error((await r.text()) || r.status);
+        ME.has_password = true;
+        renderPop("Saved!");
+      } catch (err) {
+        if (out) out.textContent = err.message;
+      }
+    });
+  };
+  const closePop = () => { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); };
+  btn.addEventListener("click", ev => {
+    ev.stopPropagation();
+    const open = pop.hidden;
+    if (open) { renderPop(); pop.hidden = false; btn.setAttribute("aria-expanded", "true"); }
+    else closePop();
+  });
+  document.addEventListener("click", ev => { if (!pop.hidden && !wrap.contains(ev.target)) closePop(); });
+  document.addEventListener("keydown", ev => { if (ev.key === "Escape" && !pop.hidden) { closePop(); btn.focus(); } });
+}
 function renderMe() {
   const el = $("#me");
   if (!ME.email) { el.textContent = ""; return; }
   el.innerHTML = `<span class="who">${esc(ME.name || ME.email)}</span>${ME.admin ? ' <a href="admin">Admin</a>' : ""} <a href="auth/signout">Sign out</a>`;
 }
-let searchIndex = [];
-// A name search on any input: results show each person's years and how they are related to the reader.
-function attachSearch(q, box, onPick, {keepValue = false} = {}) {
-  let hi = 0, hits = [];
+let searchIndex = [], topicIndex = [];
+function buildTopicIndex() {
+  const items = [];
+  const scope = familyScope(), ownFilter = hasOwnBranchFilter();
+  const inScopeList = pids => !ownFilter || !(pids || []).length || pids.some(p => scope.has(String(p).replace(/^@|@$/g, "")));
+  for (const st of (D?.stories || [])) {
+    const pids = [...(st.people || []), ...(st.steps || []).map(s => s.person).filter(Boolean)];
+    if (!inScopeList(pids)) continue;
+    items.push({href: `#/story/${encodeURIComponent(st.slug)}`, tag: "Story", title: st.title, sub: st.subtitle || (st.line ? `The ${st.line} line` : ""), s: fold(`${st.title} ${st.subtitle || ""} ${st.line || ""} story chapter`)});
+  }
+  for (const nb of (D?.neighborhoods || [])) {
+    const pids = (nb.stops || []).flatMap(s => s.people || []);
+    if (!inScopeList(pids)) continue;
+    const stopTxt = (nb.stops || []).map(s => `${s.title || ""} ${s.addr || ""}`).join(" ");
+    items.push({href: `#/neighborhoods/${encodeURIComponent(nb.slug)}`, tag: "City walk", title: nb.title || nb.city, sub: nb.subtitle || `${(nb.stops || []).length} stops`, s: fold(`${nb.title || ""} ${nb.city || ""} ${nb.short || ""} ${stopTxt} neighborhood street walk`)});
+  }
+  for (const vl of (D?.villages || [])) {
+    const pids = [...(vl.places || []).flatMap(p => p.people || []), ...(vl.ties || []).flatMap(t => t.people || [])];
+    if (!inScopeList(pids)) continue;
+    const pTxt = (vl.places || []).map(p => p.name || p.place || "").join(" ");
+    items.push({href: `#/villages/${encodeURIComponent(vl.slug)}`, tag: "Villages", title: vl.title || vl.short, sub: vl.region || pTxt, s: fold(`${vl.title || ""} ${vl.short || ""} ${vl.region || ""} ${pTxt} village parish godparent`)});
+  }
+  for (const vy of buildAllVoyages()) {
+    if (!inScopeList(vy.people)) continue;
+    if (!vy.ship && !vy.origin) continue;
+    items.push({href: `#/voyages/${encodeURIComponent(vy.slug)}`, tag: vy.ship ? "Ship" : "Crossing", title: vy.ship ? `Ship ${vy.ship} (${Math.floor(vy.y || 0)})` : vy.title, sub: [vy.origin || vy.from, vy.to].filter(Boolean).join(" to "), s: fold(`${vy.title || ""} ${vy.ship || ""} ${vy.origin || ""} ${vy.from || ""} ${vy.to || ""} immigrant ship voyage passenger`)});
+  }
+  for (const cu of (D?.curiosities || [])) {
+    if (!inScopeList(cu.people)) continue;
+    items.push({href: `#/curiosities/${encodeURIComponent(cu.slug)}`, tag: "Scene", title: cu.title, sub: [cu.date || cu.y, cu.region].filter(Boolean).join(" · "), s: fold(`${cu.title} ${cu.short || ""} ${cu.region || ""} ${cu.text || ""}`)});
+  }
+  items.push(
+    {href: "#/years", tag: "Tool", title: "Time machine & Same age as you", sub: "See who was alive in any year, or ancestors at your age", s: "time machine year age alive same age"},
+    {href: "#/almanac", tag: "Calendar", title: "Family almanac", sub: "Birthdays, weddings & milestones across all 12 months", s: "almanac birthday calendar wedding anniversary month day"},
+    {href: "#/related", tag: "Tool", title: "How are we related?", sub: "Kinship paths, double cousins & tangled roots", s: "related cousin double cousin relationship"},
+    {href: "#/work", tag: "Page", title: "Work & wealth", sub: "Occupations, farms, trades & estates", s: "work wealth occupation trade farmer weaver printer carpenter"},
+    {href: "#/service", tag: "Map", title: "Military service", sub: "Wartime service across generations", s: "military service war army navy civil war revolutionary wwii wwi"}
+  );
+  if (ME.email) items.push({href: "#/memories", tag: "Share", title: "Share memories & photos", sub: "Guided prompts & 1-tap voice recording", s: "memory memories photo voice record share prompt"});
+  return items;
+}
+// A search on any input: results show people (with years & relationship) and, unless peopleOnly, matching places, stories, ships & pages.
+function attachSearch(q, box, onPick, {keepValue = false, peopleOnly = false} = {}) {
+  let hi = 0, choices = [];
   const close = () => { box.style.display = "none"; };
   const mine = upMapC(ME.anchor), scope = familyScope();
   const show = () => {
     const t = fold(q.value).trim().split(/\s+/).filter(Boolean);
-    hits = t.length ? searchIndex.filter(x => t.every(w => x.s.includes(w))) : [];
-    hits.sort((a, b) => (a.k in mine ? mine[a.k] : 90) - (b.k in mine ? mine[b.k] : 90) || (scope.has(a.k) ? 0 : 1) - (scope.has(b.k) ? 0 : 1) || P[a.k].n.localeCompare(P[b.k].n));
-    const more = hits.length - 12; hits = hits.slice(0, 12);
+    if (!t.length) { choices = []; close(); return; }
+    const pHits = searchIndex.filter(x => t.every(w => x.s.includes(w)));
+    pHits.sort((a, b) => (a.k in mine ? mine[a.k] : 90) - (b.k in mine ? mine[b.k] : 90) || (scope.has(a.k) ? 0 : 1) - (scope.has(b.k) ? 0 : 1) || P[a.k].n.localeCompare(P[b.k].n));
+    const pLimit = peopleOnly ? 12 : 8;
+    const moreP = pHits.length - pLimit;
+    const pShown = pHits.slice(0, pLimit);
+    const tShown = peopleOnly ? [] : topicIndex.filter(x => t.every(w => x.s.includes(w))).slice(0, 5);
+    choices = [
+      ...pShown.map(x => ({kind: "p", k: x.k, href: `#/p/${x.k}`})),
+      ...tShown.map(x => ({kind: "t", href: x.href, item: x})),
+    ];
     hi = 0;
-    box.innerHTML = hits.map((x, i) => `<a href="#/p/${x.k}" data-k="${x.k}" role="option" class="${i === hi ? "hi" : ""}">${esc(P[x.k].n)} <small>${esc(yearsOf(x.k))}</small><span class="r">${esc(relLabel(x.k))}</span></a>`).join("")
-      + (more > 0 ? `<a role="option"><span class="r">and ${more} more: type more of the name</span></a>` : "") || (t.length ? '<a role="option">No one found by that name</a>' : "");
-    box.style.display = t.length ? "block" : "none";
+    let html = "";
+    if (pShown.length && tShown.length) html += `<div class="qcat">People</div>`;
+    html += pShown.map((x, idx) => `<a href="#/p/${x.k}" data-cidx="${idx}" role="option" class="${idx === hi ? "hi" : ""}">${esc(P[x.k].n)} <small>${esc(yearsOf(x.k))}</small><span class="r">${esc(relLabel(x.k))}</span></a>`).join("");
+    if (moreP > 0) html += `<div class="qcat">+ ${moreP} more people: type more of the name</div>`;
+    if (tShown.length) {
+      html += `<div class="qcat">Places, stories &amp; pages</div>`;
+      html += tShown.map((x, j) => {
+        const idx = pShown.length + j;
+        return `<a href="${esc(x.href)}" data-cidx="${idx}" role="option" class="${idx === hi ? "hi" : ""}"><span class="qtag">${esc(x.tag)}</span><b>${esc(x.title)}</b>${x.sub ? `<span class="r">${esc(x.sub)}</span>` : ""}</a>`;
+      }).join("");
+    }
+    if (!choices.length) html = `<a role="option">Nothing found for &ldquo;${esc(q.value.trim())}&rdquo;</a>`;
+    box.innerHTML = html;
+    box.style.display = "block";
   };
-  const pick = k => { q.value = keepValue && P[k]?.n ? P[k].n : ""; close(); onPick(k); };
+  const choose = c => {
+    if (!c) return;
+    if (c.kind === "p") {
+      q.value = keepValue && P[c.k]?.n ? P[c.k].n : "";
+      close();
+      onPick(c.k);
+    } else {
+      q.value = "";
+      close();
+      closeMenu();
+      location.hash = c.href;
+    }
+  };
   if (keepValue) q.addEventListener("focus", () => q.select());
   q.addEventListener("input", show);
   q.addEventListener("keydown", e => {
-    if (e.key === "Enter" && hits[hi]) { e.preventDefault(); pick(hits[hi].k); }
+    if (e.key === "Enter" && choices[hi]) { e.preventDefault(); choose(choices[hi]); }
     if (e.key === "Escape") { if (!keepValue) q.value = ""; close(); }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { hi = Math.max(0, Math.min(hits.length - 1, hi + (e.key === "ArrowDown" ? 1 : -1))); [...box.children].forEach((a, i) => a.classList.toggle("hi", i === hi)); e.preventDefault(); }
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && choices.length) {
+      hi = Math.max(0, Math.min(choices.length - 1, hi + (e.key === "ArrowDown" ? 1 : -1)));
+      box.querySelectorAll("a[data-cidx]").forEach(a => a.classList.toggle("hi", +a.dataset.cidx === hi));
+      e.preventDefault();
+    }
   });
-  box.addEventListener("click", e => { const a = e.target.closest("a[data-k]"); e.preventDefault(); if (a) pick(a.dataset.k); });
+  box.addEventListener("click", e => {
+    const a = e.target.closest("a[data-cidx]");
+    if (!a) return;
+    e.preventDefault();
+    choose(choices[+a.dataset.cidx]);
+  });
   document.addEventListener("click", e => { if (e.target !== q && !box.contains(e.target)) close(); });
 }
 function navGroups() {
+  const scope = familyScope(), ownFilter = hasOwnBranchFilter();
+  const hasInScope = (arr, getPids) => {
+    if (!(arr || []).length) return false;
+    if (!ownFilter) return true;
+    return arr.some(it => (getPids(it) || []).some(p => scope.has(String(p).replace(/^@|@$/g, ""))));
+  };
   const mapItems = [
     {href: "#/map", routes: ["map", "line"], label: "Family journeys", sub: "Follow branches from Europe to America"},
   ];
-  if ((D?.neighborhoods || []).length) mapItems.push({href: "#/neighborhoods", routes: ["neighborhoods"], label: "Old neighborhoods", sub: "Walk family streets, churches & homes"});
-  if (hasVoyages()) mapItems.push({href: "#/voyages", routes: ["voyages"], label: "Across the Atlantic", sub: "Immigrant ships, ports & manifests"});
-  if ((D?.villages || []).length) mapItems.push({href: "#/villages", routes: ["villages"], label: "Ancestral villages", sub: "Parishes, godparents & neighbors"});
-  if ((D?.plats || []).length) mapItems.push({href: "#/plats", routes: ["plats"], label: "Land & plats", sub: "Frontier land grants & survey maps"});
+  if (hasInScope(D?.neighborhoods, nb => (nb.stops || []).flatMap(s => s.people || [])))
+    mapItems.push({href: "#/neighborhoods", routes: ["neighborhoods"], label: "Old neighborhoods", sub: "Walk family streets, churches & homes"});
+  if (hasVoyages() && (!ownFilter || voyagesForSide("both").list.length || voyagesForSide("own").list.length))
+    mapItems.push({href: "#/voyages", routes: ["voyages"], label: "Across the Atlantic", sub: "Immigrant ships, ports & manifests"});
+  if (hasInScope(D?.villages, vl => [...(vl.places || []).flatMap(p => p.people || []), ...(vl.ties || []).flatMap(t => t.people || [])]))
+    mapItems.push({href: "#/villages", routes: ["villages"], label: "Ancestral villages", sub: "Parishes, godparents & neighbors"});
+  if (hasInScope(D?.plats, pl => [...(pl.people || []), ...(pl.transfers || []).flatMap(t => t.people || [])]))
+    mapItems.push({href: "#/plats", routes: ["plats"], label: "Land & plats", sub: "Frontier land grants & survey maps"});
 
-  const storyItems = [
-    {href: "#/stories", routes: ["stories", "story"], label: "Branch chapters", sub: "Illustrated histories of each line"},
-  ];
-  if ((D?.curiosities || []).length) storyItems.push({href: "#/curiosities", routes: ["curiosities"], label: "Cabinet of curiosities", sub: "Short true scenes from old records"});
-  if ((D?.service || []).length) storyItems.push({href: "#/service", routes: ["service"], label: "Military service", sub: "Relatives' wartime routes on a map"});
+  const storyItems = [];
+  if (!ownFilter || storiesForSide("own").list.length || storiesForSide("both").list.length || !(D?.curiosities || []).length)
+    storyItems.push({href: "#/stories", routes: ["stories", "story"], label: "Branch chapters", sub: "Illustrated histories of each line"});
+  if (hasInScope(D?.curiosities, c => c.people))
+    storyItems.push({href: "#/curiosities", routes: ["curiosities"], label: "Cabinet of curiosities", sub: "Short true scenes from old records"});
+  if (buildAllService().length && (!ownFilter || serviceForSide("own").list.length || serviceForSide("both").list.length))
+    storyItems.push({href: "#/service", routes: ["service"], label: "Military service", sub: "Relatives' wartime routes on a map"});
 
-  const recItems = [
-    {href: "#/records", routes: ["records"], label: "Original documents", sub: "Saved censuses, registers & certificates"},
-  ];
-  if ((D?.signatures || []).length) recItems.push({href: "#/signatures", routes: ["signatures"], label: "In their own hand", sub: "Signatures, house marks & seals"});
+  const recItems = [];
+  if (ME.email)
+    recItems.push({href: "#/memories", routes: ["memories"], label: "Share memories & photos", sub: "Questions only you can answer, or record voice"});
+  if (!ownFilter || recordsForSide("own").list.length || recordsForSide("both").list.length || !recItems.length)
+    recItems.push({href: "#/records", routes: ["records"], label: "Original documents", sub: "Saved censuses, registers & photographs"});
+  if (hasInScope(D?.signatures, s => s.people))
+    recItems.push({href: "#/signatures", routes: ["signatures"], label: "In their own hand", sub: "Signatures, house marks & seals"});
 
   return [
     {tab: "home", label: "Home", href: "#/", routes: [""], items: []},
@@ -368,8 +537,8 @@ function navGroups() {
         {href: "#/related", routes: ["related", "tangled"], label: "How are we related?", sub: "Kinship paths, double cousins & tangled roots"},
       ],
     },
-    {tab: "map", label: mapItems.length > 1 ? "Places & maps" : "Map", href: "#/map", items: mapItems},
-    {tab: "stories", label: "Stories", href: "#/stories", items: storyItems},
+    {tab: "map", label: mapItems.length > 1 ? "Places & maps" : "Map", href: mapItems[0].href, items: mapItems},
+    {tab: "stories", label: "Stories", href: (storyItems[0] || {href: "#/stories"}).href, items: storyItems},
     {
       tab: "work", label: "Life & work", href: "#/work",
       items: [
@@ -379,7 +548,7 @@ function navGroups() {
         {href: "#/numbers", routes: ["numbers", "medicine"], label: "Numbers & patterns", sub: "Lifespans, seasonal rhythms, medicine & survival"},
       ],
     },
-    {tab: "records", label: "Records", href: "#/records", items: recItems},
+    {tab: "records", label: "Records", href: (recItems[0] || {href: "#/records"}).href, items: recItems},
   ];
 }
 function navHtml() {
@@ -424,6 +593,7 @@ function syncNavActive(routeKey, tab) {
 }
 function setupHeader() {
   searchIndex = Object.keys(P).filter(known).map(k => ({k, s: fold([P[k].n, ...(P[k].alt || [])].join(" "))}));
+  topicIndex = buildTopicIndex();
   const tabsEl = $("#navtabs") || $(".tabs");
   if (tabsEl) {
     tabsEl.innerHTML = navHtml();
@@ -499,7 +669,7 @@ function closeMenu() {
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", almanac: "work", numbers: "work", medicine: "work", records: "records", signatures: "records"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", almanac: "work", numbers: "work", medicine: "work", records: "records", signatures: "records", memories: "records"};
 function route() {
   hideLightbox(); closeMenu(); tip();
   const h = location.hash.replace(/^#\/?/, "").split("/");
@@ -538,6 +708,7 @@ function route() {
   if (h[0] === "timeline") return showLives(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
   if (h[0] === "related" || h[0] === "tangled") return showRelated(P[h[1]] ? h[1] : null, P[h[2]] ? h[2] : null);
   if (h[0] === "records") return showRecords();
+  if (h[0] === "memories") return showMemories(P[h[1]] ? h[1] : null);
   if (h[0] === "signatures") return showSignatures(decodeURIComponent(h[1] || "") || null);
   if (h[0] === "p" && P[h[1]]) return showPerson(h[1]);
   if (h[0] === "map") return showJourney({person: P[h[1]] ? h[1] : null});
@@ -584,6 +755,7 @@ function viewClick(ev) {
     if (current === "service") { SV.allSides = false; if (location.hash !== "#/service") history.replaceState(null, "", "#/service"); showService(null); return; }
     if (current === "signatures") { SG.allSides = false; SG.spot = ""; showSignatures(null); return; }
     if (current === "records") { REC.all = false; showRecords(); return; }
+    if (current === "memories") { showMemories(null); return; }
     if (current === "neighborhoods") {
       NB.allCities = false;
       const keepNb = NB.slug && neighborhoodsForSide(SIDE).list.some(x => x.slug === NB.slug) ? NB.slug : null;
@@ -637,6 +809,22 @@ function viewClick(ev) {
       mt.setAttribute("aria-expanded", String(!col));
       mt.textContent = col ? "Show map" : "Hide map";
       if (!col) setTimeout(() => (S.map || SV.map || NB.map || VY.map || VL.map || LP.map)?.invalidateSize(), 60);
+    }
+    return;
+  }
+  const sh = t.closest("[data-share]");
+  if (sh) {
+    const url = location.origin + location.pathname + (sh.dataset.share || location.hash);
+    const title = sh.dataset.sharetitle || D?.site?.name || "Our Family History";
+    const text = sh.dataset.sharetext || title;
+    if (navigator.share) {
+      navigator.share({title, text, url}).catch(() => {});
+    } else if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(`${text}: ${url}`).then(() => {
+        const orig = sh.textContent;
+        sh.textContent = "Copied link!";
+        setTimeout(() => { sh.textContent = orig; }, 2000);
+      }).catch(() => {});
     }
     return;
   }
@@ -705,13 +893,22 @@ function showJourney({line, person}) {
 }
 // The map's tiles: Esri's gray canvas, and over it the matching reference layer with the names of towns, rivers, states and
 // countries (the canvas alone has none). Both sit under the site's lines and pins.
+function isDarkTheme() {
+  const th = document.documentElement.dataset.theme;
+  return th === "dark" || (th !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+}
 function baseTiles(map, dark) {
   const url = kind => `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${dark ? "Dark" : "Light"}_Gray_${kind}/MapServer/tile/{z}/{y}/{x}`;
   L.tileLayer(url("Base"), {maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"}).addTo(map);
   L.tileLayer(url("Reference"), {maxZoom: 16}).addTo(map);
 }
 function mapSwitchHtml(mode) {
-  const hasVy = hasVoyages(), hasVl = (D?.villages || []).length > 0, hasLp = (D?.plats || []).length > 0, hasNb = (D?.neighborhoods || []).length > 0;
+  const scope = familyScope(), ownFilter = hasOwnBranchFilter();
+  const scopeHit = (arr, fn) => (arr || []).length > 0 && (!ownFilter || arr.some(it => (fn(it) || []).some(p => scope.has(String(p).replace(/^@|@$/g, "")))));
+  const hasVy = hasVoyages() && (mode === "voyages" || !ownFilter || voyagesForSide("own").list.length > 0 || voyagesForSide("both").list.length > 0);
+  const hasVl = mode === "villages" || scopeHit(D?.villages, vl => [...(vl.places || []).flatMap(p => p.people || []), ...(vl.ties || []).flatMap(t => t.people || [])]);
+  const hasLp = mode === "plats" || scopeHit(D?.plats, pl => [...(pl.people || []), ...(pl.transfers || []).flatMap(t => t.people || [])]);
+  const hasNb = mode === "neighborhoods" || scopeHit(D?.neighborhoods, nb => (nb.stops || []).flatMap(s => s.people || []));
   if (!hasVy && !hasVl && !hasLp && !hasNb) return "";
   return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a>${hasVy ? `<a href="#/voyages" class="${mode === "voyages" ? "on" : ""}">Atlantic voyages</a>` : ""}${hasVl ? `<a href="#/villages" class="${mode === "villages" ? "on" : ""}">Ancestral villages</a>` : ""}${hasLp ? `<a href="#/plats" class="${mode === "plats" ? "on" : ""}">Land &amp; plats</a>` : ""}${hasNb ? `<a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a>` : ""}</div>`;
 }
@@ -738,8 +935,7 @@ function buildJourneyShell() {
     <aside class="panel" id="panel" aria-live="polite"></aside>
   </div>`;
   J.map = L.map("map", {zoomControl: true});
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
-  baseTiles(J.map, dark);
+  baseTiles(J.map, isDarkTheme());
   J.all = L.layerGroup().addTo(J.map);
   J.layers = L.layerGroup().addTo(J.map);
   J.allMode = "";
@@ -999,19 +1195,45 @@ function researchNotes(k) {
       <details class="evhelp"><summary>What the colored dots mean</summary><div class="evkey">${EV_LABELS.map(l => evBadge(l)).join("")}</div></details>${pgrade}
       ${notes || '<p class="note">No research notes are shown for this person.</p>'}</details>`;
 }
+function portraitInfoOf(k) {
+  const po = P?.[k]?.portrait;
+  if (po && po.key && IMG?.[po.key]) return {key: po.key, im: IMG[po.key], pos: po.pos || "center 20%"};
+  const pk = (P?.[k]?.img || []).find(ik => IMG?.[ik]?.group === "Family photographs");
+  return pk ? {key: pk, im: IMG[pk], pos: "center 20%"} : null;
+}
+function personCardHtml(x, kind) {
+  if (!known(x)) return `<div class="card lv"><div class="k">${esc(kind)}</div><div class="nm">Living relative</div></div>`;
+  const po = portraitInfoOf(x);
+  if (!po) return `<a class="card" href="#/p/${x}"><div class="k">${esc(kind)}</div><div class="nm">${esc(P[x].n)}</div><div class="yr">${esc(yearsOf(x))}</div></a>`;
+  return `<a class="card with-pic" href="#/p/${x}"><img class="cardpic" loading="lazy" src="${esc(po.im.th)}" alt="" style="object-position:${esc(po.pos)}"><div><div class="k">${esc(kind)}</div><div class="nm">${esc(P[x].n)}</div><div class="yr">${esc(yearsOf(x))}</div></div></a>`;
+}
+function personMemoriesHtml(k, first) {
+  const list = D?.memories?.[k] || [];
+  if (!list.length) return "";
+  return `<section aria-label="What the family remembers about ${first}"><h2>What the family remembers</h2>
+    <div class="pmemories">${list.map(m => `<article class="pmemcard">
+      <div class="pmemhead"><span class="pmemwho">Shared by ${esc(m.who)}</span><span class="pmemdate">${esc(m.date || "")}</span></div>
+      ${m.prompt ? `<p class="pmemprompt">${esc(m.prompt)}</p>` : ""}
+      ${m.message ? `<p class="pmembody">${esc(m.message)}</p>` : ""}
+      ${(m.img || m.doc || m.audio) ? `<div class="pmemmedia">
+        ${m.img ? `<a href="${esc(m.img)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(m.img)}" alt="Shared family photograph"></a>` : ""}
+        ${m.doc ? `<a class="btn ghost" href="${esc(m.doc)}" target="_blank" rel="noopener">Open shared document</a>` : ""}
+        ${m.audio ? `<audio controls preload="metadata" src="${esc(m.audio)}"></audio>` : ""}
+      </div>` : ""}
+    </article>`).join("")}</div></section>`;
+}
 function showPerson(k) {
   current = "person"; stop();
+  stopActiveVoice();
   const p = P[k], view = $("#view"), back = `<button class="back" type="button" data-back>&lsaquo; Back</button>`;
   if (!known(k)) { view.innerHTML = `<article class="person">${back}<header class="phead"><h1>Living relative</h1><p class="intro">This person is living. Their details are shown only to close family.</p></header></article>`; return; }
   const w = worldOf(k), rel = relLabel(k), first = esc(firstName(k));
   const imgs = [...new Set(p.img || [])].filter(x => IMG[x]).sort((a, b) => (IMG[a].yr || 9999) - (IMG[b].yr || 9999));
-  const card = (x, kind) => known(x)
-    ? `<a class="card" href="#/p/${x}"><div class="k">${kind}</div><div class="nm">${esc(P[x].n)}</div><div class="yr">${esc(yearsOf(x))}</div></a>`
-    : `<div class="card lv"><div class="k">${kind}</div><div class="nm">Living relative</div></div>`;
-  const pars = parentsOf(k).map(x => card(x, word(P[x]?.sx, "Father", "Mother", "Parent")));
-  const sps = spousesOf(k).map(x => card(x, word(P[x]?.sx, "Husband", "Wife", "Spouse")));
-  const sibs = siblingsOf(k).map(x => card(x, word(P[x]?.sx, "Brother", "Sister", "Sibling")));
-  const kids = childrenOf(k).map(x => card(x, word(P[x]?.sx, "Son", "Daughter", "Child")));
+  const po = portraitInfoOf(k);
+  const pars = parentsOf(k).map(x => personCardHtml(x, word(P[x]?.sx, "Father", "Mother", "Parent")));
+  const sps = spousesOf(k).map(x => personCardHtml(x, word(P[x]?.sx, "Husband", "Wife", "Spouse")));
+  const sibs = siblingsOf(k).map(x => personCardHtml(x, word(P[x]?.sx, "Brother", "Sister", "Sibling")));
+  const kids = childrenOf(k).map(x => personCardHtml(x, word(P[x]?.sx, "Son", "Daughter", "Child")));
   const famGroups = [
     [pars.length && sps.length ? "Parents and spouse" : pars.length ? "Parents" : "Spouse", [...pars, ...sps]],
     ["Brothers and sisters", sibs],
@@ -1023,30 +1245,44 @@ function showPerson(k) {
     ? (viewYou() ? `See all ${tangled.dm.total} lines to you` : `See all ${tangled.dm.total} lines to ${esc(viewName())}`)
     : (viewYou() ? "How you are related" : `How ${esc(viewName())} is related`);
   const relBtn = rel && k !== ME.anchor && known(ME.anchor) ? `<a class="btn ghost" href="#/related/${ME.anchor}/${k}">${relBtnLabel}</a>` : "";
+  const shareText = `${p.n}${yearsOf(k) ? " (" + yearsOf(k) + ")" : ""}${p.intro ? ": " + p.intro : ""}`;
+  const shareBtn = `<button class="btn ghost" type="button" data-share="#/p/${k}" data-sharetitle="${esc(p.n)}" data-sharetext="${esc(shareText)}">Share</button>`;
+
+  const featLinks = [
+    ...personStories(k).slice(0, 3).map(st => ({href: `#/story/${encodeURIComponent(st.slug)}`, kind: "Story chapter", title: st.title})),
+    ...personVoyages(k).slice(0, 2).map(v => ({href: `#/voyages/${encodeURIComponent(v.slug)}`, kind: "Across the Atlantic", title: v.ship ? `Voyage of the ${v.ship}` : (v.title || "Ocean crossing")})),
+    ...personNeighborhoods(k).slice(0, 3).map(h => ({href: `#/neighborhoods/${encodeURIComponent(h.slug)}/${h.stopIdx}`, kind: "Old neighborhood walk", title: h.short})),
+    ...personCuriosities(k).slice(0, 2).map(c => ({href: `#/curiosities/${encodeURIComponent(c.slug)}`, kind: "1-minute archive scene", title: c.short || c.title})),
+    ...personVillages(k).slice(0, 2).map(v => ({href: `#/villages/${encodeURIComponent(v.slug)}`, kind: "Ancestral villages", title: `${v.short} cluster`})),
+    ...personPlats(k).slice(0, 2).map(pl => ({href: `#/plats/${encodeURIComponent(pl.slug)}`, kind: "Frontier survey plat", title: pl.short || pl.title})),
+    ...(buildAllService().some(x => x.person === k) ? [{href: `#/service/${k}`, kind: "Military service", title: `${firstName(k)}'s wartime record`}] : []),
+  ];
+
   view.innerHTML = `<article class="person">${back}
     <header class="phead">
-      ${rel ? `<div class="rel">${esc(rel)}</div>` : ""}
-      <h1>${esc(p.n)}</h1>
-      <div class="dates">${esc(yearsOf(k))}${linkBadgeOf(p)}</div>
-      ${p.intro ? `<p class="intro">${esc(p.intro)}</p>` : ""}
+      <div class="pheadtop">
+        ${po ? `<button type="button" class="pportrait" data-img="${esc(po.key)}" aria-label="View portrait of ${esc(p.n)}"><img src="${esc(po.im.th)}" alt="${esc(p.n)}" style="object-position:${esc(po.pos)}"></button>` : ""}
+        <div class="pheadmain">
+          ${rel ? `<div class="rel">${esc(rel)}</div>` : ""}
+          <h1>${esc(p.n)}</h1>
+          <div class="dates">${esc(yearsOf(k))}${linkBadgeOf(p)}</div>
+          ${p.intro ? `<p class="intro">${esc(p.intro)}</p>` : ""}
+        </div>
+      </div>
       <div class="actions">
         ${ME.email ? `<button class="btn" type="button" data-add>Add a memory or photo</button>` : ""}
-        ${onMap ? `<a class="btn ghost" href="#/map/${k}">See ${first} on the map</a>` : ""}
         <a class="btn ghost" href="#/kin/${k}">${first}'s family tree</a>
+        ${onMap ? `<a class="btn ghost" href="#/map/${k}">See on map</a>` : ""}
         ${relBtn}
-        ${personStories(k).slice(0, 3).map(st => `<a class="btn ghost" href="#/story/${encodeURIComponent(st.slug)}">Story chapter: ${esc(st.title)}</a>`).join("")}
-        ${personVoyages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/voyages/${encodeURIComponent(v.slug)}">${v.ship ? `Voyage of the ${esc(v.ship)}` : "Atlantic crossing"}</a>`).join("")}
-        ${personVillages(k).slice(0, 2).map(v => `<a class="btn ghost" href="#/villages/${encodeURIComponent(v.slug)}">${esc(v.short)} villages</a>`).join("")}
-        ${personPlats(k).slice(0, 2).map(pl => `<a class="btn ghost" href="#/plats/${encodeURIComponent(pl.slug)}">Survey plat: ${esc(pl.short || pl.title)}</a>`).join("")}
-        ${personCuriosities(k).slice(0, 2).map(c => `<a class="btn ghost" href="#/curiosities/${encodeURIComponent(c.slug)}">Archive scene: ${esc(c.short || c.title)}</a>`).join("")}
-        ${personNeighborhoods(k).slice(0, 3).map(h => `<a class="btn ghost" href="#/neighborhoods/${encodeURIComponent(h.slug)}/${h.stopIdx}">Walk ${esc(h.short)}</a>`).join("")}
-        ${(D.service || []).some(x => x.person === k) ? `<a class="btn ghost" href="#/service/${k}">Military service</a>` : ""}
-        <button class="btn ghost" type="button" data-print>Print this page</button>
+        ${shareBtn}
+        <button class="btn ghost" type="button" data-print>Print</button>
       </div>
       ${personTangledHtml(k, tangled)}
       ${personSignaturesHtml(k, first)}
     </header>
+    ${personMemoriesHtml(k, first)}
     ${(p.story || []).length ? `<section><h2>${first}'s story</h2><div class="bio">${p.story.map(x => `<h4>${esc(x.head)}</h4>${x.html}`).join("")}</div></section>` : ""}
+    ${featLinks.length ? `<section class="pfeatsec"><h2>Featured in</h2><div class="pfeatured">${featLinks.map(f => `<a class="pfeatcard" href="${esc(f.href)}"><small>${esc(f.kind)}</small><b>${esc(f.title)}</b></a>`).join("")}</div></section>` : ""}
     ${famGroups.length ? `<section><h2>Family</h2>${famGroups.join("")}</section>` : ""}
     ${w.items.length ? `<section><h2>Life and times</h2><p class="hint">What the records show of ${first}'s life, with what was happening around ${p.sx === "F" ? "her" : p.sx === "M" ? "him" : "them"}.</p><ol class="world">${w.items.map(w.li).join("")}</ol></section>` : ""}
     ${w.undated.length ? `<section><h2>Also recorded</h2><ol class="world">${w.undated.map(w.li).join("")}</ol></section>` : ""}
@@ -1054,46 +1290,148 @@ function showPerson(k) {
     ${contribForm(k)}
     ${researchNotes(k)}
     ${D.site?.history_footer ? `<p class="foot">${esc(D.site.history_footer)}</p>` : ""}
-  </article>`;  viewRel(view);
+  </article>`;
+  viewRel(view);
+  wireContribForms(view);
 }
 // ---------- evidence labels (site-src/README.md, "Evidence labels") ----------
 const EV_LABELS = [["Seen in the original record", "green", 1], ["Stated in a later record", "green", 0], ["From an index", "blue", 0],
   ["From a published history", "grey", 0], ["Worked out from a record", "grey", 1], ["Probably right", "amber", 1],
-  ["A lead, not yet checked", "amber", 0], ["Family memory", "purple", 1], ["Records disagree", "red", 0]];
+  ["A lead, not yet checked", "amber", 0], ["Family memory", "purple", 1], ["Records disagree", "red", 0],
+  ["From family research tree", "purple", 0]];
 function evLabel(ev) {
   const m = /^Evidence:\s*([^.]+)/.exec(ev || ""); if (!m) return null;
   const v = m[1].toLowerCase();
   const i = v.startsWith("direct, original") ? 0 : v.startsWith("direct, informant") || v.startsWith("direct") ? 1 : v.startsWith("index") ? 2
     : v.startsWith("secondary") ? 3 : v.startsWith("derived") ? 4 : v.startsWith("inferred, probable") ? 5
+    : v.startsWith("attributed") ? 9
     : v.startsWith("inferred") || v.startsWith("lead") || v.startsWith("source not recorded") ? 6 : v.startsWith("family") ? 7 : v.startsWith("conflict") ? 8 : -1;
   return i < 0 ? null : EV_LABELS[i];
 }
 const evBadge = ([t, c, solid]) => `<span class="ev ${c}${solid ? " solid" : ""}"><i></i>${esc(t)}</span>`;
 
-// ---------- contributions from relatives ----------
-function contribForm(k) {
+// ---------- contributions & 1-tap voice memory recording ----------
+let ACTIVE_REC = null;
+function stopActiveVoice() {
+  if (!ACTIVE_REC) return;
+  try { if (ACTIVE_REC.rec && ACTIVE_REC.rec.state !== "inactive") ACTIVE_REC.rec.stop(); } catch (e) {}
+  try { (ACTIVE_REC.stream?.getTracks() || []).forEach(tr => tr.stop()); } catch (e) {}
+  clearInterval(ACTIVE_REC.timer);
+  ACTIVE_REC = null;
+}
+function voiceRecorderHtml(uid) {
+  const canRec = typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
+  return `<div class="voicebox" data-voicebox>
+    <div class="voicerow">
+      ${canRec ? `<button type="button" class="voicebtn" data-vtoggle><i class="voicedot"></i><span>Record a voice memory</span></button><span class="voicetime" data-vtime hidden>0:00</span>` : ""}
+      <label class="hint" style="margin:0;cursor:pointer">${canRec ? "Or attach an audio file: " : "Attach a voice memo: "}<input type="file" name="audio" accept="audio/*" style="max-width:220px"></label>
+    </div>
+    <div class="voiceprev" data-vprev hidden>
+      <audio controls data-vaudio></audio>
+      <button type="button" class="btn ghost" data-vclear style="min-height:36px;padding:4px 12px;font-size:.86rem">Clear recording</button>
+    </div>
+    <p class="hint" style="margin:6px 0 0">Easier than typing: press record and talk for a minute or two about what you remember.</p>
+  </div>`;
+}
+function contribForm(k, promptText = "", compact = false) {
   if (!ME.email || !known(k)) return "";
   const first = esc(firstName(k));
-  return `<form class="contrib" id="add" data-person="${k}"><h2>Do you know something about ${first}?</h2>
-    <p class="msg">A memory, a correction, a photo or a document: it goes to ${esc(OWNER)}, who will add it to the family history with your name.</p>
-    <label for="cmsg">What you remember or know</label>
-    <textarea id="cmsg" name="message" rows="4" maxlength="5000" required></textarea>
-    <label for="cfile">A photo or document, if you have one</label>
-    <input id="cfile" type="file" name="photo" accept="image/*,application/pdf">
+  const uid = `c-${k}-${Math.random().toString(36).slice(2, 7)}`;
+  return `<form class="contrib" id="${compact ? uid : "add"}" data-person="${k}" data-prompt="${esc(promptText)}">
+    ${compact ? "" : `<h2>Do you know something about ${first}?</h2>
+    <p class="msg">A memory, a voice story, a correction, or a photo: it goes to ${esc(OWNER)}, who can share it on ${first}'s page with your name.</p>`}
+    ${voiceRecorderHtml(uid)}
+    <label for="msg-${uid}">${promptText ? "Write your memory (optional if you recorded voice above)" : "What you remember or know (optional if you recorded voice above)"}</label>
+    <textarea id="msg-${uid}" name="message" rows="${compact ? 3 : 4}" maxlength="5000"></textarea>
+    <label for="file-${uid}">A photo or document, if you have one</label>
+    <input id="file-${uid}" type="file" name="photo" accept="image/*,application/pdf">
     <div><button class="btn" type="submit">Send to ${esc(OWNER)}</button> <span class="msg" data-out role="status"></span></div></form>`;
+}
+function wireContribForms(root = document) {
+  root.querySelectorAll("form.contrib").forEach(f => {
+    if (f._wired) return;
+    f._wired = true;
+    const box = f.querySelector("[data-voicebox]");
+    if (!box) return;
+    const btn = box.querySelector("[data-vtoggle]"), tmEl = box.querySelector("[data-vtime]");
+    const prev = box.querySelector("[data-vprev]"), aud = box.querySelector("[data-vaudio]"), clr = box.querySelector("[data-vclear]");
+    if (!btn) return;
+    btn.addEventListener("click", async () => {
+      if (ACTIVE_REC && ACTIVE_REC.form === f) {
+        stopActiveVoice();
+        return;
+      }
+      stopActiveVoice();
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        const mime = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"].find(m => MediaRecorder.isTypeSupported?.(m)) || "";
+        const rec = mime ? new MediaRecorder(stream, {mimeType: mime}) : new MediaRecorder(stream);
+        const chunks = [];
+        let secs = 0;
+        btn.classList.add("rec");
+        btn.querySelector("span").textContent = "Stop recording";
+        tmEl.hidden = false;
+        tmEl.textContent = "0:00";
+        const timer = setInterval(() => {
+          secs++;
+          tmEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+          if (secs >= 300) stopActiveVoice();
+        }, 1000);
+        ACTIVE_REC = {form: f, rec, stream, timer};
+        rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+        rec.onstop = () => {
+          btn.classList.remove("rec");
+          btn.querySelector("span").textContent = "Record again";
+          tmEl.hidden = true;
+          (stream.getTracks() || []).forEach(tr => tr.stop());
+          clearInterval(timer);
+          if (!chunks.length) return;
+          const actualType = (rec.mimeType || mime || "audio/webm").split(";")[0];
+          const ext = actualType.includes("mp4") || actualType.includes("aac") ? "m4a" : actualType.includes("ogg") ? "ogg" : "webm";
+          const blob = new Blob(chunks, {type: actualType});
+          f._voiceBlob = blob;
+          f._voiceName = `voice-memory.${ext}`;
+          if (aud) aud.src = URL.createObjectURL(blob);
+          if (prev) prev.hidden = false;
+        };
+        rec.start();
+      } catch (err) {
+        const out = $("[data-out]", f);
+        if (out) out.textContent = "Microphone access was not granted; you can type below or attach an audio file.";
+      }
+    });
+    clr?.addEventListener("click", () => {
+      f._voiceBlob = null;
+      f._voiceName = null;
+      if (aud) aud.removeAttribute("src");
+      if (prev) prev.hidden = true;
+      btn.querySelector("span").textContent = "Record a voice memory";
+    });
+  });
 }
 document.addEventListener("submit", async ev => {
   const f = ev.target.closest("form.contrib"); if (!f) return;
   ev.preventDefault();
+  if (ACTIVE_REC && ACTIVE_REC.form === f) stopActiveVoice();
   const out = $("[data-out]", f), btn = $("button[type=submit]", f), fd = new FormData(f);
   fd.append("person", f.dataset.person);
+  if (f.dataset.prompt) fd.append("prompt", f.dataset.prompt);
+  if (f._voiceBlob) fd.set("audio", f._voiceBlob, f._voiceName || "voice-memory.webm");
+  const msg = (fd.get("message") || "").toString().trim();
+  const hasAudio = (f._voiceBlob && f._voiceBlob.size > 0) || (fd.get("audio") && fd.get("audio").size > 0);
+  if (!msg && !hasAudio) { out.textContent = "Please write a note or record a voice memory first."; return; }
   const file = fd.get("photo");
   if (file && file.size > 15 * 1024 * 1024) { out.textContent = "That file is over 15 MB; please send a smaller one."; return; }
   btn.disabled = true; out.textContent = "Sending…";
   try {
     const r = await fetch("api/contribute", {method: "POST", body: fd});
     if (!r.ok) throw new Error((await r.text()) || r.status);
-    f.reset(); out.textContent = `Thank you. ${OWNER} has it.`;
+    f.reset();
+    f._voiceBlob = null;
+    const prev = f.querySelector("[data-vprev]");
+    if (prev) prev.hidden = true;
+    out.textContent = `Thank you! ${OWNER} now has your memory.`;
+    f.dispatchEvent(new CustomEvent("memory-sent", {bubbles: true}));
   } catch (e) { out.textContent = "That did not go through: " + e.message; }
   btn.disabled = false;
 });
@@ -2013,8 +2351,78 @@ function personStories(k) {
     (st.steps || []).some(s => String(s.person || "").replace(/^@|@$/g, "") === k)
   ).map(st => ({slug: st.slug, title: st.title, line: st.line || ""}));
 }
+let ALL_SERVICE_CACHE = null, ALL_SERVICE_P = null;
+function inferWarFromYear(y, tx = "") {
+  const t = String(tx || "");
+  if (/world war ii|\bwwii\b|15th air force|army air/i.test(t) || (y >= 1941 && y <= 1946)) return "World War II";
+  if (/world war i|\bwwi\b|a\.e\.f\./i.test(t) || (y >= 1917 && y <= 1919)) return "World War I";
+  if (/civil war|union|confed|c\.s\.a\./i.test(t) || (y >= 1861 && y <= 1865)) return "American Civil War";
+  if (/black hawk/i.test(t) || (y >= 1831 && y <= 1833)) return "Black Hawk War";
+  if (/1812/i.test(t) || (y >= 1812 && y <= 1815)) return "War of 1812";
+  if (/revolution|continental|militia/i.test(t) && (!y || (y >= 1774 && y <= 1785))) return "American Revolutionary War";
+  if (y >= 1774 && y <= 1784) return "American Revolutionary War";
+  if (y >= 1754 && y <= 1763) return "Seven Years' War";
+  return "Military service";
+}
+let ALL_SERVICE_D = null;
+function buildAllService() {
+  if (ALL_SERVICE_CACHE && ALL_SERVICE_P === P && ALL_SERVICE_D === D?.service) return ALL_SERVICE_CACHE;
+  ALL_SERVICE_P = P; ALL_SERVICE_D = D?.service;
+  const curated = [...(D?.service || [])];
+  const have = new Set(curated.map(s => s.person));
+  const auto = [];
+  for (const [k, p] of Object.entries(P || {})) {
+    if (!p || !p.n || p.lv || have.has(k)) continue;
+    const milEvs = (p.ev || []).filter(e => /^Military/i.test(e.t || ""));
+    if (!milEvs.length) continue;
+    const ys = milEvs.map(e => e.y).filter(Boolean);
+    const y0 = ys.length ? Math.min(...ys) : (p.by ? p.by + 22 : null);
+    const txAll = milEvs.map(e => e.tx || "").filter(Boolean).join("; ");
+    const war = inferWarFromYear(y0 || 0, txAll);
+    const stops = milEvs.map(e => {
+      const c = coords(e.pk);
+      const evLow = (e.ev || "").toLowerCase();
+      const sure = evLow.includes("direct") ? "record" : evLow.includes("index") ? "index" : evLow.includes("secondary") ? "secondary" : "lead";
+      return {
+        y: e.y || y0 || 0,
+        date: e.d || (y0 ? `about ${Math.floor(y0)}` : "Recorded"),
+        place: e.pl || "Recorded service",
+        lat: c ? c[0] : null,
+        lon: c ? c[1] : null,
+        text: e.tx || e.t || "Military service recorded in the family tree.",
+        src: (e.src && e.src[0]) ? e.src[0].split(",")[0] : "Family tree record",
+        sure,
+      };
+    });
+    if (!stops.some(s => s.lat != null)) {
+      const homePk = homeOf(k), hc = homePk ? coords(homePk) : null;
+      if (hc) {
+        stops.unshift({
+          y: p.by || y0 || 0,
+          date: p.by ? String(p.by) : "Home place",
+          place: PL[homePk]?.name || homePk,
+          lat: hc[0],
+          lon: hc[1],
+          text: `${p.n}'s recorded home region.`,
+          src: "Family tree vital / residence record",
+          sure: "index",
+        });
+      }
+    }
+    auto.push({
+      person: k,
+      war,
+      branch: /navy|mariner|sea/i.test(txAll) ? "Naval service" : /air force|aviation/i.test(txAll) ? "Air Forces" : "Military service",
+      unit: txAll || war,
+      summary: txAll ? `${p.n}: ${txAll}.` : `${p.n} has military service recorded during the ${war}.`,
+      stops,
+      auto: true,
+    });
+  }
+  return (ALL_SERVICE_CACHE = [...curated, ...auto]);
+}
 function serviceForSide(mode = SIDE, forceAll = false) {
-  const all = D?.service || [];
+  const all = buildAllService();
   if (!all.length) return {list: [], total: 0, filtered: false};
   if (forceAll) return {list: all, total: all.length, filtered: false};
   const tset = treeSetForRoots(activeRoots(mode));
@@ -2035,12 +2443,19 @@ function curiositiesForSide(mode = SIDE, forceAll = false) {
 function personCuriosities(k) {
   return (D?.curiosities || []).filter(c => (c.people || []).includes(k)).map(c => ({slug: c.slug, short: c.short || c.title, title: c.title}));
 }
+function storyReadMins(st) {
+  if (st._mins) return st._mins;
+  const txt = (st.steps || []).map(s => String(s.html || "").replace(/<[^>]+>/g, " ")).join(" ");
+  const words = txt.trim().split(/\s+/).filter(Boolean).length;
+  return (st._mins = Math.max(1, Math.round(words / 205)));
+}
 function storySwitchHtml(mode) {
-  const hasCu = (D?.curiosities || []).length > 0, hasSv = (D?.service || []).length > 0;
-  if (!hasCu && !hasSv) return "";
   const stCnt = storiesForSide(SIDE, ST.allSides).list.length;
   const cuCnt = curiositiesForSide(SIDE, CU.allSides).list.length;
   const svCnt = serviceForSide(SIDE, SV.allSides).list.length;
+  const hasCu = mode === "curiosities" || cuCnt > 0 || (!hasOwnBranchFilter() && (D?.curiosities || []).length > 0);
+  const hasSv = mode === "service" || svCnt > 0 || (!hasOwnBranchFilter() && buildAllService().length > 0);
+  if (!hasCu && !hasSv) return "";
   return `<div class="treeswitch storyswitch" role="group" aria-label="Stories view"><a href="#/stories" class="${mode === "stories" ? "on" : ""}">Branch chapters (${stCnt})</a>${hasCu ? `<a href="#/curiosities" class="${mode === "curiosities" ? "on" : ""}">Cabinet of curiosities (${cuCnt})</a>` : ""}${hasSv ? `<a href="#/service" class="${mode === "service" ? "on" : ""}">Military service (${svCnt})</a>` : ""}</div>`;
 }
 function cuKindIconSvg(kind) {
@@ -2063,12 +2478,20 @@ function cuEmblemSvg(emblem) {
 function showStories() {
   current = "stories"; stop();
   const {list, total, filtered} = storiesForSide(SIDE, ST.allSides);
-  const hasCu = (D.curiosities || []).length > 0;
+  const hasCu = curiositiesForSide(SIDE, CU.allSides).list.length > 0;
   const bsw = branchSwitchHtml(ST.allSides, storiesForSide);
-  const topBar = (hasCu || (D.service || []).length > 0 || bsw) ? `<div class="nbtopbar">${storySwitchHtml("stories")}${bsw}</div>` : "";
+  const sw = storySwitchHtml("stories");
+  const topBar = (sw || bsw) ? `<div class="nbtopbar">${sw}${bsw}</div>` : "";
+  let savedProg = {};
+  try { savedProg = JSON.parse(localStorage.getItem("fh_story_prog") || "{}") || {}; } catch (e) {}
   $("#view").innerHTML = `<div class="records">${topBar}<h1>Stories</h1><p class="sub">Chapters of the family's history, one for each branch. As you read down a chapter, the map follows along.${hasCu ? ` Or flip through <a href="#/curiosities">Cabinet of curiosities</a> for short one-minute scenes from the archives.` : ""}</p>
-    ${list.length ? `<div class="storylist">${list.map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="k">${esc(st.line ? "The " + st.line + " line" : "")}</div>
-      <h2>${esc(st.title)}</h2><p>${esc(st.subtitle)}</p></a>`).join("")}</div>`
+    ${list.length ? `<div class="storylist">${list.map(st => {
+      const mins = storyReadMins(st);
+      const atStep = savedProg[st.slug];
+      const progNote = atStep > 0 && atStep < (st.steps || []).length - 1 ? ` · In progress` : "";
+      return `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="storymeta"><span class="k">${esc(st.line ? "The " + st.line + " line" : "Family chapter")}</span><span class="readtime">${mins} min read${progNote}</span></div>
+      <h2>${esc(st.title)}</h2><p>${esc(st.subtitle)}</p></a>`;
+    }).join("")}</div>`
       : total ? `<div class="cuempty"><p>No narrative branch chapters have been written for ${esc(sideWhosePlain())} side yet.</p></div>` : "<p>No chapters yet.</p>"}
     ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="stallsides">Show all ${total} branch chapters across ${sideInfo() ? "both sides" : "the wider family"}</button></p>` : ""}</div>`;
   $("#stallsides")?.addEventListener("click", () => { expandToBothSides(ST, "allSides", storiesForSide); showStories(); });
@@ -2180,12 +2603,15 @@ function showCuriosities(slug) {
         <p class="cubody">${esc(c.text || "")}</p>
         ${c.context_note ? `<p class="cuctx">${esc(c.context_note)}</p>` : ""}
         ${imgs.length ? `<div class="grid nbimgs cuimgs">${imgs.map(recCard).join("")}</div>` : ""}
-        ${(c.links || []).length ? `<div class="nblinks culinks">${c.links.map(lk => {
-          const ext = /^https?:/i.test(lk.href || "");
-          return ext
-            ? `<a class="btn ghost nbsv" href="${esc(lk.href)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`
-            : `<a class="btn ghost nbsv" href="${esc(lk.href)}">${esc(lk.label)} &rsaquo;</a>`;
-        }).join("")}</div>` : ""}
+        <div class="nblinks culinks">
+          ${(c.links || []).map(lk => {
+            const ext = /^https?:/i.test(lk.href || "");
+            return ext
+              ? `<a class="btn ghost nbsv" href="${esc(lk.href)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`
+              : `<a class="btn ghost nbsv" href="${esc(lk.href)}">${esc(lk.label)} &rsaquo;</a>`;
+          }).join("")}
+          <button type="button" class="btn ghost nbsv" data-share="#/curiosities/${encodeURIComponent(c.slug)}" data-sharetitle="${esc(c.title)}" data-sharetext="${esc(c.title + (c.date ? " (" + c.date + ")" : ""))}">Share scene</button>
+        </div>
         ${c.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(c.src)}</p></details>` : ""}
       </article>`;
     }).join("");
@@ -2224,18 +2650,32 @@ function showCuriosities(slug) {
     setTimeout(() => document.querySelector(`.cucard[data-slug="${CSS.escape(slug)}"]`)?.scrollIntoView({behavior: "smooth", block: "center"}), 60);
   }
 }
-const S = {map: null, obs: null, layers: null, i: -1};
+const S = {map: null, obs: null, layers: null, i: -1, slug: null};
 function showStory(st) {
   endStory(); current = "story"; stop();
+  S.slug = st.slug;
   syncSideForSlug(
     storiesForSide("own").list.some(x => x.slug === st.slug),
     storiesForSide("spouse").list.some(x => x.slug === st.slug),
     ST, "allSides"
   );
-  const steps = st.steps, chapters = D.stories || [], at = chapters.indexOf(st), prevSt = chapters[at - 1], nextSt = chapters[at + 1];
+  const steps = st.steps, chapters = storiesForSide(SIDE, ST.allSides).list.length ? storiesForSide(SIDE, ST.allSides).list : (D.stories || []);
+  const at = chapters.indexOf(st), prevSt = at > 0 ? chapters[at - 1] : null, nextSt = at >= 0 ? chapters[at + 1] : null;
+  const mins = storyReadMins(st);
+  let resumeIdx = 0;
+  try {
+    const sp = JSON.parse(localStorage.getItem("fh_story_prog") || "{}") || {};
+    if (sp[st.slug] > 0 && sp[st.slug] < steps.length - 1) resumeIdx = sp[st.slug];
+  } catch (e) {}
+  const resumeStep = resumeIdx ? steps[resumeIdx] : null;
+  const resumeLabel = resumeStep ? [resumeStep.year ? Math.floor(resumeStep.year) : "", resumeStep.name || ""].filter(Boolean).join(" · ") || `Section ${resumeIdx + 1}` : "";
   $("#view").innerHTML = `<div class="story">
     <div class="storytext">
-      <header class="storyhead"><a href="#/stories" class="back">&lsaquo; All stories</a><h1>${esc(st.title)}</h1><p>${esc(st.subtitle)}</p></header>
+      <header class="storyhead"><a href="#/stories" class="back">&lsaquo; All stories</a>
+        <div class="storymeta" style="margin-top:8px">${st.line ? `<span class="k">The ${esc(st.line)} line</span>` : ""}<span class="readtime">${mins} min read</span></div>
+        <h1>${esc(st.title)}</h1><p>${esc(st.subtitle)}</p>
+        ${resumeIdx ? `<div class="resumebar"><span>Saved place: <b>${esc(resumeLabel)}</b></span><button type="button" class="btn ghost" id="stresume" style="min-height:36px;padding:4px 14px;font-size:.88rem">Continue where you left off &rsaquo;</button></div>` : ""}
+      </header>
       ${steps.map((x, i) => `<section class="step${x.kind === "note" ? " note" : ""}" data-i="${i}">
         ${x.kind === "step" ? `<div class="stepmeta">${x.year ? Math.floor(x.year) : ""}${x.name ? " · " + esc(x.name) : ""}</div>` : ""}
         ${x.html}
@@ -2251,9 +2691,11 @@ function showStory(st) {
   </div>`;
   viewRel($("#view"));
   window.scrollTo(0, 0);
+  $("#stresume")?.addEventListener("click", () => {
+    document.querySelector(`.step[data-i="${resumeIdx}"]`)?.scrollIntoView({behavior: "smooth", block: "start"});
+  });
   S.map = L.map("smap", {zoomControl: true, scrollWheelZoom: false});
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
-  baseTiles(S.map, dark);
+  baseTiles(S.map, isDarkTheme());
   S.layers = L.layerGroup().addTo(S.map);
   S.pts = steps.filter(x => x.lat != null);
   S.pts.forEach(x => L.circleMarker([x.lat, x.lon], {radius: 5, color: css(x.lon > -30 ? "--map-europe" : "--map-america"), weight: 2, fillColor: css("--surface"), fillOpacity: 1})
@@ -2274,6 +2716,14 @@ function showStory(st) {
 function storyStep(steps, i) {
   if (i === S.i) return;
   S.i = i;
+  if (S.slug) {
+    try {
+      const sp = JSON.parse(localStorage.getItem("fh_story_prog") || "{}") || {};
+      if (i >= steps.length - 1) delete sp[S.slug];
+      else if (i > 0) sp[S.slug] = i;
+      localStorage.setItem("fh_story_prog", JSON.stringify(sp));
+    } catch (e) {}
+  }
   document.querySelectorAll(".step").forEach(el => el.classList.toggle("on", +el.dataset.i === i));
   const x = steps[i];
   if (x.kind === "note" || x.lat == null) {
@@ -2308,7 +2758,7 @@ function sureLabel(s, sx) {
 }
 function showService(k) {
   endService(); current = "service"; stop();
-  const all = D.service || [];
+  const all = buildAllService();
   const rec = k && all.find(x => x.person === k);
   if (!rec) {
     const {list: sideList, total, filtered} = serviceForSide(SIDE, SV.allSides);
@@ -2348,8 +2798,7 @@ function showService(k) {
   </div>`;
   window.scrollTo(0, 0);
   SV.map = L.map("svmap", {zoomControl: true, scrollWheelZoom: false, worldCopyJump: false});
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
-  baseTiles(SV.map, dark);
+  baseTiles(SV.map, isDarkTheme());
   SV.layers = L.layerGroup().addTo(SV.map);
   // Unwrap longitudes so a Pacific crossing runs west across the ocean, not east across the world.
   const pts = [];
@@ -2387,7 +2836,7 @@ function showService(k) {
 }
 function svFocus(i, scroll) {
   SV.i = i;
-  const rec = (D.service || []).find(x => x.person === location.hash.split("/")[2]);
+  const rec = buildAllService().find(x => x.person === location.hash.split("/")[2]);
   document.querySelectorAll(".svstops li").forEach(li => li.classList.toggle("on", +li.dataset.i === i));
   const mk = SV.marks[i];
   if (mk) { SV.map.flyTo(mk.ll, Math.max(SV.map.getZoom(), 6), {duration: 1.2}); mk.m.openTooltip(); }
@@ -2987,8 +3436,7 @@ function showVoyages(slug) {
   </div>`;
 
   VY.map = L.map("vymap", {zoomControl: true, scrollWheelZoom: false});
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
-  baseTiles(VY.map, dark);
+  baseTiles(VY.map, isDarkTheme());
   VY.layers = L.layerGroup().addTo(VY.map);
   VY.focusLayer = L.layerGroup().addTo(VY.map);
 
@@ -4191,9 +4639,60 @@ function buildAlmanacData(mode = SIDE, includeLeads = false) {
   const wedPreChecked = Array(12).fill(0), wedPostChecked = Array(12).fill(0);
   const wedPreAll = Array(12).fill(0), wedPostAll = Array(12).fill(0);
 
+  const closeExtra = new Set();
+  if (ME.self) {
+    const si = sideInfo();
+    const addCloseRel = r => {
+      if (!r || !P?.[r]) return;
+      closeExtra.add(r);
+      if (!si || mode === "both") for (const sp of spousesOf(r)) closeExtra.add(sp);
+      for (const par of parentsOf(r)) {
+        closeExtra.add(par);
+        for (const sib of childrenOf(par)) {
+          if (sib === r) continue;
+          closeExtra.add(sib);
+          for (const sp of spousesOf(sib)) closeExtra.add(sp);
+          for (const nk of childrenOf(sib)) closeExtra.add(nk);
+        }
+      }
+      for (const ch of childrenOf(r)) {
+        closeExtra.add(ch);
+        for (const sp of spousesOf(ch)) closeExtra.add(sp);
+        for (const gc of childrenOf(ch)) closeExtra.add(gc);
+      }
+    };
+    for (const r of roots) addCloseRel(r);
+    if (mode === "both") for (const k of familyScope()) if (P?.[k]?.lv && known(k)) closeExtra.add(k);
+    for (const k of closeExtra) tree.add(k);
+  }
+  const famSet = new Set(fams);
+  for (const fid of Object.keys(F || {})) {
+    const fh = F[fid].h, fw = F[fid].w;
+    if ((fh && closeExtra.has(fh)) || (fw && closeExtra.has(fw))) famSet.add(fid);
+  }
+  fams = [...famSet];
+
   for (const k of tree) {
     const p = P?.[k];
-    if (!p || !p.n || p.lv) continue;
+    if (!p || !p.n) continue;
+    if (p.lv) {
+      if (!ME.self || !closeExtra.has(k)) continue;
+      for (const e of (p.ev || [])) {
+        if (e.t !== "Born") continue;
+        const dt = parseAlmDate(e.d);
+        if (!dt) continue;
+        const item = {
+          mon: dt.mon, day: dt.day, y: dt.y, exact: dt.exact,
+          cat: "birth", badge: "Family birthday", verb: "was born",
+          people: [k], pl: e.pl || "", ev: "", weak: false, age: null,
+          img: null, closeLiving: true,
+        };
+        if (dt.exact) exact.push(item);
+        else monthOnly.push(item);
+        break;
+      }
+      continue;
+    }
     const evs = p.ev || [];
     let bStrong = null, bAny = null, chrStrong = null, chrAny = null;
     for (const e of evs) {
@@ -4233,7 +4732,27 @@ function buildAlmanacData(mode = SIDE, includeLeads = false) {
     const fam = F?.[fid];
     if (!fam) continue;
     const h = fam.h, w = fam.w;
-    if ((h && (!known(h) || P[h].lv)) || (w && (!known(w) || P[w].lv))) continue;
+    if ((h && !known(h)) || (w && !known(w))) continue;
+    const anyLiving = (h && P[h]?.lv) || (w && P[w]?.lv);
+    if (anyLiving) {
+      if (!ME.self) continue;
+      const pair = [h, w].filter(x => x && known(x));
+      if (pair.length < 2 || !pair.every(x => closeExtra.has(x) || !P[x]?.lv)) continue;
+      for (const e of (fam.ev || [])) {
+        if (e.t !== "Married") continue;
+        const dt = parseAlmDate(e.d);
+        if (!dt) continue;
+        const item = {
+          mon: dt.mon, day: dt.day, y: dt.y, exact: dt.exact,
+          cat: "marriage", badge: "Anniversary", verb: "were married",
+          people: pair, pl: e.pl || "", ev: "", weak: false, age: null,
+          img: null, closeLiving: true,
+        };
+        if (dt.exact) exact.push(item);
+        else monthOnly.push(item);
+      }
+      continue;
+    }
     const pair = [h, w].filter(x => x && known(x) && !P[x].lv);
     if (!pair.length) continue;
     for (const e of (fam.ev || [])) {
@@ -4262,8 +4781,8 @@ function buildAlmanacData(mode = SIDE, includeLeads = false) {
     }
   }
 
-  exact.sort((a, b) => (a.mon - b.mon) || (a.day - b.day) || (a.y - b.y));
-  monthOnly.sort((a, b) => (a.mon - b.mon) || (a.y - b.y));
+  exact.sort((a, b) => (a.mon - b.mon) || (a.day - b.day) || ((b.closeLiving ? 1 : 0) - (a.closeLiving ? 1 : 0)) || (a.y - b.y));
+  monthOnly.sort((a, b) => (a.mon - b.mon) || ((b.closeLiving ? 1 : 0) - (a.closeLiving ? 1 : 0)) || (a.y - b.y));
 
   const sumArr = arr => arr.reduce((x, y) => x + y, 0);
   const useAllWed = sumArr(wedPreChecked) + sumArr(wedPostChecked) < 12 && sumArr(wedPreAll) + sumArr(wedPostAll) >= sumArr(wedPreChecked) + sumArr(wedPostChecked);
@@ -4488,13 +5007,13 @@ function showAlmanac(opts = {}) {
     const rel = x.people.length === 1 ? relLabel(x.people[0]) : (relLabel(x.people[0]) || relLabel(x.people[1]));
     const hedge = x.weak ? "reportedly " : "";
     const ageNote = x.age !== null && x.age > 0 ? ` (aged about ${x.age})` : "";
-    const ago = curYear >= x.y ? `${curYear - x.y} ${curYear - x.y === 1 ? "year" : "years"} ago` : "";
+    const ago = curYear > x.y ? `${curYear - x.y} ${curYear - x.y === 1 ? "year" : "years"} ago` : curYear === x.y ? "this year" : "";
     const evLab = evLabel(x.ev);
     const thumb = x.img && IMG[x.img] ? `<button type="button" class="tmrecbtn almthumb" data-img="${esc(x.img)}"><img loading="lazy" src="${esc(IMG[x.img].th)}" alt=""><span>View scan</span></button>` : "";
     return `<li class="almrow cat-${x.cat}">
       <div class="almyrcol"><span class="almyr">${x.y}</span>${ago ? `<span class="almago">${esc(ago)}</span>` : ""}</div>
       <div class="almbody">
-        <div class="almhead"><span class="almbadge cat-${x.cat}">${esc(x.badge)}</span>${rel ? `<span class="almrel">${esc(rel)}</span>` : ""}${evLab ? evBadge(evLab) : ""}</div>
+        <div class="almhead"><span class="almbadge cat-${x.cat}${x.closeLiving ? " almclose" : ""}">${esc(x.badge)}</span>${rel ? `<span class="almrel">${esc(rel)}</span>` : ""}${evLab ? evBadge(evLab) : ""}</div>
         <div class="almwhat">${whoHtml} ${hedge}${esc(x.verb)}${esc(ageNote)}.</div>
         ${x.pl ? `<div class="almwhere">${esc(x.pl)}</div>` : ""}
         ${thumb}
@@ -4536,7 +5055,7 @@ function showAlmanac(opts = {}) {
   $("#view").innerHTML = `<div class="numbers almanac">
     <div class="lwbar">${lifeWorkSwitchHtml("almanac")}${sideSwitchHtml()}</div>
     <h1>Family almanac</h1>
-    <p class="sub">All 12 months of ${whose} family history (${filtered.length.toLocaleString()} dated ${filtered.length === 1 ? "event" : "events"} across ${daysCovered} of 366 calendar days). Check your own birthday or anniversary, or tap any day below. Living relatives are left out.</p>
+    <p class="sub">All 12 months of ${whose} family history (${filtered.length.toLocaleString()} dated ${filtered.length === 1 ? "event" : "events"} across ${daysCovered} of 366 calendar days). Check your own birthday or anniversary, or tap any day below. ${ME.self ? "Includes close-family birthdays and anniversaries visible to you." : "Living relatives are shown only to signed-in close family."}</p>
     <section class="chart almpicker">
       <div class="almdialrow">
         <div class="almdial">
@@ -6935,7 +7454,7 @@ function showYears(opts = {}) {
 
 // ---------- records & signatures ("In their own hand") ----------
 const REC = {group: "", q: "", n: 24, all: false, lensOnly: false, list: []};
-const REC_GROUPS = ["Births and baptisms", "Marriages", "Deaths and burials", "Censuses", "Arrivals and citizenship", "Military", "Other records"];
+const REC_GROUPS = ["Family photographs", "Births and baptisms", "Marriages", "Deaths and burials", "Censuses", "Arrivals and citizenship", "Military", "Wills and estates", "Land and court records", "Other records"];
 const SG = {kind: "", order: "chrono", q: "", scanOnly: false, allSides: false, spot: ""};
 const SG_KINDS = {
   french: {id: "french", label: "French script & paraphes", short: "French & paraphe", color: "#5c4b8a"},
@@ -6969,10 +7488,12 @@ function personSignatures(k) {
   return (D?.signatures || []).filter(s => (s.people || []).includes(k));
 }
 function recordSwitchHtml(mode, docCount) {
-  if (!(D?.signatures || []).length) return "";
   const sgCnt = signaturesForSide(SIDE, SG.allSides).list.length;
+  const hasSg = mode === "signatures" || sgCnt > 0 || (!hasOwnBranchFilter() && (D?.signatures || []).length > 0);
+  const hasMem = !!ME.email || mode === "memories";
+  if (!hasSg && !hasMem) return "";
   const rcCnt = docCount != null ? docCount : recordsForSide(SIDE, REC.all).list.length;
-  return `<div class="treeswitch recswitch" role="group" aria-label="Records view"><a href="#/records" class="${mode === "records" ? "on" : ""}">Original documents (${rcCnt})</a><a href="#/signatures" class="${mode === "signatures" ? "on" : ""}">In their own hand (${sgCnt})</a></div>`;
+  return `<div class="treeswitch recswitch" role="group" aria-label="Records view"><a href="#/records" class="${mode === "records" ? "on" : ""}">Original documents (${rcCnt})</a>${hasSg ? `<a href="#/signatures" class="${mode === "signatures" ? "on" : ""}">In their own hand (${sgCnt})</a>` : ""}${hasMem ? `<a href="#/memories" class="${mode === "memories" ? "on" : ""}">Share memories</a>` : ""}</div>`;
 }
 function sigSpecimenHtml(s, compact = false) {
   const imgKey = s.file && FILEKEY[s.file];
@@ -7201,10 +7722,11 @@ function showRecords() {
   const lensCount = all.filter(k => IMG[k].lens).length;
   if (REC.lensOnly && !lensCount) REC.lensOnly = false;
   if (REC.group && !count(REC.group)) REC.group = "";
-  const hasSg = (D.signatures || []).length > 0;
+  const hasSgHere = signaturesForSide(SIDE, false).list.length > 0;
+  const rsw = recordSwitchHtml("records", all.length);
   const bsw = branchSwitchHtml(REC.all, recordsForSide);
-  const topBar = (hasSg || bsw) ? `<div class="nbtopbar">${recordSwitchHtml("records", all.length)}${bsw}</div>` : "";
-  $("#view").innerHTML = `<div class="records">${topBar}<h1>Records</h1><p class="sub">${all.length} ${all.length === 1 ? "image" : "images"} of original records, oldest first. Tap one to look at it closely${lensCount ? `, or use the Magic Lens on ${lensCount} deciphered ${lensCount === 1 ? "manuscript" : "manuscripts"} to read the original handwriting side by side with plain English` : ""}.${hasSg ? ` Explore <a href="#/signatures">In their own hand</a> to compare signatures, house marks, and scripts across generations.` : ""}</p>
+  const topBar = (rsw || bsw) ? `<div class="nbtopbar">${rsw}${bsw}</div>` : "";
+  $("#view").innerHTML = `<div class="records">${topBar}<h1>Records</h1><p class="sub">${all.length} ${all.length === 1 ? "image" : "images"} of original records and photographs, oldest first. Tap one to look at it closely${lensCount ? `, or use the Magic Lens on ${lensCount} deciphered ${lensCount === 1 ? "manuscript" : "manuscripts"} to read the original handwriting side by side with plain English` : ""}.${hasSgHere ? ` Explore <a href="#/signatures">In their own hand</a> to compare signatures, house marks, and scripts across generations.` : ""}</p>
     ${all.length ? `<div class="chips" role="group" aria-label="Kind of record"><button type="button" data-g="">All (${all.length})</button>${REC_GROUPS.filter(count).map(g => `<button type="button" data-g="${g}">${g} (${count(g)})</button>`).join("")}${lensCount ? `<button type="button" data-lensonly="1" aria-pressed="${REC.lensOnly}">Deciphered manuscripts (${lensCount})</button>` : ""}${(sideFiltered || (REC.all && !sideInfo() && hasOwnBranchFilter())) ? `<button type="button" data-all="1" aria-pressed="${REC.all}">Show all branches (${everyCount})</button>` : ""}</div>
     <input id="rq" type="search" placeholder="Search by name, place or year" aria-label="Search the records" value="${esc(REC.q)}">
     <p class="hint" id="rcount" role="status"></p>
@@ -7242,6 +7764,200 @@ function showRecords() {
     REC.group = REC.group === b.dataset.g ? "" : b.dataset.g; REC.n = 24; draw();
   });
   $("#rmore").addEventListener("click", () => { REC.n += 48; draw(); });
+}
+
+// ---------- guided memory prompts (#/memories): personalized questions & 1-tap voice recording ----------
+const MEM = {filter: "all", openId: "", photoMode: false, answered: new Set()};
+
+function memShortPlace(raw) {
+  if (!raw) return "";
+  const parts = String(raw).split(",").map(s => s.trim()).filter(Boolean);
+  if (parts.length && /^(USA|United States|British America)$/i.test(parts[parts.length - 1])) parts.pop();
+  return parts.slice(0, 2).join(", ");
+}
+
+function buildMemoryPrompts(focusPid = null) {
+  const roots = activeRoots(SIDE).filter(r => r && P?.[r]);
+  if (!roots.length && ME.anchor && P?.[ME.anchor]) roots.push(ME.anchor);
+  const candidates = [];
+  const seen = new Set();
+  const pushCand = (k, bucket, rank) => {
+    if (!k || seen.has(k) || !known(k)) return;
+    seen.add(k);
+    candidates.push({k, bucket, rank});
+  };
+  if (focusPid && known(focusPid)) pushCand(focusPid, "close", -1);
+  for (const r of roots) {
+    pushCand(r, "close", 1);
+    for (const sp of spousesOf(r)) pushCand(sp, "close", 2);
+    for (const sib of siblingsOf(r)) pushCand(sib, "close", 4);
+    const anc = upMap(r);
+    const orderedAnc = Object.entries(anc).sort((a, b) => a[1] - b[1] || (P[b[0]]?.by || 0) - (P[a[0]]?.by || 0));
+    for (const [ak, d] of orderedAnc) {
+      if (d === 0) continue;
+      if (d <= 2) {
+        pushCand(ak, "close", d === 1 ? 0 : 2);
+        for (const au of siblingsOf(ak)) pushCand(au, "aunts", d === 1 ? 3 : 5);
+      } else if (d === 3) {
+        pushCand(ak, "aunts", 6);
+      }
+    }
+  }
+  candidates.sort((a, b) => a.rank - b.rank || (P[b.k]?.by || 0) - (P[a.k]?.by || 0));
+
+  const out = [];
+  for (const c of candidates.slice(0, 20)) {
+    const k = c.k, p = P[k];
+    const first = firstName(k);
+    const subj = word(p.sx, "he", "she", "they"), poss = word(p.sx, "his", "her", "their");
+    const evs = p.ev || [];
+    const milEv = evs.find(e => /^Military/i.test(e.t || ""));
+    const occEv = evs.find(e => e.t === "Occupation" && e.tx);
+    const liveEv = [...evs].reverse().find(e => (e.t === "Lived" || e.t === "Born") && e.pl);
+    const place = memShortPlace(liveEv?.pl || occEv?.pl || "");
+    const needsPhoto = !portraitInfoOf(k);
+    let question = "";
+    if (k === ME.anchor && viewYou()) {
+      question = `What is a favorite childhood memory, hometown address, or family tradition you want the next generation to hear in your own words?`;
+    } else if (milEv) {
+      const unit = milEv.tx ? ` (${milEv.tx})` : "";
+      question = `Records show ${first}'s wartime service${unit}. Did ${subj} ever talk about ${poss} years in uniform, or keep letters, medals, or snapshots from that time?`;
+    } else if (occEv && place) {
+      question = `${first} worked as ${/^[aeiou]/i.test(occEv.tx) ? "an" : "a"} ${occEv.tx.toLowerCase()} in ${place}. What do you remember or what were you told about ${poss} daily life, personality, or home there?`;
+    } else if (occEv) {
+      question = `Records describe ${first}'s work as ${occEv.tx.toLowerCase()}. What stories, skills, or habits do you associate with ${word(p.sx, "him", "her", "them")}?`;
+    } else if (place) {
+      question = `${first} lived in ${place}${liveEv?.d ? ` (${liveEv.d})` : ""}. What details of ${poss} house, Sunday gatherings, voice, or sayings come to mind?`;
+    } else {
+      question = `What stories, personality traits, or family sayings were handed down about ${first}?`;
+    }
+    const photoQuestion = `We do not have a portrait of ${p.n} on the website yet. Do you have a photograph, wedding picture, or snapshot in an album you could photograph with your phone?`;
+    out.push({
+      id: `mem-${k}`,
+      k,
+      bucket: c.bucket,
+      needsPhoto,
+      question,
+      photoQuestion,
+      sharedCount: (D?.memories?.[k] || []).length,
+    });
+  }
+  return out;
+}
+
+function showMemories(focusPid = null) {
+  current = "memories"; stop();
+  stopActiveVoice();
+  if (focusPid && known(focusPid)) {
+    syncSideFromPerson(focusPid);
+    MEM.openId = `mem-${focusPid}`;
+    MEM.filter = "all";
+    MEM.photoMode = false;
+  }
+  const rsw = recordSwitchHtml("memories");
+  const ssw = sideSwitchHtml();
+  const topBar = (rsw || ssw) ? `<div class="nbtopbar">${rsw}${ssw}</div>` : "";
+  if (!ME.email) {
+    $("#view").innerHTML = `<div class="records memview">${topBar}
+      <h1>Questions only you can answer</h1>
+      <p class="sub">Census sheets and parish registers give us dates and addresses, but only family members remember how someone laughed, what their kitchen smelled like, or which photograph in a shoebox shows their face.</p>
+      <div class="cuempty"><p>Sign in to record a voice memory with one tap, write down a family story, or upload a photograph from your phone or computer.</p>
+        <p style="margin-top:12px"><a class="btn" href="signin">Sign in to share memories</a></p></div>
+    </div>`;
+    return;
+  }
+
+  const prompts = buildMemoryPrompts(focusPid);
+  const countClose = prompts.filter(x => x.bucket === "close").length;
+  const countAunts = prompts.filter(x => x.bucket === "aunts").length;
+  const countPhotos = prompts.filter(x => x.needsPhoto).length;
+  if (MEM.filter === "close" && !countClose) MEM.filter = "all";
+  if (MEM.filter === "aunts" && !countAunts) MEM.filter = "all";
+  if (MEM.filter === "photos" && !countPhotos) MEM.filter = "all";
+
+  const vis = prompts.filter(x => {
+    if (MEM.filter === "close") return x.bucket === "close";
+    if (MEM.filter === "aunts") return x.bucket === "aunts";
+    if (MEM.filter === "photos") return x.needsPhoto;
+    return true;
+  });
+
+  $("#view").innerHTML = `<div class="records memview">${topBar}
+    <h1>Questions only you can answer</h1>
+    <p class="sub">Archives tell us where our family lived and worked, not what they sounded like or the stories told around the table. Pick any question below and press <b>Record a voice memory</b> to talk for a minute or two, or type a note and attach a photo. Everything goes privately to ${esc(OWNER)}.</p>
+
+    <div class="cucontrols memcontrols">
+      <div class="chips" role="group" aria-label="Filter memory prompts">
+        <button type="button" data-memf="all" aria-pressed="${String(MEM.filter === "all")}">All prompts (${prompts.length})</button>
+        ${countClose ? `<button type="button" data-memf="close" aria-pressed="${String(MEM.filter === "close")}">Parents &amp; grandparents (${countClose})</button>` : ""}
+        ${countAunts ? `<button type="button" data-memf="aunts" aria-pressed="${String(MEM.filter === "aunts")}">Aunts, uncles &amp; greats (${countAunts})</button>` : ""}
+        ${countPhotos ? `<button type="button" data-memf="photos" aria-pressed="${String(MEM.filter === "photos")}">Photos we are looking for (${countPhotos})</button>` : ""}
+      </div>
+      <div class="search" style="margin-top:10px;max-width:420px">
+        <label for="mempick" class="hint" style="display:block;margin-bottom:4px">Or jump to anyone else in the family:</label>
+        <input id="mempick" type="search" autocomplete="off" placeholder="Type a relative's name..." style="width:100%;min-height:var(--tap);padding:8px 12px;border:1px solid var(--muted);border-radius:10px;background:var(--surface);color:var(--ink)">
+        <div class="qres" id="mempickres" role="listbox"></div>
+      </div>
+    </div>
+
+    <div class="memgrid" id="memgrid">${vis.map(item => {
+      const p = P[item.k], rel = relLabel(item.k), po = portraitInfoOf(item.k);
+      const isOpen = MEM.openId === item.id;
+      const usePhotoQ = MEM.filter === "photos" || (isOpen && MEM.photoMode && item.needsPhoto);
+      const activeQ = usePhotoQ ? item.photoQuestion : item.question;
+      const done = MEM.answered.has(item.id);
+      return `<article class="memcard${isOpen ? " open" : ""}" data-memid="${esc(item.id)}" data-k="${esc(item.k)}">
+        <div class="memtop">
+          ${po ? `<img class="cardpic" loading="lazy" src="${esc(po.im.th)}" alt="" style="object-position:${esc(po.pos)}">` : ""}
+          <div class="memmeta">
+            ${rel ? `<span class="rel">${esc(rel)}</span>` : ""}
+            <h2><a href="#/p/${item.k}">${esc(p.n)}</a></h2>
+            <div class="dates" style="font-size:.88rem">${esc(yearsOf(item.k))}${item.sharedCount ? ` · ${item.sharedCount} family ${item.sharedCount === 1 ? "memory" : "memories"} shared` : ""}</div>
+          </div>
+        </div>
+        <p class="memq">${esc(activeQ)}</p>
+        ${done && !isOpen ? `<div class="memdone">Thank you. Your memory was sent to ${esc(OWNER)}.</div>` : ""}
+        ${isOpen
+          ? `<div>${contribForm(item.k, activeQ, true)}<p style="margin:8px 0 0"><button type="button" class="btn ghost" data-memclose="${esc(item.id)}" style="min-height:38px;padding:4px 14px;font-size:.88rem">Close</button></p></div>`
+          : `<div class="memactions">
+              <button type="button" class="btn" data-memopen="${esc(item.id)}" data-photo="0">${done ? "Add another memory" : "Record voice or write answer"}</button>
+              ${item.needsPhoto && MEM.filter !== "photos" ? `<button type="button" class="btn ghost" data-memopen="${esc(item.id)}" data-photo="1">Share a photo</button>` : ""}
+            </div>`}
+      </article>`;
+    }).join("") || `<div class="cuempty"><p>Use the search box above to pick any relative and record a story or upload a photo.</p></div>`}</div>
+  </div>`;
+
+  const viewEl = $("#view");
+  wireContribForms(viewEl);
+  attachSearch($("#mempick"), $("#mempickres"), k => { location.hash = `#/memories/${k}`; }, {peopleOnly: true});
+
+  viewEl.querySelectorAll("[data-memf]").forEach(b => b.addEventListener("click", () => {
+    MEM.filter = b.dataset.memf;
+    MEM.openId = "";
+    MEM.photoMode = false;
+    showMemories(null);
+  }));
+  viewEl.querySelectorAll("[data-memopen]").forEach(b => b.addEventListener("click", () => {
+    MEM.openId = b.dataset.memopen;
+    MEM.photoMode = b.dataset.photo === "1";
+    const sc = window.scrollY;
+    showMemories(null);
+    const card = document.querySelector(`.memcard[data-memid="${CSS.escape(MEM.openId)}"]`);
+    if (card) card.scrollIntoView({behavior: "smooth", block: "nearest"});
+    else window.scrollTo(0, sc);
+  }));
+  viewEl.querySelectorAll("[data-memclose]").forEach(b => b.addEventListener("click", () => {
+    stopActiveVoice();
+    MEM.openId = "";
+    MEM.photoMode = false;
+    const sc = window.scrollY;
+    showMemories(null);
+    window.scrollTo(0, sc);
+  }));
+  viewEl.querySelectorAll("form.contrib").forEach(f => f.addEventListener("memory-sent", () => {
+    const card = f.closest(".memcard");
+    if (card?.dataset?.memid) MEM.answered.add(card.dataset.memid);
+  }));
 }
 
 // ---------- record viewer: opening a record adds a history entry, so the Back button closes it ----------
@@ -7443,7 +8159,7 @@ function openImage(key, keepHistory) {
 
   const lbimg = $(".lbimg", lb), imgbox = $(".imgbox", lb), img = $(".imgbox img", lb), loupe = $("#lbloupe", lb), loupeCap = $("#lbloupecap", lb);
   const MAG = 2.6;
-  const moveLoupeAt = (fx, fy) => {
+  const moveLoupeAt = (fx, fy, liftY = 0) => {
     if (!LB.loupe || !loupe) return;
     loupe.hidden = false;
     const LW = loupe.offsetWidth || 248, LH = loupe.offsetHeight || 144;
@@ -7453,7 +8169,8 @@ function openImage(key, keepHistory) {
     fy = Math.max(0, Math.min(1, fy));
     const px = iRect.left + fx * iRect.width, py = iRect.top + fy * iRect.height;
     const left = Math.max(8, Math.min(sRect.width - LW - 8, (px - sRect.left) - LW / 2));
-    const top = Math.max(8, Math.min(imgbox.clientHeight - LH - 8, (py - sRect.top) - LH / 2));
+    const rawTop = (py - sRect.top) - LH / 2 - liftY;
+    const top = Math.max(8, Math.min(imgbox.clientHeight - LH - 8, rawTop));
     const bgW = Math.round(iRect.width * MAG), bgH = Math.round(iRect.height * MAG);
     loupe.style.left = Math.round(left) + "px";
     loupe.style.top = Math.round(top) + "px";
@@ -7461,18 +8178,20 @@ function openImage(key, keepHistory) {
     loupe.style.backgroundSize = `${bgW}px ${bgH}px`;
     loupe.style.backgroundPosition = `${Math.round(LW / 2 - fx * bgW)}px ${Math.round(LH / 2 - fy * bgH)}px`;
     loupe.classList.toggle("pinned", !!LB.pin);
-    if (loupeCap) loupeCap.textContent = LB.pin ? "Pinned · click scan to move" : "2.6× Magic Lens · click to pin";
+    if (loupeCap) loupeCap.textContent = LB.pin ? "Pinned · tap scan to move" : "2.6× Magic Lens · tap to pin";
   };
   LB.recenterLoupe = () => { if (LB.loupe) moveLoupeAt(LB.pin ? LB.pin[0] : 0.5, LB.pin ? LB.pin[1] : 0.42); };
-  const updateLoupeFromEvent = (clientX, clientY) => {
-    const iRect = img.getBoundingClientRect();
+  const updateLoupeFromEvent = (clientX, clientY, isTouch = false) => {
+    const iRect = img.getBoundingClientRect(), sRect = lbimg.getBoundingClientRect();
     if (!iRect.width || !iRect.height) return null;
     const fx = (clientX - iRect.left) / iRect.width, fy = (clientY - iRect.top) / iRect.height;
     if (fx < -0.04 || fx > 1.04 || fy < -0.04 || fy > 1.04) {
       if (!LB.pin && loupe) loupe.hidden = true;
       return null;
     }
-    moveLoupeAt(fx, fy);
+    const LH = loupe?.offsetHeight || 144;
+    const liftY = !isTouch ? 0 : ((clientY - sRect.top) > LH + 36 ? (LH / 2 + 32) : -(LH / 2 + 32));
+    moveLoupeAt(fx, fy, liftY);
     return [Math.max(0, Math.min(1, fx)), Math.max(0, Math.min(1, fy))];
   };
   if (LB.loupe) setTimeout(() => moveLoupeAt(0.5, 0.42), 30);
@@ -7500,7 +8219,7 @@ function openImage(key, keepHistory) {
     if (!LB.loupe || ev.touches.length !== 1) return;
     ev.preventDefault();
     LB.pin = null;
-    updateLoupeFromEvent(ev.touches[0].clientX, ev.touches[0].clientY);
+    updateLoupeFromEvent(ev.touches[0].clientX, ev.touches[0].clientY, true);
   }, {passive: false});
   const endPan = () => { if (down) { down = null; imgbox.classList.remove("dragging"); } };
   imgbox.addEventListener("pointerup", endPan);
@@ -7597,16 +8316,29 @@ function onThisDay() {
   const weak = e => /lead|possible|not recorded|conflict/i.test((e.ev || "").slice(0, 70));
   const verb = {Born: "was born", Died: "died", Christened: "was baptized", Baptized: "was baptized", Buried: "was buried"};
   const all = [];
-  const add = (e, text, k) => { const m = /^(\d{1,2}) ([A-Z][a-z]{2}) (\d{4})$/.exec(e.d || ""); if (m && !weak(e)) all.push({day: +m[1], mon: MON.indexOf(m[2]), y: +m[3], text, k, pl: e.pl}); };
-  for (const k in P) { const p = P[k]; if (!scope.has(k) || !p.n || p.lv) continue; (p.ev || []).forEach(e => verb[e.t] && add(e, `${p.n} ${verb[e.t]}`, k)); }
+  const add = (e, text, k, living = false) => {
+    const m = /^(\d{1,2}) ([A-Z][a-z]{2}) (\d{4})$/.exec(e.d || "");
+    if (m && (living || !weak(e))) all.push({day: +m[1], mon: MON.indexOf(m[2]), y: +m[3], text, k, pl: living ? "" : e.pl, living});
+  };
+  for (const k in P) {
+    const p = P[k];
+    if (!scope.has(k) || !p.n) continue;
+    if (p.lv) {
+      (p.ev || []).forEach(e => e.t === "Born" && add(e, `${p.n}'s birthday`, k, true));
+    } else {
+      (p.ev || []).forEach(e => verb[e.t] && add(e, `${p.n} ${verb[e.t]}`, k, false));
+    }
+  }
   for (const f in F) {
-    const fam = F[f]; if ((!scope.has(fam.h) && !scope.has(fam.w)) || !known(fam.h) || !known(fam.w) || P[fam.h].lv || P[fam.w].lv) continue;
-    (fam.ev || []).forEach(e => e.t === "Married" && add(e, `${P[fam.h].n} and ${P[fam.w].n} were married`, fam.h));
+    const fam = F[f];
+    if ((!scope.has(fam.h) && !scope.has(fam.w)) || !known(fam.h) || !known(fam.w)) continue;
+    const lv = !!(P[fam.h].lv || P[fam.w].lv);
+    (fam.ev || []).forEach(e => e.t === "Married" && add(e, lv ? `${P[fam.h].n} and ${P[fam.w].n}'s wedding anniversary` : `${P[fam.h].n} and ${P[fam.w].n} were married`, fam.h, lv));
   }
   const now = new Date();
   for (let off = 0; off < 7; off++) {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
-    const hits = all.filter(x => x.mon === d.getMonth() && x.day === d.getDate()).sort((a, b) => a.y - b.y);
+    const hits = all.filter(x => x.mon === d.getMonth() && x.day === d.getDate()).sort((a, b) => ((b.living ? 1 : 0) - (a.living ? 1 : 0)) || (a.y - b.y));
     if (hits.length) return {off, d, hits: hits.slice(0, 6), year: d.getFullYear()};
   }
   return null;
@@ -7629,7 +8361,7 @@ function showHome() {
     ? ((IMG[i].people || []).length > 0 && IMG[i].people.some(k => scope.has(k)))
     : (!(IMG[i].people || []).length || IMG[i].people.some(k => scope.has(k)))).length;
   const close = [...new Set([me, ...spousesOf(me), ...parentsOf(me), ...parentsOf(me).flatMap(parentsOf)])].filter(known);
-  const big = k => `<a class="card" href="#/p/${k}"><div class="k">${esc(relLabel(k))}</div><div class="nm">${esc(P[k].n)}</div><div class="yr">${esc(yearsOf(k))}</div></a>`;
+  const big = k => personCardHtml(k, relLabel(k));
   const founderYr = k => P[k]?.by ? (P[k].bq || "") + P[k].by : P[k]?.est ? "about " + P[k].est : (effBirthYear(k) ? "about " + effBirthYear(k) : "");
   const lines = myLines("own").slice(0, 8).map(l => {
     const fy = founderYr(l.founder);
@@ -7638,62 +8370,82 @@ function showHome() {
   const ownAnc = upMapC(me), ownLineNames = new Set(linesForRoots([me]).map(l => l.sn));
   const scopeLineNames = new Set([...linesForRoots(hhSeeds.length ? hhSeeds : [me]).map(l => l.sn), ...[...scope].map(k => P?.[k]?.sn).filter(Boolean)]);
   const scopeStories = stories.filter(st => {
-    const pids = (st.steps || []).map(x => x.person).filter(Boolean);
+    const pids = [...(st.people || []).map(x => String(x).replace(/^@|@$/g, "")), ...(st.steps || []).map(x => x.person)].filter(Boolean);
     if (pids.length) return pids.some(p => scope.has(p));
     return !st.line || scopeLineNames.has(st.line);
   });
   const shownStories = (!ownFilter && !scopeStories.length) ? stories : scopeStories;
   const storyRank = st => {
-    if ((st.line && ownLineNames.has(st.line)) || (st.steps || []).some(x => x.person && x.person in ownAnc)) return 0;
-    if ((st.steps || []).some(x => x.person && scope.has(x.person))) return 1;
+    if ((st.line && ownLineNames.has(st.line)) || (st.steps || []).some(x => x.person && x.person in ownAnc) || (st.people || []).some(x => String(x).replace(/^@|@$/g, "") in ownAnc)) return 0;
+    if ((st.steps || []).some(x => x.person && scope.has(x.person)) || (st.people || []).some(x => scope.has(String(x).replace(/^@|@$/g, "")))) return 1;
     return 2;
   };
   const topStories = [...shownStories].sort((a, b) => storyRank(a) - storyRank(b)).slice(0, 3);
   const cuAll = (D.curiosities || []).length, cuOwn = ownFilter ? (D.curiosities || []).filter(c => (c.people || []).some(p => scope.has(p))).length : cuAll;
   const plAll = (D.plats || []).length, plOwn = ownFilter ? (D.plats || []).filter(pl => platPeopleIds(pl).some(p => scope.has(p))).length : plAll;
   const nbAll = (D.neighborhoods || []).length, nbOwn = ownFilter ? (D.neighborhoods || []).filter(nb => (nb.stops || []).some(s => (s.people || []).some(p => scope.has(p)))).length : nbAll;
-  const svAll = (D.service || []).length, svOwn = ownFilter ? (D.service || []).filter(s => s.person && scope.has(s.person)).length : svAll;
+  const vlAll = (D.villages || []).length, vlOwn = ownFilter ? (D.villages || []).filter(vl => clusterPeopleIds(vl).some(p => scope.has(p))).length : vlAll;
+  const allSv = buildAllService(), svAll = allSv.length, svOwn = ownFilter ? allSv.filter(s => s.person && scope.has(s.person)).length : svAll;
+  const allVy = buildAllVoyages(), vyAll = allVy.length, vyOwn = ownFilter ? allVy.filter(v => (v.people || []).some(p => scope.has(p))).length : vyAll;
   const sgAll = (D.signatures || []).length, sgOwn = ownFilter ? (D.signatures || []).filter(s => (s.people || []).some(p => scope.has(p))).length : sgAll;
   const withParts = [];
   if (shownStories.length) withParts.push(`${shownStories.length} ${shownStories.length === 1 ? "story" : "stories"}`);
   if (recCount) withParts.push(`${recCount} original ${recCount === 1 ? "record" : "records"}`);
   const day = onThisDay();
   const hello = ME.name ? `Welcome, ${esc(ME.name.split(" ")[0])}` : "Welcome";
+  const myAge = linked && P[me]?.by ? Math.max(1, Math.min(100, new Date().getFullYear() - P[me].by)) : null;
+
+  const allTiles = [
+    {id: "years", own: true, href: myAge ? `#/years/age/${myAge}` : "#/years", title: myAge ? `Ancestors at age ${myAge}` : "Time machine & ages", desc: myAge ? `See where your ancestors lived and what they were doing at age ${myAge}, or scrub to any year.` : "Pick any year to see who was alive, or see what ancestors were doing at your age."},
+    {id: "tree", own: true, href: "#/tree", title: "Family tree", desc: `${linked ? "Everyone you descend from" : `Everyone ${esc(viewName())} descends from`}, in one interactive chart.`},
+    {id: "almanac", own: true, href: "#/almanac", title: "Family almanac", desc: "Browse all 12 months of family birthdays, anniversaries, weddings, and milestones."},
+    ...(cuAll ? [{id: "curiosities", own: cuOwn > 0, href: "#/curiosities", title: "Cabinet of curiosities", desc: `${cuOwn || cuAll} short, true one-minute scenes from court rolls, wills, and parish margins.`}] : []),
+    ...(nbAll ? [{id: "neighborhoods", own: nbOwn > 0, href: "#/neighborhoods", title: "Old neighborhoods", desc: `Walk the streets, churches, and workplaces of ${nbOwn || nbAll} family ${(nbOwn || nbAll) === 1 ? "city" : "cities"}.`}] : []),
+    {id: "map", own: true, href: "#/map", title: "Map & journeys", desc: "Follow each family branch from Europe to America, year by year."},
+    {id: "related", own: true, href: "#/related", title: "How are we related?", desc: "Pick any two people to trace their link, or explore double cousins and tangled roots."},
+    ...(vyAll ? [{id: "voyages", own: vyOwn > 0, href: "#/voyages", title: "Across the Atlantic", desc: "Ships, ports, and crossings for the ancestors who came from Europe."}] : []),
+    ...(svAll ? [{id: "service", own: svOwn > 0, href: "#/service", title: "Military service", desc: `${svOwn || svAll} relatives' wartime service, stop by stop on a map.`}] : []),
+    ...((recCount || totalRecs) ? [{id: "records", own: recCount > 0 || !ownFilter, href: "#/records", title: "Records & photos", desc: `${recCount || totalRecs} saved documents and photographs you can inspect closely.`}] : []),
+    {id: "timeline", own: true, href: "#/timeline", title: "Lifespan timeline", desc: "Every ancestor's life, century by century, grouped by family line."},
+    {id: "work", own: true, href: "#/work", title: "Work & wealth", desc: "How the family made a living, and what they owned, across the centuries."},
+    ...(vlAll ? [{id: "villages", own: vlOwn > 0, href: "#/villages", title: "Ancestral villages", desc: "Neighboring parishes where families stood as godparents, witnesses, and neighbors."}] : []),
+    ...(plAll ? [{id: "plats", own: plOwn > 0, href: "#/plats", title: "Land & plats", desc: `${plOwn || plAll} frontier land grants, metes-and-bounds survey plats, and chains of title.`}] : []),
+    ...(sgAll ? [{id: "signatures", own: sgOwn > 0, href: "#/signatures", title: "In their own hand", desc: `${sgOwn || sgAll} ancestor signatures, monograms, house marks, and seals.`}] : []),
+    {id: "numbers", own: true, href: "#/numbers", title: "Numbers & survival", desc: "Lifespans, seasonal weddings, historical medicine, and names handed down."},
+  ];
+  const ownTiles = allTiles.filter(t => t.own);
+  const widerOnly = allTiles.filter(t => !t.own);
+  const featuredTiles = ownTiles.slice(0, 4);
+  const extraTiles = ownTiles.slice(4);
+  const renderTile = t => `<a class="tile2" href="${esc(t.href)}"><b>${esc(t.title)}</b><span>${esc(t.desc)}</span></a>`;
+
   $("#view").innerHTML = `<div class="home">
     <section class="hero" style="margin-top:0">
       <h1>${hello}</h1>
       <p class="lead">This is our family's history: ${people} people over ${gens} generations${withParts.length ? `, with ${withParts.join(" and ")}` : ""}. Find someone you know, ${shownStories.length ? "read a story" : "trace a family line"}, or follow a family across the map.</p>
-      <div class="search bigsearch"><label for="hq">Find someone in the family</label>
-        <input id="hq" type="search" autocomplete="off" placeholder="Type a name, for example ${esc((P[parentsOf(me)[0]] || {}).sn || (myLines("own")[0] || {}).sn || "Smith")}"><div class="qres" id="hqres" role="listbox"></div></div>
+      <div class="search bigsearch"><label for="hq">Search people, places, ships, and stories</label>
+        <input id="hq" type="search" autocomplete="off" placeholder="Type a name, town, ship, or topic (for example ${esc((P[parentsOf(me)[0]] || {}).sn || (myLines("own")[0] || {}).sn || "Smith")})"><div class="qres" id="hqres" role="listbox"></div></div>
     </section>
     ${close.length >= 2 ? `<section><h2>${linked ? "Start with you" : `Start with ${esc(viewName())}'s family`}</h2><p class="sub">Tap a name to read about that person. Each page leads on to their parents, and theirs.</p><div class="cards big">${close.map(big).join("")}</div></section>`
       : `<section><h2>The family lines</h2><p class="sub">Each surname, followed back as far as the records go.</p><div class="tilegrid">${lines}</div></section>`}
     ${shownStories.length ? `<section><h2>Read a story</h2><p class="sub">Each chapter tells how one branch of the family came to be where it is.</p>
-      <div class="storylist">${topStories.map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="k">${esc(st.line ? "The " + st.line + " line" : "")}</div><h3>${esc(st.title)}</h3><p>${esc(st.subtitle)}</p></a>`).join("")}</div>
+      <div class="storylist">${topStories.map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="storymeta"><span class="k">${esc(st.line ? "The " + st.line + " line" : "Family chapter")}</span><span class="readtime">${storyReadMins(st)} min read</span></div><h3>${esc(st.title)}</h3><p>${esc(st.subtitle)}</p></a>`).join("")}</div>
       <div class="homestorylinks">${shownStories.length > 3 ? `<a class="more" href="#/stories">All ${shownStories.length} branch chapters &rsaquo;</a>` : ""}${cuOwn ? `<a class="more" href="#/curiosities">Cabinet of curiosities: ${cuOwn} one-minute archive scenes &rsaquo;</a>` : ""}</div></section>` : ""}
     ${day ? `<section><h2>${day.off === 0 ? "On this day in the family" : `Coming up on ${day.d.getDate()} ${MONTHS_FULL[day.d.getMonth()]}`}</h2>
-      <ul class="onthisday">${day.hits.map(x => `<li><span class="yr">${x.y}</span><a href="#/p/${x.k}">${esc(x.text)}</a>, ${day.year - x.y} years ago${x.pl ? `<div class="where">${esc(x.pl)}</div>` : "."}</li>`).join("")}</ul>
+      <ul class="onthisday">${day.hits.map(x => {
+        const span = day.year === x.y ? "this year" : `${day.year - x.y} ${day.year - x.y === 1 ? "year" : "years"} ago`;
+        return `<li><span class="yr">${x.y}</span><a href="#/p/${x.k}">${esc(x.text)}</a> (${span})${x.pl ? `<div class="where">${esc(x.pl)}</div>` : ""}</li>`;
+      }).join("")}</ul>
       <p style="margin:8px 0 0"><a class="more" href="#/almanac/${day.d.getMonth() + 1}/${day.d.getDate()}">Open the 12-month family almanac: check your birthday or anniversary &rsaquo;</a></p></section>` : ""}
-    <section><h2>More to explore</h2><div class="tilegrid">
-      <a class="tile2" href="#/tree"><b>Family tree</b><span>${linked ? "Everyone you descend from" : `Everyone ${esc(viewName())} descends from`}, in one picture.</span></a>
-      <a class="tile2" href="#/timeline"><b>Timeline</b><span>Every ancestor's life, century by century, by family line.</span></a>
-      <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
-      ${cuAll ? `<a class="tile2" href="#/curiosities"><b>Cabinet of curiosities</b><span>${cuOwn ? `${cuOwn} short, true scenes` : `Wider-family archive scenes (${cuAll})`} from court rolls, wills, and parish margins.</span></a>` : ""}
-      ${hasVoyages() ? `<a class="tile2" href="#/voyages"><b>Across the Atlantic</b><span>Ships, ports, and passenger lists for the ancestors who crossed from Europe.</span></a>` : ""}
-      ${(D.villages || []).length ? `<a class="tile2" href="#/villages"><b>Ancestral villages</b><span>Neighboring parishes where families stood as godparents, witnesses, and neighbors before marrying.</span></a>` : ""}
-      ${plAll ? `<a class="tile2" href="#/plats"><b>Land &amp; plats</b><span>${plOwn ? `${plOwn} frontier land grants` : `Frontier land grants (${plAll} in the wider family)`}, metes-and-bounds survey plats, and chains of title.</span></a>` : ""}
-      ${nbAll ? `<a class="tile2" href="#/neighborhoods"><b>Old neighborhoods</b><span>Walk the streets, churches, and workplaces of ${nbOwn ? `${nbOwn} family cities` : `${nbAll} wider-family cities`}.</span></a>` : ""}
-      <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people to trace their link, or explore double cousins and tangled roots.</span></a>
-      ${svAll ? `<a class="tile2" href="#/service"><b>Military service</b><span>${svOwn ? `${svOwn} relatives' service` : `${svAll} wider-family service routes`}, stop by stop on a map.</span></a>` : ""}
-      <a class="tile2" href="#/work"><b>Work &amp; wealth</b><span>How the family made a living, and what they owned, across the centuries.</span></a>
-      <a class="tile2" href="#/years"><b>Time machine &amp; ages</b><span>Pick any year to see who was alive, or see what ancestors were doing at your age.</span></a>
-      <a class="tile2" href="#/almanac"><b>Family almanac</b><span>Browse all 12 months of family birthdays, weddings, and milestones, or check your own date.</span></a>
-      ${(recCount || totalRecs) ? `<a class="tile2" href="#/records"><b>Records</b><span>${recCount ? `${recCount} original documents you can look at closely.` : `${totalRecs} original documents in the wider family archive.`}</span></a>` : ""}
-      ${sgAll ? `<a class="tile2" href="#/signatures"><b>In their own hand</b><span>${sgOwn ? `${sgOwn} ancestor signatures` : `Signatures (${sgAll} in the wider family)`}, monograms, house marks, and seals across four centuries.</span></a>` : ""}
-      <a class="tile2" href="#/numbers"><b>Numbers &amp; survival</b><span>Lifespans, seasonal weddings, historical medicine and survival, and names handed down.</span></a>
-    </div>
-    <p style="margin-top:16px"><button class="btn" type="button" data-surprise>Surprise me: show me an ancestor</button></p></section>
-    ${ME.email ? `<section class="askbox"><h2>Do you have a photo or a memory?</h2><p>Old photographs, letters and the stories you were told are the parts of this history no archive holds. Open any person's page and press "Add a memory or photo". It goes to ${esc(OWNER)}, who will add it with your name.</p></section>` : ""}
+    ${ME.email ? `<section class="askbox"><h2>Questions only you can answer</h2><p>Old photographs, voices, and the stories told around the table are the parts of this history no archive holds. Tap below to record a quick voice memory or upload a photo for your parents, grandparents, or aunts and uncles.</p><p style="margin:12px 0 0"><a class="btn" href="#/memories">Share a voice memory or photo &rsaquo;</a></p></section>` : ""}
+    <section><h2>Explore the archive</h2>
+      <div class="tilegrid">${featuredTiles.map(renderTile).join("")}</div>
+      ${extraTiles.length ? `<details class="moreviews"><summary>All maps, charts &amp; archive tools (${extraTiles.length} more)</summary>
+        <div class="tilegrid">${extraTiles.map(renderTile).join("")}</div>
+        ${widerOnly.length ? `<p class="hint" style="margin:12px 0 0">Also on other branches of the wider family: ${widerOnly.map(t => `<a href="${esc(t.href)}">${esc(t.title)}</a>`).join(" · ")}.</p>` : ""}
+      </details>` : ""}
+      <p style="margin-top:16px"><button class="btn ghost" type="button" data-surprise>Surprise me: show me an ancestor</button></p>
+    </section>
   </div>`;
   attachSearch($("#hq"), $("#hqres"), k => { location.hash = "#/p/" + k; });
 }
@@ -8247,8 +8999,8 @@ function showRelated(a, b) {
     ${swapBar}
     <div id="relout">${out}</div>
     ${tangledExplorerHtml(a, b)}</div>`;
-  attachSearch($("#ra"), $("#rares"), k => { location.hash = `#/related/${k}/${b || ""}`; }, {keepValue: true});
-  attachSearch($("#rb"), $("#rbres"), k => { location.hash = `#/related/${a || k}/${a ? k : ""}`; }, {keepValue: true});
+  attachSearch($("#ra"), $("#rares"), k => { location.hash = `#/related/${k}/${b || ""}`; }, {keepValue: true, peopleOnly: true});
+  attachSearch($("#rb"), $("#rbres"), k => { location.hash = `#/related/${a || k}/${a ? k : ""}`; }, {keepValue: true, peopleOnly: true});
 }
 
 addEventListener("DOMContentLoaded", () => { if (window.L) boot(); else addEventListener("load", boot); });
