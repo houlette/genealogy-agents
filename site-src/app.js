@@ -144,9 +144,19 @@ function sideInfo() {
   const myLabel = viewYou() ? "Your side" : `${viewName()}'s side`;
   return {me, sp, both, spName, myLabel};
 }
+function anchorTreeRoot() {
+  const me = ME.anchor;
+  if (me && P?.[me]) {
+    if (parentsOf(me).length) return me;
+    const sp = spousesOf(me).find(s => parentsOf(s).length > 0);
+    if (sp) return sp;
+  }
+  return D?.root || me;
+}
 function sideTreeRoot() {
   const si = sideInfo();
-  if (!si || SIDE === "own") return ME.anchor;
+  if (!si) return anchorTreeRoot();
+  if (SIDE === "own") return ME.anchor;
   if (SIDE === "spouse") return si.sp;
   return si.both || si.me;
 }
@@ -164,17 +174,27 @@ function syncSideFromPerson(k) {
 }
 function activeRoots(mode = SIDE) {
   const si = sideInfo();
-  if (!si) return [parentsOf(ME.anchor).length ? ME.anchor : D?.root].filter(Boolean);
+  if (!si) return [anchorTreeRoot()].filter(Boolean);
   if (mode === "spouse") return [si.sp];
   if (mode === "both") return [si.me, si.sp];
   return [si.me];
 }
 function sideWhosePlain(mode = SIDE) {
   const si = sideInfo();
-  if (!si) return parentsOf(ME.anchor).length ? yourWord(false) : ROOTNAME + "'s";
+  if (!si) {
+    if (parentsOf(ME.anchor).length) return yourWord(false);
+    const sp = ME.anchor && P?.[ME.anchor] ? spousesOf(ME.anchor).find(s => parentsOf(s).length > 0) : null;
+    if (sp) return known(sp) ? `${firstName(sp)}'s` : yourWord(false);
+    return ROOTNAME + "'s";
+  }
   if (mode === "spouse") return `${si.spName}'s`;
   if (mode === "both") return viewYou() ? `your and ${si.spName}'s` : `${viewName()} and ${si.spName}'s`;
   return yourWord(false);
+}
+function hasOwnBranchFilter() {
+  if (sideInfo()) return true;
+  if (!viewYou() || !ME.anchor || !P?.[ME.anchor]) return false;
+  return parentsOf(ME.anchor).length > 0 || spousesOf(ME.anchor).some(s => parentsOf(s).length > 0);
 }
 function sideSwitchHtml(forChart = false) {
   const si = sideInfo();
@@ -182,6 +202,16 @@ function sideSwitchHtml(forChart = false) {
   const items = [["own", si.myLabel], ["spouse", `${si.spName}'s side`]];
   if (!forChart || si.both) items.push(["both", "Both sides"]);
   return `<div class="sideswitch" role="group" aria-label="Whose side of the family">${items.map(([id, lab]) => `<button type="button" data-side="${id}" aria-pressed="${SIDE === id}">${esc(lab)}</button>`).join("")}</div>`;
+}
+function branchSwitchHtml(allFlag, forSideFn) {
+  if (sideInfo()) return sideSwitchHtml();
+  if (!hasOwnBranchFilter() || !forSideFn) return "";
+  const own = forSideFn(SIDE, false);
+  if (!own.filtered) return "";
+  const w = sideWhosePlain();
+  const ownLab = `${w[0].toUpperCase() + w.slice(1)} side (${own.list.length})`;
+  const allLab = `All family (${own.total})`;
+  return `<div class="sideswitch" role="group" aria-label="Whose side of the family"><button type="button" data-allbranch="0" aria-pressed="${!allFlag}">${esc(ownLab)}</button><button type="button" data-allbranch="1" aria-pressed="${!!allFlag}">${esc(allLab)}</button></div>`;
 }
 function familyScope() {
   if (FAMSCOPE) return FAMSCOPE;
@@ -217,23 +247,29 @@ const relLabel = k => {
   const r = relation(ME.anchor, k);
   if (r) {
     if (r === "you") return youName();
-    return r.includes(" of your ") ? r.replace(" of your ", ` of ${yourWord(false)} `) : yourWord(true) + " " + r;
+    const out = r.includes(" of your ") ? r.replace(" of your ", ` of ${yourWord(false)} `) : `${yourWord(true)} ${r}`;
+    return out[0].toUpperCase() + out.slice(1);
   }
-  const j = joinedEntryFor(k);
-  if (j) {
-    for (const s of j.same || []) {
-      if (!P?.[s]) continue;
-      const rs = relation(s, k);
-      if (rs && rs !== "you") {
-        const base = known(s) ? `${firstName(s)}'s` : (j.label && j.label.endsWith("'s family") ? j.label.slice(0, -7).trim() : "");
+  const viaBridge = (j, allowLabel) => {
+    const same = (j?.same || []).filter(s => P?.[s]);
+    for (const bloodOnly of [true, false]) {
+      for (const s of same) {
+        const rs = relation(s, k, bloodOnly);
+        if (!rs || rs === "you") continue;
+        if (!bloodOnly && /^(?:husband|wife|spouse)'s /.test(rs)) continue;
+        const base = known(s) ? `${firstName(s)}'s` : (allowLabel && j.label && j.label.endsWith("'s family") ? j.label.slice(0, -7).trim() : "");
         if (base) {
           const out = rs.includes(" of your ") ? rs.replace(" of your ", ` of ${base} `) : `${base} ${rs}`;
           return out[0].toUpperCase() + out.slice(1);
         }
       }
     }
-    if (j.label) return j.label;
-  }
+    return allowLabel && j?.label ? j.label : "";
+  };
+  const j = joinedEntryFor(k);
+  if (j) return viaBridge(j, true);
+  const jm = ME.anchor ? joinedEntryFor(ME.anchor) : null;
+  if (jm) return viaBridge(jm, false);
   return "";
 };
 // Phrases in the biographies and stories marked by the build (tools/build_site.py, mark_perspective) as being about one
@@ -567,6 +603,31 @@ function viewClick(ev) {
       }
       return;
     }
+  }
+  const ab = t.closest("[data-allbranch]");
+  if (ab) {
+    const wantAll = ab.dataset.allbranch === "1";
+    if (current === "stories") { ST.allSides = wantAll; showStories(); return; }
+    if (current === "curiosities") { CU.allSides = wantAll; CU.spot = ""; showCuriosities(null); return; }
+    if (current === "service") { SV.allSides = wantAll; if (location.hash !== "#/service") history.replaceState(null, "", "#/service"); showService(null); return; }
+    if (current === "neighborhoods") {
+      NB.allCities = wantAll;
+      const keepNb = wantAll ? NB.slug : (NB.slug && neighborhoodsForSide(SIDE, false).list.some(x => x.slug === NB.slug) ? NB.slug : null);
+      if (!keepNb && location.hash !== "#/neighborhoods") history.replaceState(null, "", "#/neighborhoods");
+      showNeighborhoods(keepNb, null);
+      return;
+    }
+    if (current === "voyages") { VY.allSides = wantAll; VY.filter = ""; VY.port = ""; VY.i = -1; showVoyages(null); return; }
+    if (current === "villages") {
+      VL.allClusters = wantAll;
+      const keepVl = wantAll ? VL.slug : (VL.slug && villagesForSide(SIDE, false).list.some(x => x.slug === VL.slug) ? VL.slug : null);
+      if (!keepVl && location.hash !== "#/villages") history.replaceState(null, "", "#/villages");
+      showVillages(keepVl);
+      return;
+    }
+    if (current === "plats") { LP.allSides = wantAll; LP.reg = ""; LP.i = -1; showPlats(null); return; }
+    if (current === "signatures") { SG.allSides = wantAll; SG.spot = ""; showSignatures(null); return; }
+    if (current === "records") { REC.all = wantAll; showRecords(); return; }
   }
   const mt = t.closest("[data-maptoggle]");
   if (mt) {
@@ -1922,7 +1983,10 @@ function expandToBothSides(stateObj, prop, forSideFn) {
   }
 }
 function syncSideForSlug(inOwn, inSp, stateObj, prop) {
-  if (!sideInfo()) return;
+  if (!sideInfo()) {
+    if (!inOwn && stateObj && prop) stateObj[prop] = true;
+    return;
+  }
   if (!inOwn && inSp && SIDE === "own") SIDE = "spouse";
   else if (inOwn && !inSp && SIDE === "spouse") SIDE = "own";
   else if (!inOwn && !inSp && stateObj && prop) stateObj[prop] = true;
@@ -1939,7 +2003,7 @@ function storiesForSide(mode = SIDE, forceAll = false) {
     if (st.line) return lineNames.has(st.line);
     return true;
   });
-  if (!matched.length && !sideInfo()) return {list: all, total: all.length, filtered: false};
+  if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched, total: all.length, filtered: matched.length < all.length};
 }
 function serviceForSide(mode = SIDE, forceAll = false) {
@@ -1948,7 +2012,7 @@ function serviceForSide(mode = SIDE, forceAll = false) {
   if (forceAll) return {list: all, total: all.length, filtered: false};
   const tset = treeSetForRoots(activeRoots(mode));
   const matched = all.filter(s => s.person && tset.has(s.person));
-  if (!matched.length && !sideInfo()) return {list: all, total: all.length, filtered: false};
+  if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched, total: all.length, filtered: matched.length < all.length};
 }
 function curiositiesForSide(mode = SIDE, forceAll = false) {
@@ -1958,7 +2022,7 @@ function curiositiesForSide(mode = SIDE, forceAll = false) {
   const scored = all.map((c, idx) => ({c, idx, hits: (c.people || []).filter(p => tset.has(p)).length}));
   if (forceAll) return {list: scored.sort((a, b) => (a.c.y || 9999) - (b.c.y || 9999) || a.idx - b.idx).map(x => x.c), total: all.length, filtered: false};
   const matched = scored.filter(x => x.hits > 0).sort((a, b) => (a.c.y || 9999) - (b.c.y || 9999) || a.idx - b.idx);
-  if (!matched.length && !sideInfo()) return {list: all, total: all.length, filtered: false};
+  if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched.map(x => x.c), total: all.length, filtered: matched.length < all.length};
 }
 function personCuriosities(k) {
@@ -1993,12 +2057,13 @@ function showStories() {
   current = "stories"; stop();
   const {list, total, filtered} = storiesForSide(SIDE, ST.allSides);
   const hasCu = (D.curiosities || []).length > 0;
-  const topBar = (hasCu || (D.service || []).length > 0 || sideInfo()) ? `<div class="nbtopbar">${storySwitchHtml("stories")}${sideSwitchHtml()}</div>` : "";
+  const bsw = branchSwitchHtml(ST.allSides, storiesForSide);
+  const topBar = (hasCu || (D.service || []).length > 0 || bsw) ? `<div class="nbtopbar">${storySwitchHtml("stories")}${bsw}</div>` : "";
   $("#view").innerHTML = `<div class="records">${topBar}<h1>Stories</h1><p class="sub">Chapters of the family's history, one for each branch. As you read down a chapter, the map follows along.${hasCu ? ` Or flip through <a href="#/curiosities">Cabinet of curiosities</a> for short one-minute scenes from the archives.` : ""}</p>
     ${list.length ? `<div class="storylist">${list.map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="k">${esc(st.line ? "The " + st.line + " line" : "")}</div>
       <h2>${esc(st.title)}</h2><p>${esc(st.subtitle)}</p></a>`).join("")}</div>`
       : total ? `<div class="cuempty"><p>No narrative branch chapters have been written for ${esc(sideWhosePlain())} side yet.</p></div>` : "<p>No chapters yet.</p>"}
-    ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="stallsides">Show all ${total} branch chapters across both sides</button></p>` : ""}</div>`;
+    ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="stallsides">Show all ${total} branch chapters across ${sideInfo() ? "both sides" : "the wider family"}</button></p>` : ""}</div>`;
   $("#stallsides")?.addEventListener("click", () => { expandToBothSides(ST, "allSides", storiesForSide); showStories(); });
 }
 function showCuriosities(slug) {
@@ -2022,7 +2087,7 @@ function showCuriosities(slug) {
   const spanTxt = yrs.length >= 2 ? `${Math.min(...yrs)}–${Math.max(...yrs)}` : "";
 
   $("#view").innerHTML = `<div class="records cuview">
-    <div class="nbtopbar">${storySwitchHtml("curiosities")}${sideSwitchHtml()}</div>
+    <div class="nbtopbar">${storySwitchHtml("curiosities")}${branchSwitchHtml(CU.allSides, curiositiesForSide)}</div>
     <div class="cuhero">
       <div>
         <h1>Cabinet of curiosities</h1>
@@ -2052,7 +2117,7 @@ function showCuriosities(slug) {
     <p class="hint cucount" id="cucount" aria-live="polite"></p>
     <div class="cugrid" id="cugrid"></div>`
       : `<div class="cuempty"><p>No curiosity scenes have been curated for ${esc(sideWhosePlain())} side yet.</p></div>`}
-    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="cuallsides">Show all ${totalAll} scenes across both sides of the family</button></p>` : ""}
+    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="cuallsides">Show all ${totalAll} scenes across ${sideInfo() ? "both sides of the family" : "the wider family"}</button></p>` : ""}
   </div>`;
 
   const renderDeck = () => {
@@ -2238,7 +2303,8 @@ function showService(k) {
     const wars = [...new Set(sideList.map(x => x.war))];
     const first = x => x.stops.find(s => s.y)?.y || 0;
     wars.sort((a, b) => Math.min(...sideList.filter(x => x.war === a).map(first)) - Math.min(...sideList.filter(x => x.war === b).map(first)));
-    const topBar = (storySwitchHtml("service") || sideSwitchHtml()) ? `<div class="nbtopbar">${storySwitchHtml("service")}${sideSwitchHtml()}</div>` : "";
+    const bsw = branchSwitchHtml(SV.allSides, serviceForSide);
+    const topBar = (storySwitchHtml("service") || bsw) ? `<div class="nbtopbar">${storySwitchHtml("service")}${bsw}</div>` : "";
     $("#view").innerHTML = `<div class="records">${topBar}<h1>Military service</h1><p class="sub">Family members whose service is traced in the records, stop by stop. Open one to follow the route on a map.</p>
       ${wars.length ? wars.map(w => `<h2 class="svwar">${esc(w)}</h2><div class="storylist">${sideList.filter(x => x.war === w).map(x => {
         const rel = relLabel(x.person), yrs = yearsOf(x.person);
@@ -2246,7 +2312,7 @@ function showService(k) {
         <div class="k">${esc(x.branch)}${rel ? " · " + esc(rel) : ""}</div><h2>${esc(nameOf(x.person))}</h2>${yrs ? `<div class="dates" style="font-size:.9rem;margin:-2px 0 4px">${esc(yrs)}</div>` : ""}<p>${esc(x.unit)}</p></a>`;
       }).join("")}</div>`).join("")
         : total ? `<div class="cuempty"><p>No mapped military service routes have been curated for ${esc(sideWhosePlain())} side yet.</p></div>` : "<p>None yet.</p>"}
-      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="svallsides">Show all ${total} service routes across both sides</button></p>` : ""}
+      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="svallsides">Show all ${total} service routes across ${sideInfo() ? "both sides" : "the wider family"}</button></p>` : ""}
       <p class="foot">Others in the tree have some record of service, or only a draft registration, and will be added as their records are checked.</p></div>`;
     $("#svallsides")?.addEventListener("click", () => { expandToBothSides(SV, "allSides", serviceForSide); showService(null); });
     return;
@@ -2347,7 +2413,7 @@ function neighborhoodsForSide(mode = SIDE, forceAll = false) {
   });
   if (forceAll) return {list: scored.sort((a, b) => b.hits - a.hits || a.idx - b.idx).map(x => x.nb), total: all.length, filtered: false};
   const matched = scored.filter(x => x.hits > 0).sort((a, b) => b.hits - a.hits || a.idx - b.idx);
-  if (!matched.length && !sideInfo()) return {list: all, total: all.length, filtered: false};
+  if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched.map(x => x.nb), total: all.length, filtered: matched.length < all.length};
 }
 function personNeighborhoods(k) {
@@ -2400,7 +2466,7 @@ function showNeighborhoods(slug, stopIdx) {
     NB.slug = null;
     const {list, total, filtered} = neighborhoodsForSide(SIDE, NB.allCities);
     $("#view").innerHTML = `<div class="records nbindex">
-      <div class="nbtopbar">${mapSwitchHtml("neighborhoods")}${sideSwitchHtml()}</div>
+      <div class="nbtopbar">${mapSwitchHtml("neighborhoods")}${branchSwitchHtml(NB.allCities, neighborhoodsForSide)}</div>
       <h1>Walking the old neighborhoods</h1>
       <p class="sub">Follow the family block by block through the houses, churches, factories, schools, and cemeteries where they lived. Open a city to walk the street map, switch to an aerial view, or step onto the block in Google Street View today.</p>
       <div class="storylist nblist">${list.map(nb => {
@@ -2760,7 +2826,7 @@ function voyagesForSide(mode = SIDE, forceAll = false) {
   if (forceAll) return {list: all, total: all.length, filtered: false};
   const tset = treeSetForRoots(activeRoots(mode));
   const matched = all.filter(v => (v.people || []).some(p => tset.has(p)));
-  if (!matched.length && !sideInfo()) return {list: all, total: all.length, filtered: false};
+  if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched, total: all.length, filtered: matched.length < all.length};
 }
 function personVoyages(k) {
@@ -2786,6 +2852,9 @@ function showVoyages(slug) {
         if (!inOwn && inSp && SIDE === "own") SIDE = "spouse";
         else if (inOwn && !inSp && SIDE === "spouse") SIDE = "own";
         else if (!inOwn && !inSp) VY.allSides = true;
+      } else if (hasOwnBranchFilter()) {
+        const ownSet = treeSetForRoots(activeRoots("own"));
+        if (!target.people.some(p => ownSet.has(p))) VY.allSides = true;
       }
     }
     VY.filter = ""; VY.port = "";
@@ -2836,7 +2905,7 @@ function showVoyages(slug) {
 
   $("#view").innerHTML = `<div class="story voyages">
     <div class="storytext vytext">
-      <div class="nbtopbar vytopbar">${mapSwitchHtml("voyages")}${sideSwitchHtml()}</div>
+      <div class="nbtopbar vytopbar">${mapSwitchHtml("voyages")}${branchSwitchHtml(VY.allSides, voyagesForSide)}</div>
       <header class="storyhead vyhead">
         <h1>Across the Atlantic</h1>
         <p>Every known ocean crossing on ${esc(VY.allSides ? "all branches of the family" : sideWhosePlain() + " side")}: the home parishes left behind, the European and American ports, the ships and captains where records survive, and the crossings still being searched.</p>
@@ -3109,7 +3178,7 @@ function villagesForSide(mode = SIDE, forceAll = false) {
   });
   if (forceAll) return {list: scored.sort((a, b) => b.hits - a.hits || a.idx - b.idx).map(x => x.vl), total: all.length, filtered: false};
   const matched = scored.filter(x => x.hits > 0).sort((a, b) => b.hits - a.hits || a.idx - b.idx);
-  if (!matched.length && !sideInfo()) return {list: all, total: all.length, filtered: false};
+  if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched.map(x => x.vl), total: all.length, filtered: matched.length < all.length};
 }
 function personVillages(k) {
@@ -3213,7 +3282,7 @@ function showVillages(slug) {
     VL.slug = null;
     const {list, total, filtered} = villagesForSide(SIDE, VL.allClusters);
     $("#view").innerHTML = `<div class="records nbindex vlindex">
-      <div class="nbtopbar">${mapSwitchHtml("villages")}${sideSwitchHtml()}</div>
+      <div class="nbtopbar">${mapSwitchHtml("villages")}${branchSwitchHtml(VL.allClusters, villagesForSide)}</div>
       <h1>Ancestral villages &amp; parish circles</h1>
       <p class="sub">Before modern cities, most marriages happened within a few miles' walk. Families in neighboring parishes stood at the baptismal font as godparents, witnessed weddings, carried the surveyor's chain on adjoining creeks, or worked adjacent farms for a generation or more before their children married. Open a region to explore its local map and family ties.</p>
       <div class="storylist nblist">${list.map(vl => {
@@ -3496,7 +3565,7 @@ function platsForSide(mode = SIDE, forceAll = false) {
   const scored = all.map((pl, idx) => ({pl, idx, hits: platPeopleIds(pl).filter(p => tset.has(p)).length}));
   if (forceAll) return {list: scored.sort((a, b) => (a.pl.y || 9999) - (b.pl.y || 9999) || a.idx - b.idx).map(x => x.pl), total: all.length, filtered: false};
   const matched = scored.filter(x => x.hits > 0).sort((a, b) => (a.pl.y || 9999) - (b.pl.y || 9999) || a.idx - b.idx);
-  if (!matched.length && !sideInfo()) return {list: all, total: all.length, filtered: false};
+  if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched.map(x => x.pl), total: all.length, filtered: matched.length < all.length};
 }
 function personPlats(k) {
@@ -3737,7 +3806,7 @@ function showPlats(slug) {
   $("#view").innerHTML = `<div class="story nbhood voyages plats">
     <div class="storytext nbtext vytext pltext">
       <header class="storyhead nbhead vyhead plhead">
-        <div class="nbtopbar vytopbar">${mapSwitchHtml("plats")}${sideSwitchHtml()}</div>
+        <div class="nbtopbar vytopbar">${mapSwitchHtml("plats")}${branchSwitchHtml(LP.allSides, platsForSide)}</div>
         <h1>Frontier land grants &amp; survey plats</h1>
         <p>Before rectangular grids, frontier surveyors walked boundaries with a magnetic compass and a 66-foot iron chain, blazing witness trees (White Oak, Hickory, Black Jack, Sugar Tree) at each corner. Each diagram below is drawn to scale from the courses in our saved warrants, patents, and deeds, and projected at true acreage scale onto the modern map.</p>
         <div class="vystats">
@@ -3818,7 +3887,7 @@ function showPlats(slug) {
         </li>`;
       }).join("") || `<li class="cuempty"><p>No frontier land plats have been curated for ${esc(sideWhosePlain())} side yet.</p></li>`}</ol>
 
-      ${sideFiltered ? `<p style="margin-top:16px"><button type="button" class="btn ghost" id="plallsides">Show all ${totalAll} tracts across both sides of the family</button></p>` : ""}
+      ${sideFiltered ? `<p style="margin-top:16px"><button type="button" class="btn ghost" id="plallsides">Show all ${totalAll} tracts across ${sideInfo() ? "both sides of the family" : "the wider family"}</button></p>` : ""}
       <p class="foot">Tap any tract card or polygon on the map to zoom to its true-scale footprint along the creek, then switch to Aerial photo to compare its acreage with today's landscape.</p>
     </div>
     <div class="storymap nbmap vymap plmap">
@@ -5757,6 +5826,10 @@ function showWork() {
     pl: list.find(x => x.pl)?.pl || "",
   })).sort((a, b) => a.yr - b.yr || P[a.k].n.localeCompare(P[b.k].n));
 
+  const wPlats = (D.plats || [])
+    .filter(pl => platPeopleIds(pl).some(k => treeSet.has(k)) && (!WORK.region || platPeopleIds(pl).some(k => birthCountry(k) === WORK.region) || (regionKey(pl.region) === WORK.region)))
+    .sort((a, b) => (b.acres || 0) - (a.acres || 0));
+
   const sec = (title, cap, body, right = "") => `<section class="chart"><div class="workhead"><div><h2>${title}</h2><p class="cap">${cap}</p></div>${right}</div>${body}</section>`;
 
   $("#view").innerHTML = `<div class="work">
@@ -5806,14 +5879,9 @@ function showWork() {
       (valHtml || `<p class="sub">Fewer than two estate valuations match this filter.</p>`) +
       (wagesRents.length ? `<div class="wwages">${wagesRents.map(w => `<div class="wwage"><b>$${w.amt.toLocaleString()}</b> <span class="hint">${w.kind === "rent" ? "/ mo rent" : "annual wages"} (${w.yr})</span><br><a href="#/p/${w.k}">${esc(P[w.k].n)}</a>${w.extra ? ` <span class="hint">· ${esc(w.extra)}</span>` : ""}</div>`).join("")}</div>` : "")) : ""}
 
-    ${ledgerAll.length || (D.plats || []).length ? sec("Land, wills, tenure & titles",
+    ${ledgerAll.length || wPlats.length ? sec("Land, wills, tenure & titles",
       "Deeds, land patents, probate records, home ownership or tenancy, and European titles recorded in the tree.",
-      (() => {
-        const wPlats = (D.plats || [])
-          .filter(pl => platPeopleIds(pl).some(k => treeSet.has(k)) && (!WORK.region || platPeopleIds(pl).some(k => birthCountry(k) === WORK.region) || (regionKey(pl.region) === WORK.region)))
-          .sort((a, b) => (b.acres || 0) - (a.acres || 0));
-        if (!wPlats.length) return "";
-        return `<div class="wplats">
+      (wPlats.length ? `<div class="wplats">
           <div class="wplatshead">
             <div><b>Surveyed frontier homesteads &amp; land plats (${wPlats.length})</b><span class="hint"> · Drawn to scale from original metes-and-bounds surveys and chains of title</span></div>
             <a class="btn ghost wplatall" href="#/plats">Explore all ${wPlats.length} on the map &rsaquo;</a>
@@ -5829,10 +5897,9 @@ function showWork() {
               </div>
             </a>`;
           }).join("")}</div>
-        </div>`;
-      })() +
+        </div>` : "") +
       (Object.keys(tenureCounts).length ? `<div class="legendrow" style="margin:0 0 12px">${Object.entries(tenureCounts).map(([t, n]) => `<span class="wtag">${esc(t)}: ${n}</span>`).join("")}</div>` : "") +
-      `<div class="chips" role="group" aria-label="Kind of property record">
+      (ledgerAll.length ? `<div class="chips" role="group" aria-label="Kind of property record">
         <button type="button" data-led="" aria-pressed="${!WORK.ledger}">All (${ledgerAll.length})</button>
         ${[["land", "Land & property"], ["will", "Wills & probate"], ["tenure", "Home tenure"], ["title", "Titles & status"]].filter(([id]) => ledgerAll.some(l => l.kind === id)).map(([id, lab]) => `<button type="button" data-led="${id}" aria-pressed="${WORK.ledger === id}">${lab}</button>`).join("")}
       </div>
@@ -5841,7 +5908,7 @@ function showWork() {
         const plHit = (l.kind === "land" || l.kind === "will") ? personPlats(l.k)[0] : null;
         return `<li><div class="wrow"><span class="yr">${esc(ytxt)}</span><a href="#/p/${l.k}">${esc(P[l.k].n)}</a>${l.badges.map(b => `<span class="wtag">${esc(b)}</span>`).join("")}${plHit ? `<a class="wtag wplatlink" href="#/plats/${encodeURIComponent(plHit.slug)}">Survey plat &rsaquo;</a>` : ""}${l.pl ? `<span class="hint">${esc(l.pl)}</span>` : ""}</div>${l.summary ? `<div class="sum">${esc(l.summary)}</div>` : ""}</li>`;
       }).join("")}</ul>
-      ${ledgerFiltered.length > WORK.ledgerN ? `<div class="morerow"><button type="button" class="btn ghost" id="wmoreled">Show more (${ledgerFiltered.length - WORK.ledgerN} left)</button></div>` : ""}`) : ""}
+      ${ledgerFiltered.length > WORK.ledgerN ? `<div class="morerow"><button type="button" class="btn ghost" id="wmoreled">Show more (${ledgerFiltered.length - WORK.ledgerN} left)</button></div>` : ""}` : "")) : ""}
 
     ${employers.length ? sec("Where they worked",
       "Named companies, railroads, churches, and workshops where relatives worked.",
@@ -6871,19 +6938,19 @@ function signaturesForSide(mode = SIDE, forceAll = false) {
   const scored = all.map((s, idx) => ({s, idx, hits: (s.people || []).filter(p => tset.has(p)).length}));
   if (forceAll) return {list: scored.sort((a, b) => (a.s.y || 9999) - (b.s.y || 9999) || a.idx - b.idx).map(x => x.s), total: all.length, filtered: false};
   const matched = scored.filter(x => x.hits > 0).sort((a, b) => (a.s.y || 9999) - (b.s.y || 9999) || a.idx - b.idx);
-  if (!matched.length && !sideInfo()) return {list: all, total: all.length, filtered: false};
+  if (!matched.length && !hasOwnBranchFilter()) return {list: all, total: all.length, filtered: false};
   return {list: matched.map(x => x.s), total: all.length, filtered: matched.length < all.length};
 }
 function recordsForSide(mode = SIDE, forceAll = false) {
   const every = Object.keys(IMG || {}).sort((a, b) => (IMG[a].yr || 9999) - (IMG[b].yr || 9999));
   if (!every.length) return {list: [], total: 0, filtered: false};
   if (forceAll) return {list: every, total: every.length, filtered: false};
-  const si = sideInfo();
+  const si = sideInfo(), ownFilter = hasOwnBranchFilter();
   const scope = si ? treeSetForRoots(activeRoots(mode)) : familyScope();
-  const matched = every.filter(k => si
+  const matched = every.filter(k => ownFilter
     ? ((IMG[k].people || []).length > 0 && IMG[k].people.some(p => scope.has(p)))
     : (!(IMG[k].people || []).length || IMG[k].people.some(p => scope.has(p))));
-  if (!matched.length && !si) return {list: every, total: every.length, filtered: false};
+  if (!matched.length && !ownFilter) return {list: every, total: every.length, filtered: false};
   return {list: matched, total: every.length, filtered: matched.length < every.length};
 }
 function personSignatures(k) {
@@ -7006,7 +7073,7 @@ function showSignatures(slug) {
   const spanTxt = yrs.length >= 2 ? `${Math.min(...yrs)}–${Math.max(...yrs)}` : "";
 
   $("#view").innerHTML = `<div class="records cuview sgview">
-    <div class="nbtopbar">${recordSwitchHtml("signatures")}${sideSwitchHtml()}</div>
+    <div class="nbtopbar">${recordSwitchHtml("signatures")}${branchSwitchHtml(SG.allSides, signaturesForSide)}</div>
     <h1>In their own hand</h1>
     <p class="sub">Autograph signatures, house marks, monograms, and seals across the generations${spanTxt ? ` (${spanTxt})` : ""}. Trace how ancestors signed their names or made their marks, how scripts shifted from French secretary paraphes and German Kurrent to American cursive, and how distinctive marks sorted out same-name cousins.</p>
 
@@ -7033,7 +7100,7 @@ function showSignatures(slug) {
     <p class="hint cucount" id="sgcount" aria-live="polite"></p>
     <div class="cugrid sggrid" id="sggrid"></div>`
       : `<div class="cuempty"><p>No signatures, marks, or seals have been curated for ${esc(sideWhosePlain())} side yet.</p></div>`}
-    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="sgallsides">Show all ${totalAll} signatures &amp; marks across both sides of the family</button></p>` : ""}
+    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="sgallsides">Show all ${totalAll} signatures &amp; marks across ${sideInfo() ? "both sides of the family" : "the wider family"}</button></p>` : ""}
   </div>`;
 
   const renderGallery = () => {
@@ -7123,13 +7190,14 @@ function showRecords() {
   if (REC.lensOnly && !lensCount) REC.lensOnly = false;
   if (REC.group && !count(REC.group)) REC.group = "";
   const hasSg = (D.signatures || []).length > 0;
-  const topBar = (hasSg || sideInfo()) ? `<div class="nbtopbar">${recordSwitchHtml("records", all.length)}${sideSwitchHtml()}</div>` : "";
+  const bsw = branchSwitchHtml(REC.all, recordsForSide);
+  const topBar = (hasSg || bsw) ? `<div class="nbtopbar">${recordSwitchHtml("records", all.length)}${bsw}</div>` : "";
   $("#view").innerHTML = `<div class="records">${topBar}<h1>Records</h1><p class="sub">${all.length} ${all.length === 1 ? "image" : "images"} of original records, oldest first. Tap one to look at it closely${lensCount ? `, or use the Magic Lens on ${lensCount} deciphered ${lensCount === 1 ? "manuscript" : "manuscripts"} to read the original handwriting side by side with plain English` : ""}.${hasSg ? ` Explore <a href="#/signatures">In their own hand</a> to compare signatures, house marks, and scripts across generations.` : ""}</p>
-    ${all.length ? `<div class="chips" role="group" aria-label="Kind of record"><button type="button" data-g="">All (${all.length})</button>${REC_GROUPS.filter(count).map(g => `<button type="button" data-g="${g}">${g} (${count(g)})</button>`).join("")}${lensCount ? `<button type="button" data-lensonly="1" aria-pressed="${REC.lensOnly}">Deciphered manuscripts (${lensCount})</button>` : ""}${sideFiltered ? `<button type="button" data-all="1" aria-pressed="${REC.all}">Show all branches (${everyCount})</button>` : ""}</div>
+    ${all.length ? `<div class="chips" role="group" aria-label="Kind of record"><button type="button" data-g="">All (${all.length})</button>${REC_GROUPS.filter(count).map(g => `<button type="button" data-g="${g}">${g} (${count(g)})</button>`).join("")}${lensCount ? `<button type="button" data-lensonly="1" aria-pressed="${REC.lensOnly}">Deciphered manuscripts (${lensCount})</button>` : ""}${(sideFiltered || (REC.all && !sideInfo() && hasOwnBranchFilter())) ? `<button type="button" data-all="1" aria-pressed="${REC.all}">Show all branches (${everyCount})</button>` : ""}</div>
     <input id="rq" type="search" placeholder="Search by name, place or year" aria-label="Search the records" value="${esc(REC.q)}">
     <p class="hint" id="rcount" role="status"></p>
     <div class="grid" id="rgrid"></div><div class="morerow"><button class="btn ghost" id="rmore" type="button">Show more records</button></div>`
-      : `<div class="cuempty"><p>No original document scans are saved for ${esc(sideWhosePlain())} side yet.</p>${sideFiltered ? `<p style="margin-top:12px"><button type="button" class="btn ghost" id="rallsides">Show all ${everyCount} records across both sides</button></p>` : ""}</div>`}</div>`;
+      : `<div class="cuempty"><p>No original document scans are saved for ${esc(sideWhosePlain())} side yet.</p>${sideFiltered ? `<p style="margin-top:12px"><button type="button" class="btn ghost" id="rallsides">Show all ${everyCount} records across ${sideInfo() ? "both sides" : "the wider family"}</button></p>` : ""}</div>`}</div>`;
   if (!all.length) {
     $("#rallsides")?.addEventListener("click", () => { expandToBothSides(REC, "all", recordsForSide); showRecords(); });
     return;
@@ -7540,11 +7608,14 @@ function surprise() {
 }
 function showHome() {
   current = "home"; stop();
-  const me = ME.anchor, linked = viewYou(), scope = familyScope();
+  const me = ME.anchor, linked = viewYou(), scope = familyScope(), ownFilter = hasOwnBranchFilter();
   const hhSeeds = [me, ...spousesOf(me)].filter(x => P[x]);
   const gens = Math.max(0, ...hhSeeds.flatMap(s => Object.values(upMapC(s))));
   const people = [...scope].filter(known).length, stories = D.stories || [];
-  const recCount = Object.keys(IMG).filter(i => !(IMG[i].people || []).length || IMG[i].people.some(k => scope.has(k))).length;
+  const totalRecs = Object.keys(IMG).length;
+  const recCount = Object.keys(IMG).filter(i => ownFilter
+    ? ((IMG[i].people || []).length > 0 && IMG[i].people.some(k => scope.has(k)))
+    : (!(IMG[i].people || []).length || IMG[i].people.some(k => scope.has(k)))).length;
   const close = [...new Set([me, ...spousesOf(me), ...parentsOf(me), ...parentsOf(me).flatMap(parentsOf)])].filter(known);
   const big = k => `<a class="card" href="#/p/${k}"><div class="k">${esc(relLabel(k))}</div><div class="nm">${esc(P[k].n)}</div><div class="yr">${esc(yearsOf(k))}</div></a>`;
   const founderYr = k => P[k]?.by ? (P[k].bq || "") + P[k].by : P[k]?.est ? "about " + P[k].est : (effBirthYear(k) ? "about " + effBirthYear(k) : "");
@@ -7553,26 +7624,41 @@ function showHome() {
     return `<a class="tile2" href="#/line/${encodeURIComponent(l.sn)}"><b>${esc(l.sn)}</b><span>${l.gens} generations${fy ? ", from " + esc(fy) : ""}</span></a>`;
   }).join("");
   const ownAnc = upMapC(me), ownLineNames = new Set(linesForRoots([me]).map(l => l.sn));
+  const scopeLineNames = new Set([...linesForRoots(hhSeeds.length ? hhSeeds : [me]).map(l => l.sn), ...[...scope].map(k => P?.[k]?.sn).filter(Boolean)]);
+  const scopeStories = stories.filter(st => {
+    const pids = (st.steps || []).map(x => x.person).filter(Boolean);
+    if (pids.length) return pids.some(p => scope.has(p));
+    return !st.line || scopeLineNames.has(st.line);
+  });
+  const shownStories = (!ownFilter && !scopeStories.length) ? stories : scopeStories;
   const storyRank = st => {
     if ((st.line && ownLineNames.has(st.line)) || (st.steps || []).some(x => x.person && x.person in ownAnc)) return 0;
     if ((st.steps || []).some(x => x.person && scope.has(x.person))) return 1;
     return 2;
   };
-  const topStories = [...stories].sort((a, b) => storyRank(a) - storyRank(b)).slice(0, 3);
+  const topStories = [...shownStories].sort((a, b) => storyRank(a) - storyRank(b)).slice(0, 3);
+  const cuAll = (D.curiosities || []).length, cuOwn = ownFilter ? (D.curiosities || []).filter(c => (c.people || []).some(p => scope.has(p))).length : cuAll;
+  const plAll = (D.plats || []).length, plOwn = ownFilter ? (D.plats || []).filter(pl => platPeopleIds(pl).some(p => scope.has(p))).length : plAll;
+  const nbAll = (D.neighborhoods || []).length, nbOwn = ownFilter ? (D.neighborhoods || []).filter(nb => (nb.stops || []).some(s => (s.people || []).some(p => scope.has(p)))).length : nbAll;
+  const svAll = (D.service || []).length, svOwn = ownFilter ? (D.service || []).filter(s => s.person && scope.has(s.person)).length : svAll;
+  const sgAll = (D.signatures || []).length, sgOwn = ownFilter ? (D.signatures || []).filter(s => (s.people || []).some(p => scope.has(p))).length : sgAll;
+  const withParts = [];
+  if (shownStories.length) withParts.push(`${shownStories.length} ${shownStories.length === 1 ? "story" : "stories"}`);
+  if (recCount) withParts.push(`${recCount} original ${recCount === 1 ? "record" : "records"}`);
   const day = onThisDay();
   const hello = ME.name ? `Welcome, ${esc(ME.name.split(" ")[0])}` : "Welcome";
   $("#view").innerHTML = `<div class="home">
     <section class="hero" style="margin-top:0">
       <h1>${hello}</h1>
-      <p class="lead">This is our family's history: ${people} people over ${gens} generations, with ${stories.length} stories and ${recCount} original records. Find someone you know, read a story, or follow a family across the map.</p>
+      <p class="lead">This is our family's history: ${people} people over ${gens} generations${withParts.length ? `, with ${withParts.join(" and ")}` : ""}. Find someone you know, ${shownStories.length ? "read a story" : "trace a family line"}, or follow a family across the map.</p>
       <div class="search bigsearch"><label for="hq">Find someone in the family</label>
         <input id="hq" type="search" autocomplete="off" placeholder="Type a name, for example ${esc((P[parentsOf(me)[0]] || {}).sn || (myLines("own")[0] || {}).sn || "Smith")}"><div class="qres" id="hqres" role="listbox"></div></div>
     </section>
     ${close.length >= 2 ? `<section><h2>${linked ? "Start with you" : `Start with ${esc(viewName())}'s family`}</h2><p class="sub">Tap a name to read about that person. Each page leads on to their parents, and theirs.</p><div class="cards big">${close.map(big).join("")}</div></section>`
       : `<section><h2>The family lines</h2><p class="sub">Each surname, followed back as far as the records go.</p><div class="tilegrid">${lines}</div></section>`}
-    ${stories.length ? `<section><h2>Read a story</h2><p class="sub">Each chapter tells how one branch of the family came to be where it is.</p>
+    ${shownStories.length ? `<section><h2>Read a story</h2><p class="sub">Each chapter tells how one branch of the family came to be where it is.</p>
       <div class="storylist">${topStories.map(st => `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="k">${esc(st.line ? "The " + st.line + " line" : "")}</div><h3>${esc(st.title)}</h3><p>${esc(st.subtitle)}</p></a>`).join("")}</div>
-      <div class="homestorylinks">${stories.length > 3 ? `<a class="more" href="#/stories">All ${stories.length} branch chapters &rsaquo;</a>` : ""}${(D.curiosities || []).length ? `<a class="more" href="#/curiosities">Cabinet of curiosities: ${(curiositiesForSide("both", true).list.length || (D.curiosities || []).length)} one-minute archive scenes &rsaquo;</a>` : ""}</div></section>` : ""}
+      <div class="homestorylinks">${shownStories.length > 3 ? `<a class="more" href="#/stories">All ${shownStories.length} branch chapters &rsaquo;</a>` : ""}${cuOwn ? `<a class="more" href="#/curiosities">Cabinet of curiosities: ${cuOwn} one-minute archive scenes &rsaquo;</a>` : ""}</div></section>` : ""}
     ${day ? `<section><h2>${day.off === 0 ? "On this day in the family" : `Coming up on ${day.d.getDate()} ${MONTHS_FULL[day.d.getMonth()]}`}</h2>
       <ul class="onthisday">${day.hits.map(x => `<li><span class="yr">${x.y}</span><a href="#/p/${x.k}">${esc(x.text)}</a>, ${day.year - x.y} years ago${x.pl ? `<div class="where">${esc(x.pl)}</div>` : "."}</li>`).join("")}</ul>
       <p style="margin:8px 0 0"><a class="more" href="#/almanac/${day.d.getMonth() + 1}/${day.d.getDate()}">Open the 12-month family almanac: check your birthday or anniversary &rsaquo;</a></p></section>` : ""}
@@ -7580,18 +7666,18 @@ function showHome() {
       <a class="tile2" href="#/tree"><b>Family tree</b><span>${linked ? "Everyone you descend from" : `Everyone ${esc(viewName())} descends from`}, in one picture.</span></a>
       <a class="tile2" href="#/timeline"><b>Timeline</b><span>Every ancestor's life, century by century, by family line.</span></a>
       <a class="tile2" href="#/map"><b>Map</b><span>Follow each family from Europe to America, year by year.</span></a>
-      ${(D.curiosities || []).length ? `<a class="tile2" href="#/curiosities"><b>Cabinet of curiosities</b><span>${(D.curiosities || []).length} short, true scenes from court rolls, wills, and parish margins.</span></a>` : ""}
+      ${cuAll ? `<a class="tile2" href="#/curiosities"><b>Cabinet of curiosities</b><span>${cuOwn ? `${cuOwn} short, true scenes` : `Wider-family archive scenes (${cuAll})`} from court rolls, wills, and parish margins.</span></a>` : ""}
       ${hasVoyages() ? `<a class="tile2" href="#/voyages"><b>Across the Atlantic</b><span>Ships, ports, and passenger lists for the ancestors who crossed from Europe.</span></a>` : ""}
-      ${(D.villages || []).length ? `<a class="tile2" href="#/villages"><b>Ancestral villages</b><span>Neighboring parishes where our families stood as godparents, witnesses, and neighbors before marrying.</span></a>` : ""}
-      ${(D.plats || []).length ? `<a class="tile2" href="#/plats"><b>Land &amp; plats</b><span>${(D.plats || []).length} frontier land grants, metes-and-bounds survey plats, and chains of title.</span></a>` : ""}
-      ${(D.neighborhoods || []).length ? `<a class="tile2" href="#/neighborhoods"><b>Old neighborhoods</b><span>Walk the streets, churches, and workplaces of ${(D.neighborhoods || []).length} family cities.</span></a>` : ""}
+      ${(D.villages || []).length ? `<a class="tile2" href="#/villages"><b>Ancestral villages</b><span>Neighboring parishes where families stood as godparents, witnesses, and neighbors before marrying.</span></a>` : ""}
+      ${plAll ? `<a class="tile2" href="#/plats"><b>Land &amp; plats</b><span>${plOwn ? `${plOwn} frontier land grants` : `Frontier land grants (${plAll} in the wider family)`}, metes-and-bounds survey plats, and chains of title.</span></a>` : ""}
+      ${nbAll ? `<a class="tile2" href="#/neighborhoods"><b>Old neighborhoods</b><span>Walk the streets, churches, and workplaces of ${nbOwn ? `${nbOwn} family cities` : `${nbAll} wider-family cities`}.</span></a>` : ""}
       <a class="tile2" href="#/related"><b>How are we related?</b><span>Pick any two people to trace their link, or explore double cousins and tangled roots.</span></a>
-      <a class="tile2" href="#/service"><b>Military service</b><span>${(D.service || []).length} relatives' service, stop by stop on a map.</span></a>
+      ${svAll ? `<a class="tile2" href="#/service"><b>Military service</b><span>${svOwn ? `${svOwn} relatives' service` : `${svAll} wider-family service routes`}, stop by stop on a map.</span></a>` : ""}
       <a class="tile2" href="#/work"><b>Work &amp; wealth</b><span>How the family made a living, and what they owned, across the centuries.</span></a>
       <a class="tile2" href="#/years"><b>Time machine &amp; ages</b><span>Pick any year to see who was alive, or see what ancestors were doing at your age.</span></a>
       <a class="tile2" href="#/almanac"><b>Family almanac</b><span>Browse all 12 months of family birthdays, weddings, and milestones, or check your own date.</span></a>
-      <a class="tile2" href="#/records"><b>Records</b><span>${recCount} original documents you can look at closely.</span></a>
-      ${(D.signatures || []).length ? `<a class="tile2" href="#/signatures"><b>In their own hand</b><span>${(D.signatures || []).length} ancestor signatures, monograms, house marks, and seals across four centuries.</span></a>` : ""}
+      ${(recCount || totalRecs) ? `<a class="tile2" href="#/records"><b>Records</b><span>${recCount ? `${recCount} original documents you can look at closely.` : `${totalRecs} original documents in the wider family archive.`}</span></a>` : ""}
+      ${sgAll ? `<a class="tile2" href="#/signatures"><b>In their own hand</b><span>${sgOwn ? `${sgOwn} ancestor signatures` : `Signatures (${sgAll} in the wider family)`}, monograms, house marks, and seals across four centuries.</span></a>` : ""}
       <a class="tile2" href="#/numbers"><b>Numbers &amp; survival</b><span>Lifespans, seasonal weddings, historical medicine and survival, and names handed down.</span></a>
     </div>
     <p style="margin-top:16px"><button class="btn" type="button" data-surprise>Surprise me: show me an ancestor</button></p></section>
@@ -8108,7 +8194,7 @@ function showRelated(a, b) {
           for (const x in da) if (x in db && (!meet || da[x] + db[x] < da[meet] + db[meet])) meet = x;
           if (meet) {
             const rb = a === ME.anchor ? relLabel(b) : "";
-            out = `<p class="relsay">${esc(relPersonName(a))} and ${esc(relPersonName(b))} are not related to each other by blood${rb ? ` (${esc(relPersonName(b))} is ${esc(rb)})` : ""}. Their two families come together in ${known(meet) ? esc(relPersonName(meet)) : "a living relative"}, who descends from both.</p><div class="reltop">${card(meet)}</div>`;
+            out = `<p class="relsay">${mine ? "You" : esc(relPersonName(a))} and ${esc(relPersonName(b))} are not related to each other by blood${rb ? ` (${esc(relPersonName(b))} is ${esc(rb[0].toLowerCase() + rb.slice(1))})` : ""}. Their two families come together in ${known(meet) ? esc(relPersonName(meet)) : "a living relative"}, who descends from both.</p><div class="reltop">${card(meet)}</div>`;
           } else {
             const br = marriageBridge(a, b);
             if (br) {
@@ -8117,7 +8203,7 @@ function showRelated(a, b) {
               const whoY = ry && ry !== "you" ? `, and ${esc(relPersonName(b))} is ${esc(known(br.y) ? firstName(br.y) : relPersonName(br.y))}'s ${esc(ry)}` : "";
               const col = ks => ks.map(k => stem + card(k)).join("");
               const p2 = br.p2, one = !p2.left.length || !p2.right.length;
-              out = `<p class="relsay">${esc(relPersonName(a))} and ${esc(relPersonName(b))} are connected by marriage: ${whoX} married ${esc(relPersonName(br.y))}${whoY}.</p>
+              out = `<p class="relsay">${mine ? "You" : esc(relPersonName(a))} and ${esc(relPersonName(b))} are connected by marriage: ${whoX} married ${esc(relPersonName(br.y))}${whoY}.</p>
                 <div class="reltop">${card(br.x)}${card(br.y)}</div>
                 ${br.y !== b ? `<p class="hint" style="margin-top:18px">${esc(known(br.y) ? firstName(br.y) : relPersonName(br.y))}'s blood link to ${esc(relPersonName(b))}:</p>
                 <div class="reltop">${card(p2.top)}${p2.mate ? card(p2.mate) : ""}</div>

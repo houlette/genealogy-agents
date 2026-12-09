@@ -2025,6 +2025,163 @@ class FrontEndTests(unittest.TestCase):
         self.assertEqual(out["spNona"], [["I20", 99, True]])
         self.assertEqual(out["spScenes"], [])
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_sibling_perspectives_main_joined_and_inlaw_spouses(self):
+        out = self.run_app("""
+          ROOTNAME = "Adrian";
+          OWNER = "Ryan";
+          P = {
+            I1: {n: "Ryan Main", sn: "Main", sx: "M", lv: 1, by: 1980, famc: ["F1"], fams: ["F2"]},
+            I2: {n: "Dad Main", sn: "Main", sx: "M", lv: 1, by: 1950, famc: ["F3"], fams: ["F1"]},
+            I3: {n: "Mom Main", sn: "Trex", sx: "F", lv: 1, by: 1952, famc: [], fams: ["F1"]},
+            I11: {n: "Bro Main", sn: "Main", sx: "M", lv: 1, by: 1982, famc: ["F1"], fams: ["F11"]},
+            I766: {n: "Dana Inlaw", sn: "Inlaw", sx: "F", lv: 1, by: 1983, famc: [], fams: ["F11"]},
+            I50: {
+              n: "George MainAnc", sn: "Main", sx: "M", by: 1840, dy: 1910, famc: [], fams: ["F3"],
+              ev: [
+                {t: "Born", d: "1840", y: 1840, pl: "Bremen", pk: "Bremen, Germany", tx: ""},
+                {t: "Immigrated", d: "1865", y: 1865, pl: "Baltimore, Maryland", pk: "Baltimore, Maryland, USA", tx: ""},
+                {t: "Died", d: "1910", y: 1910, pl: "Ohio", pk: "Ohio, USA", tx: ""},
+              ],
+            },
+            I729: {n: "Laura Joined", sn: "Joined", sx: "F", lv: 1, by: 1981, famc: ["F100"], fams: ["F2"]},
+            I730: {n: "Adrian Main", sn: "Main", sx: "M", lv: 1, by: 2015, famc: ["F2"], fams: []},
+            I1000002: {n: "Joined Dad", sn: "Joined", sx: "M", lv: 1, by: 1951, famc: ["F101"], fams: ["F100"]},
+            I1000003: {n: "Joined Mom", sn: "Rose", sx: "F", lv: 1, by: 1953, famc: [], fams: ["F100"]},
+            I1000004: {n: "Joined Sib", sn: "Joined", sx: "M", lv: 1, by: 1985, famc: ["F100"], fams: []},
+            I1000050: {
+              n: "Joseph JoinedAnc", sn: "Joined", sx: "M", by: 1835, dy: 1905, famc: [], fams: ["F101"],
+              ev: [
+                {t: "Born", d: "1835", y: 1835, pl: "Devon, England", pk: "Devon, England", tx: ""},
+                {t: "Lived", d: "1875", y: 1875, pl: "Oregon", pk: "Oregon, USA", tx: ""},
+                {t: "Died", d: "1905", y: 1905, pl: "Oregon", pk: "Oregon, USA", tx: ""},
+              ],
+            },
+          };
+          F = {
+            F1: {h: "I2", w: "I3", c: ["I1", "I11"], ev: []},
+            F2: {h: "I1", w: "I729", c: ["I730"], ev: []},
+            F3: {h: "I50", w: null, c: ["I2"], ev: []},
+            F11: {h: "I11", w: "I766", c: [], ev: []},
+            F100: {h: "I1000002", w: "I1000003", c: ["I729", "I1000004"], ev: []},
+            F101: {h: "I1000050", w: null, c: ["I1000002"], ev: []},
+          };
+          IMG = {k1: {yr: 1870, people: ["I50"], file: "a.jpg", title: "Main doc", cite: "c"}};
+          PL = {}; H = []; LINES = [];
+          D = {
+            root: "I730",
+            joined: [{offset: 1000000, label: "Laura's family", same: ["I729", "I1", "I730"]}],
+            people: P, fams: F, images: IMG, places: PL, history: H, lines: LINES,
+            stories: [{slug: "main-st", line: "Main", title: "Main Story", subtitle: "Sub", steps: [{person: "I50"}]}],
+            curiosities: [{slug: "main-cu", y: 1870, people: ["I50"]}],
+            plats: [{slug: "main-pl", y: 1870, people: ["I50"], courses: []}],
+            signatures: [{slug: "main-sg", y: 1870, people: ["I50"]}],
+            service: [{person: "I50", war: "Civil War", stops: []}],
+            neighborhoods: [{slug: "main-nb", stops: [{people: ["I50"]}]}],
+            villages: [{slug: "main-vl", places: [{people: ["I50"]}], ties: []}],
+            voyages: [{slug: "main-vy", y: 1865, ship: "Hansa", people: ["I50"]}],
+          };
+          const dummyEl = () => ({innerHTML: "", value: "", hidden: false, style: {}, classList: {add() {}, remove() {}, toggle() {}}, setAttribute() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}});
+          const viewEl = Object.assign(dummyEl(), {clientWidth: 900});
+          document.querySelector = sel => sel === "#view" ? viewEl : dummyEl();
+          document.querySelectorAll = () => [];
+          globalThis.window = {scrollTo() {}};
+
+          const reset = (anchor, name) => {
+            ME = {anchor, self: true, name, email: "sib@example.org"};
+            SIDE = "own"; FAMSCOPE = null; VY.cache = null;
+            ST.allSides = false; CU.allSides = false; REC.all = false; VY.allSides = false;
+            for (const k of Object.keys(UPC)) delete UPC[k];
+            for (const k of Object.keys(MYLINES_CACHE)) delete MYLINES_CACHE[k];
+          };
+
+          // 1. Main-tree married sibling (I11, spouse I766 has 0 parents in tree)
+          reset("I11", "Bro Main");
+          const mainSib = {
+            hasSide: !!sideInfo(),
+            ownFilter: hasOwnBranchFilter(),
+            roots: activeRoots(),
+            relLaura: relLabel("I729"),
+            relJoinedAnc: relLabel("I1000050"),
+            vyOwn: voyagesForSide("own").list.map(v => v.slug),
+            vyFiltered: voyagesForSide("own").filtered,
+            vySwitch: branchSwitchHtml(false, voyagesForSide),
+            stOwn: storiesForSide("own").list.length,
+          };
+
+          // 2. Joined-tree sibling (I1000004, Laura's brother)
+          reset("I1000004", "Joined Sib");
+          const jSt0 = storiesForSide("own");
+          const jCu0 = curiositiesForSide("own");
+          const jRc0 = recordsForSide("own");
+          const jVy0 = voyagesForSide("own");
+          showHome();
+          const jHomeHtml = viewEl.innerHTML;
+          showRelated("I1000004", "I50");
+          const jRelHtml = viewEl.innerHTML;
+          // Deep link on single-branch sibling auto-expands allSides
+          syncSideForSlug(false, false, CU, "allSides");
+          const jCuAfterDeepLink = curiositiesForSide("own", CU.allSides).list.length;
+          const jCuSwitch = branchSwitchHtml(CU.allSides, curiositiesForSide);
+          const joinedSib = {
+            hasSide: !!sideInfo(),
+            ownFilter: hasOwnBranchFilter(),
+            roots: activeRoots(),
+            relRyan: relLabel("I1"),
+            relMainAnc: relLabel("I50"),
+            st0: jSt0,
+            cu0: jCu0,
+            rc0: jRc0,
+            vyOwn: jVy0.list.map(v => v.slug),
+            vyFiltered: jVy0.filtered,
+            cuAfterDeepLink: jCuAfterDeepLink,
+            hasSwitchBackBtn: jCuSwitch.includes('data-allbranch="0"'),
+            homeNoZeroRecords: !jHomeHtml.includes("0 original records") && !jHomeHtml.includes("Read a story"),
+            relGrammar: jRelHtml.includes("You and George MainAnc are connected by marriage: your sister Laura Joined married Ryan Main, and George MainAnc is Ryan's grandfather."),
+          };
+
+          // 3. Sibling's parentless spouse (I766, married to I11)
+          reset("I766", "Dana Inlaw");
+          const inlawSpouse = {
+            treeRoot: sideTreeRoot(),
+            roots: activeRoots(),
+            whose: sideWhosePlain(),
+            ownFilter: hasOwnBranchFilter(),
+            stOwn: storiesForSide("own").list.length,
+          };
+
+          JSON.stringify({mainSib, joinedSib, inlawSpouse})""")
+        self.assertFalse(out["mainSib"]["hasSide"])
+        self.assertTrue(out["mainSib"]["ownFilter"])
+        self.assertEqual(out["mainSib"]["roots"], ["I11"])
+        self.assertEqual(out["mainSib"]["relLaura"], "Wife of your brother")
+        self.assertEqual(out["mainSib"]["relJoinedAnc"], "Laura's grandfather")
+        self.assertEqual(out["mainSib"]["vyOwn"], ["main-vy"])
+        self.assertTrue(out["mainSib"]["vyFiltered"])
+        self.assertIn('data-allbranch="1"', out["mainSib"]["vySwitch"])
+        self.assertEqual(out["mainSib"]["stOwn"], 1)
+
+        self.assertFalse(out["joinedSib"]["hasSide"])
+        self.assertTrue(out["joinedSib"]["ownFilter"])
+        self.assertEqual(out["joinedSib"]["roots"], ["I1000004"])
+        self.assertEqual(out["joinedSib"]["relRyan"], "Husband of your sister")
+        self.assertEqual(out["joinedSib"]["relMainAnc"], "Ryan's grandfather")
+        self.assertEqual(out["joinedSib"]["st0"], {"list": [], "total": 1, "filtered": True})
+        self.assertEqual(out["joinedSib"]["cu0"], {"list": [], "total": 1, "filtered": True})
+        self.assertEqual(out["joinedSib"]["rc0"], {"list": [], "total": 1, "filtered": True})
+        self.assertEqual(out["joinedSib"]["vyOwn"], ["auto-i1000050"])
+        self.assertTrue(out["joinedSib"]["vyFiltered"])
+        self.assertEqual(out["joinedSib"]["cuAfterDeepLink"], 1)
+        self.assertTrue(out["joinedSib"]["hasSwitchBackBtn"])
+        self.assertTrue(out["joinedSib"]["homeNoZeroRecords"])
+        self.assertTrue(out["joinedSib"]["relGrammar"])
+
+        self.assertEqual(out["inlawSpouse"]["treeRoot"], "I11")
+        self.assertEqual(out["inlawSpouse"]["roots"], ["I11"])
+        self.assertEqual(out["inlawSpouse"]["whose"], "Bro's")
+        self.assertTrue(out["inlawSpouse"]["ownFilter"])
+        self.assertEqual(out["inlawSpouse"]["stOwn"], 1)
+
 
 @unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")
 class DeepPedigreeTests(unittest.TestCase):

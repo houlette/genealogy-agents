@@ -423,14 +423,10 @@ def private_data():
     return _priv["data"]
 
 
-def visible_living(reader):
-    """The grandparents rule, applied to the reader and the reader's spouses: living people who are their ancestors
-    or descendants, descendants of their parents and grandparents, and spouses of all of these. The admin sees everyone."""
-    d = private_data()
-    living = set(d["living"])
-    if ADMIN_EMAIL and reader.get("email") == ADMIN_EMAIL:
-        return living
-    me, g = reader.get("person"), d["graph"]
+def close_family(reader):
+    """Everyone (living or deceased) within the grandparents rule of the reader and the reader's spouses:
+    their ancestors and descendants, descendants of their parents and grandparents, and spouses of all of these."""
+    me, g = reader.get("person"), private_data()["graph"]
     if not me or me not in g:
         return set()
     seeds = {me} | {s for s in g[me]["s"] if s in g}
@@ -457,19 +453,30 @@ def visible_living(reader):
         core.add(k)
         stack += [c for c in g[k]["c"] if c in g and c not in core]
     core |= {s for k in list(core) for s in g[k]["s"]}
-    return core & living
+    return core
+
+
+def visible_living(reader):
+    """The grandparents rule, applied to the reader and the reader's spouses: living people who are their ancestors
+    or descendants, descendants of their parents and grandparents, and spouses of all of these. The admin sees everyone."""
+    living = set(private_data()["living"])
+    if ADMIN_EMAIL and reader.get("email") == ADMIN_EMAIL:
+        return living
+    return close_family(reader) & living
 
 
 def private_for(reader):
     d = private_data()
     is_admin = bool(ADMIN_EMAIL and reader.get("email") == ADMIN_EMAIL)
-    vis = visible_living(reader)
+    living = set(d["living"])
+    close = set() if is_admin else close_family(reader)
+    vis = living if is_admin else (close & living)
     people = {k: v for k, v in d["people"].items()
-              if is_admin or k in vis or (k not in d["living"] and set(d["audience"].get(k, [])) & vis)}
+              if is_admin or k in vis or (k not in living and k in close and (set(d["audience"].get(k, [])) & vis))}
     # A family with a living member is shown only if one of its living members is visible.
     members = {}
     for k, p in d["people"].items():
-        for f in p.get("fams", []) if k in d["living"] else []:
+        for f in p.get("fams", []) if k in living else []:
             members.setdefault(f, set()).add(k)
     fams = {f: v for f, v in d["fams"].items() if is_admin or (members.get(f, set()) & vis)}
     imgs = set(d["images"]) if is_admin else {i for p in people.values() for i in p.get("img", [])}
@@ -598,16 +605,22 @@ def _tokens(s):
 
 def guess_people(name, birth_name=""):
     """Living people in the tree whose first given name and surname match what the requester typed. The
-    surname may be the last word of the name or the surname at birth. The admin still confirms the choice,
-    because the linked person is where the site opens and decides which living relatives the reader sees."""
+    surname may be the last word of the name, the surname at birth, or a spouse's surname in the tree. The
+    admin still confirms the choice, because the linked person is where the site opens and decides which
+    living relatives the reader sees."""
     t = _tokens(name)
     if len(t) < 2:
         return []
     given, surnames = t[0], {t[-1]} | set(_tokens(birth_name)[-1:])
+    d = private_data()
+    names, graph = d.get("names", {}), d.get("graph", {})
     out = []
-    for k, n in private_data().get("names", {}).items():
+    for k, n in names.items():
         nt = _tokens(n)
-        if len(nt) >= 2 and nt[0] == given and nt[-1] in surnames:
+        if len(nt) < 2 or nt[0] != given:
+            continue
+        sp_surnames = {_tokens(names[s])[-1] for s in graph.get(k, {}).get("s", []) if s in names and _tokens(names[s])}
+        if nt[-1] in surnames or (sp_surnames & surnames):
             out.append(k)
     return out
 

@@ -559,6 +559,7 @@ class Review(AppCase):
         m = self.mod
         self.assertEqual(m.guess_people("Nora Adler"), ["I6"])
         self.assertEqual(m.guess_people("Nora Smith", "Adler"), ["I6"])
+        self.assertEqual(m.guess_people("Rita Clarke"), ["I9"])   # spouse I8's surname without birth_name
         self.assertEqual(m.guess_people("Nóra Adler"), ["I6"])
         self.assertEqual(m.guess_people("Nora"), [])
         self.assertEqual(m.guess_people("Zed Adler"), [])
@@ -690,6 +691,28 @@ class GrandparentsRule(AppCase):
         self.assertEqual(set(d["people"]), {"I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10", "I2"})   # I2: deceased, audience I8
         self.assertEqual(set(d["fams"]), {"F1", "F2"})
         self.assertEqual(set(d["images"]), {"pic6"})
+
+    def test_sibling_does_not_get_inlaw_grandparents_private_notes(self):
+        # Add Mia's (I5) living brother I14 via parents I20/I21, and include Karl (I3) in deceased Ida's (I2) audience.
+        d = make_private()
+        d["graph"]["I20"] = {"p": [], "c": ["I5", "I14"], "s": []}
+        d["graph"]["I5"]["p"] = ["I20"]
+        d["graph"]["I14"] = {"p": ["I20"], "c": [], "s": []}
+        d["living"].append("I14")
+        d["people"]["I14"] = {"n": "Evan Bell"}
+        d["names"]["I14"] = "Evan Bell"
+        d["audience"]["I2"] = ["I3", "I8"]
+        path = os.path.join(self.priv, "private.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        os.utime(path, (time.time() + 10, time.time() + 10))
+        # I14 sees sister Mia (I5), brother-in-law Karl (I3), and niece/nephew I6/I7, but NOT Karl's deceased mother Ida (I2).
+        sib_priv = self.mod.private_for({"email": "evan@example.org", "person": "I14"})
+        self.assertIn("I3", sib_priv["people"])
+        self.assertNotIn("I2", sib_priv["people"])
+        # Mia (I5) herself is married to Karl (I3), so Karl's mother Ida (I2) IS in Mia's close family.
+        mia_priv = self.mod.private_for({"email": "mia@example.org", "person": "I5"})
+        self.assertIn("I2", mia_priv["people"])
 
     def test_api_private_for_unlinked_reader_is_empty(self):
         self.add_reader("amy@example.org", None)
@@ -941,6 +964,86 @@ class PublicJsonReread(Settings):
             json.dump(data, f)
         os.utime(self.public_file, (time.time() + 10, time.time() + 10))
         self.assertEqual(self.mod.site_name(), "Renamed")
+
+
+class PurePrivacyAndGuess(unittest.TestCase):
+    """Runs close_family, visible_living, private_for and guess_people even when FastAPI or Python 3.12 is absent."""
+
+    def load_pure_app(self, priv_data):
+        import sys
+        import types
+        if sys.version_info >= (3, 12):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            priv_dir = os.path.join(tmp.name, "private")
+            data_dir = os.path.join(tmp.name, "data")
+            os.makedirs(priv_dir)
+            os.makedirs(data_dir)
+            with open(os.path.join(priv_dir, "private.json"), "w", encoding="utf-8") as f:
+                json.dump(priv_data, f)
+            env = {"ADMIN_EMAIL": ADMIN, "DATA_DIR": data_dir, "PRIVATE_DIR": priv_dir, "BASE_URL": BASE}
+
+            class DummyApp:
+                def __init__(self, *a, **kw):
+                    pass
+                def on_event(self, *a, **kw):
+                    return lambda fn: fn
+                def get(self, *a, **kw):
+                    return lambda fn: fn
+                def post(self, *a, **kw):
+                    return lambda fn: fn
+
+            fake_fastapi = types.ModuleType("fastapi")
+            fake_fastapi.FastAPI = DummyApp
+            for attr in ("File", "Form", "Request", "UploadFile"):
+                setattr(fake_fastapi, attr, lambda *a, **kw: None)
+            fake_resp = types.ModuleType("fastapi.responses")
+            for attr in ("FileResponse", "HTMLResponse", "JSONResponse", "RedirectResponse", "Response"):
+                setattr(fake_resp, attr, object)
+
+            mods = {} if HAVE_APP_DEPS else {"fastapi": fake_fastapi, "fastapi.responses": fake_resp}
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.dict(sys.modules, mods):
+                spec = importlib.util.spec_from_file_location("family_app_pure", APP_PATH)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+            return mod
+
+        # Python < 3.12 fallback: extract the pure helper functions directly from family-app/app.py source.
+        with open(APP_PATH, encoding="utf-8") as f:
+            src = f.read()
+        ns = {"re": re, "unicodedata": __import__("unicodedata"), "ADMIN_EMAIL": ADMIN,
+              "private_data": lambda: priv_data}
+        for fn_name in ("close_family", "visible_living", "private_for", "_tokens", "guess_people"):
+            m = re.search(rf"(?ms)^def {fn_name}\(.*?(?=\n(?:def |@app\.|# ---))", src)
+            self.assertIsNotNone(m, fn_name)
+            exec(m.group(0), ns)
+        mod = types.SimpleNamespace(**ns)
+        return mod
+
+    def test_cross_inlaw_recent_notes_blocked_and_married_surname_guessed(self):
+        d = make_private()
+        d["graph"]["I20"] = {"p": [], "c": ["I5", "I14"], "s": []}
+        d["graph"]["I5"]["p"] = ["I20"]
+        d["graph"]["I14"] = {"p": ["I20"], "c": [], "s": []}
+        d["living"].append("I14")
+        d["people"]["I14"] = {"n": "Evan Bell"}
+        d["names"]["I14"] = "Evan Bell"
+        d["audience"]["I2"] = ["I3", "I8"]
+        mod = self.load_pure_app(d)
+
+        # Sibling I14 sees brother-in-law Karl (I3) as spouse of sister Mia (I5),
+        # but must NOT receive private notes on Karl's deceased mother Ida (I2).
+        sib = mod.private_for({"email": "evan@example.org", "person": "I14"})
+        self.assertIn("I3", sib["people"])
+        self.assertNotIn("I2", sib["people"])
+
+        # Mia (I5) and granddaughter Nora (I6) DO receive Ida (I2).
+        self.assertIn("I2", mod.private_for({"email": "mia@example.org", "person": "I5"})["people"])
+        self.assertIn("I2", mod.private_for({"email": "nora@example.org", "person": "I6"})["people"])
+
+        # Married surname lookup matches Rita Dunn (I9, married to Paul Clarke I8) even without birth_name.
+        self.assertEqual(mod.guess_people("Rita Clarke"), ["I9"])
+        self.assertEqual(mod.guess_people("Mia Adler"), ["I5"])
 
 
 class Neutral(unittest.TestCase):
