@@ -215,10 +215,14 @@ def have_image(f):
     return resolve_source_path(f) is not None
 
 
+_S3_DISABLED = False
+
+
 def fetch_image(f):
     """A temporary local copy of an archived image, or None. The caller deletes it."""
+    global _S3_DISABLED
     a = archive()
-    if not a["s"].get("bucket") or f not in a["listed"] or not shutil.which("aws"):
+    if _S3_DISABLED or not a["s"].get("bucket") or f not in a["listed"] or not shutil.which("aws"):
         return None
     import subprocess
     import tempfile
@@ -226,10 +230,16 @@ def fetch_image(f):
     os.close(fd)
     url = a["sa"].s3_url(a["s"]) + f[len("sources/"):]
     try:
-        if subprocess.call(a["sa"].aws(["s3", "cp", url, tmp, "--only-show-errors"], a["s"])) == 0:
+        r = subprocess.run(a["sa"].aws(["s3", "cp", url, tmp, "--only-show-errors"], a["s"]),
+                           capture_output=True, text=True)
+        if r.returncode == 0:
             return tmp
+        err = (r.stderr or "") + (r.stdout or "")
+        if any(msg in err for msg in ("could not be found", "Unable to locate credentials",
+                                      "Could not connect to the endpoint", "Operation not permitted")):
+            _S3_DISABLED = True
     except OSError:
-        pass
+        _S3_DISABLED = True
     if os.path.exists(tmp):
         os.remove(tmp)
     return None

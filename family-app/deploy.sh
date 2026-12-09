@@ -31,7 +31,13 @@ if [ -z "$HOST" ]; then
   echo "deploy: no server. Set deploy.ssh_host in site-src/site.json or pass user@host." >&2
   exit 2
 fi
-python3 tools/build_site.py
+PYTHON=python3
+if ! "$PYTHON" -c "import PIL, markdown" >/dev/null 2>&1; then
+  for cand in scratch/site-venv/bin/python3 .venv/bin/python3 /usr/bin/python3; do
+    if [ -x "$cand" ] && "$cand" -c "import PIL, markdown" >/dev/null 2>&1; then PYTHON="$cand"; break; fi
+  done
+fi
+"$PYTHON" tools/build_site.py
 rsync -az --delete site/ "$HOST:$DIR/site/"
 rsync -az --delete private/ "$HOST:$DIR/private/"
 CHANGED=$(rsync -az --itemize-changes --exclude __pycache__ --exclude family.env --exclude data/ family-app/ "$HOST:$DIR/app/" | grep -v '/$' || true)
