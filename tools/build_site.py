@@ -1157,6 +1157,11 @@ def main():
                          and names[k].strip().lower() not in non_living_names]
 
     places_raw = read_json(os.path.join(SRC, "places.json"), {})
+    for entry, _ in joined_specs:
+        if entry.get("places_overrides"):
+            for k, v in read_json(entry["places_overrides"], {}).items():
+                if not k.startswith("_") and isinstance(v, dict):
+                    places_raw[k] = dict(places_raw.get(k, {}), **v)
     for k, v in read_json(os.path.join(SRC, "places-overrides.json"), {}).items():
         if not k.startswith("_"):
             places_raw[k] = dict(places_raw.get(k, {}), **v)
@@ -1321,13 +1326,44 @@ def main():
 
     history = read_json(os.path.join(SRC, "history-events.json"), {}).get("events", [])
 
-    # Military service routes (site-src/service.json): only for people who are in the tree and not living.
+    def _map_pid(raw_pid, idmap):
+        s = str(raw_pid or "").strip("@")
+        return idmap.get(s, s) if idmap else s
+
+    def _map_pids(raw_pids, idmap):
+        return [_map_pid(p, idmap) for p in (raw_pids or [])]
+
+    def _dedup_slug(item_copy, seen_slugs):
+        sl = item_copy.get("slug")
+        if sl:
+            if sl in seen_slugs:
+                base = sl
+                sl = f"joined-{base}"
+                n = 2
+                while sl in seen_slugs:
+                    sl = f"joined-{base}-{n}"
+                    n += 1
+                item_copy["slug"] = sl
+            seen_slugs.add(sl)
+        return item_copy
+
+    # Military service routes (site-src/service.json + optional joined service): only for people who are in the tree and not living.
+    raw_service = list(read_json(os.path.join(SRC, "service.json"), {}).get("service", []))
+    for entry, idmap in joined_specs:
+        if entry.get("service"):
+            for js in read_json(entry["service"], {}).get("service", []):
+                sc = dict(js)
+                if "person" in sc:
+                    sc["person"] = _map_pid(sc["person"], idmap)
+                raw_service.append(sc)
     service = []
-    for s in read_json(os.path.join(SRC, "service.json"), {}).get("service", []):
-        if s["person"] not in people:
-            story_problems.append(f"service.json: no such person {s['person']}")
-        elif s["person"] in living:
-            raise SystemExit(f"service.json: {s['person']} is living and may not appear")
+    for s in raw_service:
+        spid = str(s.get("person") or "").strip("@")
+        s = dict(s, person=spid)
+        if spid not in people:
+            story_problems.append(f"service.json: no such person {spid}")
+        elif spid in living:
+            raise SystemExit(f"service.json: {spid} is living and may not appear")
         else:
             service.append(s)
 
@@ -1430,8 +1466,19 @@ def main():
                 pub_people[pid]["img"] = sorted(set((pub_people[pid].get("img") or []) + [key]))
         portrait_count += 1
 
+    raw_neighborhoods = list(read_json(os.path.join(SRC, "neighborhoods.json"), {}).get("neighborhoods", []))
+    nb_slugs = {nb.get("slug") for nb in raw_neighborhoods if nb.get("slug")}
+    for entry, idmap in joined_specs:
+        if entry.get("neighborhoods"):
+            for jnb in read_json(entry["neighborhoods"], {}).get("neighborhoods", []):
+                nbc = _dedup_slug(dict(jnb), nb_slugs)
+                nbc["stops"] = [
+                    dict(st, people=_map_pids(st.get("people"), idmap))
+                    for st in jnb.get("stops", [])
+                ]
+                raw_neighborhoods.append(nbc)
     neighborhoods = []
-    for nb in read_json(os.path.join(SRC, "neighborhoods.json"), {}).get("neighborhoods", []):
+    for nb in raw_neighborhoods:
         nb_copy = dict(nb)
         stops_out = []
         for st in nb.get("stops", []):
@@ -1463,9 +1510,19 @@ def main():
                 raise SystemExit(f"neighborhoods.json: {lnm} is living and may not appear")
         neighborhoods.append(nb_copy)
 
-    # Immigrant crossings (site-src/voyages.json): only non-living people may appear.
+    # Immigrant crossings (site-src/voyages.json + optional joined voyages): only non-living people may appear.
+    raw_voyages = list(read_json(os.path.join(SRC, "voyages.json"), {}).get("voyages", []))
+    vy_slugs = {vy.get("slug") for vy in raw_voyages if vy.get("slug")}
+    for entry, idmap in joined_specs:
+        if entry.get("voyages"):
+            for jvy in read_json(entry["voyages"], {}).get("voyages", []):
+                vyc = _dedup_slug(dict(jvy), vy_slugs)
+                vyc["people"] = _map_pids(jvy.get("people"), idmap)
+                if isinstance(jvy.get("passengers"), dict):
+                    vyc["passengers"] = {_map_pid(k, idmap): v for k, v in jvy["passengers"].items()}
+                raw_voyages.append(vyc)
     voyages = []
-    for vy in read_json(os.path.join(SRC, "voyages.json"), {}).get("voyages", []):
+    for vy in raw_voyages:
         vy_copy = dict(vy)
         valid_pids = []
         for pid in vy.get("people", []):
@@ -1518,8 +1575,21 @@ def main():
                 out.append(pid)
         return out
 
+    raw_villages = list(read_json(os.path.join(SRC, "villages.json"), {}).get("villages", []))
+    vl_slugs = {vl.get("slug") for vl in raw_villages if vl.get("slug")}
+    for entry, idmap in joined_specs:
+        if entry.get("villages"):
+            for jvl in read_json(entry["villages"], {}).get("villages", []):
+                vlc = _dedup_slug(dict(jvl), vl_slugs)
+                vlc["places"] = [dict(p, people=_map_pids(p.get("people"), idmap)) for p in jvl.get("places", [])]
+                vlc["ties"] = [dict(t, people=_map_pids(t.get("people"), idmap)) for t in jvl.get("ties", [])]
+                if jvl.get("disambiguations"):
+                    vlc["disambiguations"] = [
+                        dict(d, people=_map_pids(d.get("people"), idmap)) for d in jvl.get("disambiguations", [])
+                    ]
+                raw_villages.append(vlc)
     villages = []
-    for vl in read_json(os.path.join(SRC, "villages.json"), {}).get("villages", []):
+    for vl in raw_villages:
         vl_copy = dict(vl)
         places_out = []
         for pl_item in vl.get("places", []):
@@ -1553,9 +1623,22 @@ def main():
                 raise SystemExit(f"villages.json: {lnm} is living and may not appear")
         villages.append(vl_copy)
 
-    # Frontier land grants, survey plats & chains of title (site-src/plats.json): only non-living people may appear.
+    # Frontier land grants, survey plats & chains of title (site-src/plats.json + optional joined plats): only non-living people may appear.
+    raw_plats = list(read_json(os.path.join(SRC, "plats.json"), {}).get("plats", []))
+    pl_slugs = {pl.get("slug") for pl in raw_plats if pl.get("slug")}
+    for entry, idmap in joined_specs:
+        if entry.get("plats"):
+            for jpl in read_json(entry["plats"], {}).get("plats", []):
+                plc = _dedup_slug(dict(jpl), pl_slugs)
+                plc["people"] = _map_pids(jpl.get("people"), idmap)
+                if jpl.get("transfers"):
+                    plc["transfers"] = [
+                        dict(tr, people=_map_pids(tr.get("people"), idmap)) if "people" in tr else dict(tr)
+                        for tr in jpl.get("transfers", [])
+                    ]
+                raw_plats.append(plc)
     plats = []
-    for pl in read_json(os.path.join(SRC, "plats.json"), {}).get("plats", []):
+    for pl in raw_plats:
         pl_copy = dict(pl)
         pl_copy["people"] = _clean_pid_list(pl.get("people"), "plats.json")
         if (pl_copy.get("lat") is None or pl_copy.get("lon") is None) and pl_copy.get("place"):
@@ -1608,9 +1691,17 @@ def main():
                     pub_people[pid]["img"] = sorted(set((pub_people[pid].get("img") or []) + [key]))
         return os.path.basename(fpath)
 
-    # Short 1-minute archival scene cards (site-src/curiosities.json): only non-living people may appear.
+    # Short 1-minute archival scene cards (site-src/curiosities.json + optional joined curiosities): only non-living people may appear.
+    raw_curiosities = list(read_json(os.path.join(SRC, "curiosities.json"), {}).get("curiosities", []))
+    cu_slugs = {cu.get("slug") for cu in raw_curiosities if cu.get("slug")}
+    for entry, idmap in joined_specs:
+        if entry.get("curiosities"):
+            for jcu in read_json(entry["curiosities"], {}).get("curiosities", []):
+                cuc = _dedup_slug(dict(jcu), cu_slugs)
+                cuc["people"] = _map_pids(jcu.get("people"), idmap)
+                raw_curiosities.append(cuc)
     curiosities = []
-    for cu in read_json(os.path.join(SRC, "curiosities.json"), {}).get("curiosities", []):
+    for cu in raw_curiosities:
         cu_copy = dict(cu)
         cu_copy["people"] = _clean_pid_list(cu.get("people"), "curiosities.json")
         if cu_copy.get("files"):
@@ -1629,9 +1720,17 @@ def main():
                 raise SystemExit(f"curiosities.json: {lnm} is living and may not appear")
         curiosities.append(cu_copy)
 
-    # Signatures, house marks, monograms & seals gallery (site-src/signatures.json): only non-living people may appear.
+    # Signatures, house marks, monograms & seals gallery (site-src/signatures.json + optional joined signatures): only non-living people may appear.
+    raw_signatures = list(read_json(os.path.join(SRC, "signatures.json"), {}).get("signatures", []))
+    sg_slugs = {sg.get("slug") for sg in raw_signatures if sg.get("slug")}
+    for entry, idmap in joined_specs:
+        if entry.get("signatures"):
+            for jsg in read_json(entry["signatures"], {}).get("signatures", []):
+                sgc = _dedup_slug(dict(jsg), sg_slugs)
+                sgc["people"] = _map_pids(jsg.get("people"), idmap)
+                raw_signatures.append(sgc)
     signatures = []
-    for sg in read_json(os.path.join(SRC, "signatures.json"), {}).get("signatures", []):
+    for sg in raw_signatures:
         sg_copy = dict(sg)
         sg_copy["people"] = _clean_pid_list(sg.get("people"), "signatures.json")
         if sg_copy.get("file"):

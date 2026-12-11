@@ -2468,6 +2468,128 @@ class JoinedContentAndPortraitsTests(unittest.TestCase):
             with unittest.mock.patch("shutil.which", return_value=None):
                 self.assertIsNone(bs.fetch_image("sources/x.jpg"))
 
+    def test_joined_tree_feature_jsons_remap_ids_and_deduplicate_slugs(self):
+        partner_ged = (
+            "0 HEAD\n"
+            "0 @I1@ INDI\n1 NAME Pat /Partner/\n1 SEX F\n1 BIRT\n2 DATE 1975\n1 FAMC @F1@\n"
+            "0 @I2@ INDI\n1 NAME Arthur /Roe/\n1 SEX M\n1 BIRT\n2 DATE 1850\n1 DEAT\n2 DATE 1920\n1 FAMS @F1@\n"
+            "0 @I3@ INDI\n1 NAME Clara /Roe/\n1 SEX F\n1 BIRT\n2 DATE 1950\n"
+            "0 @F1@ FAM\n1 HUSB @I2@\n1 CHIL @I1@\n"
+            "0 TRLR\n"
+        )
+        site_cfg = {
+            "joined_trees": [
+                {
+                    "file": "site-src/trees/partner.ged",
+                    "places_overrides": "site-src/trees/partner-places-overrides.json",
+                    "villages": "site-src/trees/partner-villages.json",
+                    "neighborhoods": "site-src/trees/partner-neighborhoods.json",
+                    "plats": "site-src/trees/partner-plats.json",
+                    "curiosities": "site-src/trees/partner-curiosities.json",
+                    "signatures": "site-src/trees/partner-signatures.json",
+                    "voyages": "site-src/trees/partner-voyages.json",
+                    "service": "site-src/trees/partner-service.json",
+                    "same_people": {"@I1@": "@I2@"},
+                }
+            ]
+        }
+        base_files = {
+            "site-src/trees/partner.ged": partner_ged,
+            "site-src/trees/partner-places-overrides.json": {
+                "Roe Corner, Massachusetts, USA": {"lat": 42.36, "lon": -71.06, "precision": "place"}
+            },
+            "site-src/villages.json": {
+                "villages": [{"slug": "shared-slug", "title": "Main village", "places": [], "ties": []}]
+            },
+            "site-src/trees/partner-villages.json": {
+                "villages": [
+                    {
+                        "slug": "shared-slug",
+                        "title": "Partner parish cluster",
+                        "places": [{"name": "Roe Parish", "place": "Roe Corner, Massachusetts, USA", "people": ["I2"]}],
+                        "ties": [{"y": 1880, "title": "Witness tie", "people": ["@I2@"]}],
+                        "disambiguations": [{"name": "Other Arthur", "people": ["I2"]}],
+                    }
+                ]
+            },
+            "site-src/trees/partner-neighborhoods.json": {
+                "neighborhoods": [
+                    {
+                        "slug": "boston-walk",
+                        "title": "Boston Walk",
+                        "stops": [{"title": "10 Beacon St", "place": "Roe Corner, Massachusetts, USA", "people": ["I2"]}],
+                    }
+                ]
+            },
+            "site-src/trees/partner-plats.json": {
+                "plats": [
+                    {
+                        "slug": "roe-tract",
+                        "title": "Roe 100 Acres",
+                        "place": "Roe Corner, Massachusetts, USA",
+                        "people": ["I2"],
+                        "transfers": [{"date": "1885", "summary": "Patent to Arthur Roe", "people": ["@I2@"]}],
+                    }
+                ]
+            },
+            "site-src/trees/partner-curiosities.json": {
+                "curiosities": [
+                    {"slug": "roe-scene", "title": "Arthur Roe scene", "place": "Roe Corner, Massachusetts, USA", "people": ["I2"]}
+                ]
+            },
+            "site-src/trees/partner-signatures.json": {
+                "signatures": [{"slug": "roe-sig", "title": "Arthur Roe mark", "people": ["I2"], "diplomatic": "A. Roe"}]
+            },
+            "site-src/trees/partner-voyages.json": {
+                "voyages": [
+                    {
+                        "slug": "roe-ship",
+                        "title": "Roe crossing",
+                        "from_place": "Roe Corner, Massachusetts, USA",
+                        "to_place": "Roe Corner, Massachusetts, USA",
+                        "people": ["I2"],
+                        "passengers": {"@I2@": "Arthur Roe, age 20"},
+                    }
+                ]
+            },
+            "site-src/trees/partner-service.json": {
+                "service": [{"person": "@I2@", "war": "Civil War", "unit": "1st Mass."}]
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            site_project(tmp, site=site_cfg, files=base_files)
+            r = build(tmp, "--report")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("place not on the map", r.stdout)
+            self.assertNotIn("no such person", r.stdout)
+            pub, _ = outputs(tmp)
+
+        self.assertEqual([v["slug"] for v in pub["villages"]], ["shared-slug", "joined-shared-slug"])
+        p_vl = pub["villages"][1]
+        self.assertEqual(p_vl["places"][0]["people"], ["I1000002"])
+        self.assertEqual(p_vl["places"][0]["lat"], 42.36)
+        self.assertEqual(p_vl["ties"][0]["people"], ["I1000002"])
+        self.assertEqual(p_vl["disambiguations"][0]["people"], ["I1000002"])
+        self.assertEqual(pub["neighborhoods"][0]["stops"][0]["people"], ["I1000002"])
+        self.assertEqual(pub["plats"][0]["people"], ["I1000002"])
+        self.assertEqual(pub["plats"][0]["transfers"][0]["people"], ["I1000002"])
+        self.assertEqual(pub["curiosities"][0]["people"], ["I1000002"])
+        self.assertEqual(pub["signatures"][0]["people"], ["I1000002"])
+        self.assertEqual(pub["voyages"][0]["people"], ["I1000002"])
+        self.assertEqual(pub["voyages"][0]["passengers"], {"I1000002": "Arthur Roe, age 20"})
+        self.assertEqual(pub["service"][0]["person"], "I1000002")
+
+        # Living person (Clara Roe, @I3@ -> I1000003) in joined villages must abort the build.
+        living_files = dict(base_files)
+        living_files["site-src/trees/partner-villages.json"] = {
+            "villages": [{"slug": "bad", "title": "Bad", "places": [{"name": "X", "people": ["I3"]}], "ties": []}]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            site_project(tmp, site=site_cfg, files=living_files)
+            r = build(tmp)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("I1000003 is living", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
