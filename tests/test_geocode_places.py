@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support
 
 import geocode_places as gp
@@ -136,7 +137,10 @@ class MainTests(unittest.TestCase):
         support.make_project(self.tmp.name, images=())
         self.out = os.path.join(self.tmp.name, "site-src", "places.json")
         self.patches = [mock.patch.object(gp, "OUT", self.out),
+                        mock.patch.object(gp, "SITE_JSON", os.path.join(self.tmp.name, "site-src", "site.json")),
                         mock.patch.object(gp.cfg, "TREE", os.path.join(self.tmp.name, "tree.ged"))]
+        if hasattr(gp.cfg, "PROJECT_DIR"):
+            self.patches.append(mock.patch.object(gp.cfg, "PROJECT_DIR", self.tmp.name))
         for p in self.patches:
             p.start()
 

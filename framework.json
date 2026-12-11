@@ -24,6 +24,7 @@
     "site-src/index.html",
     "site-src/app.js",
     "site-src/style.css",
+    "site-src/vendor/*",
     "site-src/README.md",
     "family-app/app.py",
     "family-app/Dockerfile",

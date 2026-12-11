@@ -1,7 +1,10 @@
 """Tests for tools/join_trees.py, which adds another GEDCOM file to the tree for the website."""
+import os
 import re
+import sys
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: F401  (puts tools/ on the path)
 import join_trees as jt
 
@@ -116,6 +119,30 @@ class JoinTrees(unittest.TestCase):
         self.assertIn("person=I1000005", out)
         self.assertIn("@I1000005@", out)
         self.assertIn("@I2@", out)
+
+    def test_publ_notes_text_married_names_and_online_tree_lead_only_grade(self):
+        extra = (
+            "0 HEAD\n"
+            "0 @I1@ INDI\n1 NAME Sam /Roe/\n1 NAME Sam /Doe/\n1 FAMC @F2@\n"
+            "0 @I5@ INDI\n1 NAME Pat /Roe/\n"
+            "1 BIRT\n2 DATE 1910\n2 SOUR @S1@\n3 PAGE Roll 4\n3 NOTE https://archive.example/p4\n3 DATA\n4 TEXT Pat Roe born 1910\n"
+            "1 DEAT\n2 DATE 1980\n2 SOUR @S2@\n3 PAGE Ancestry Family Trees\n"
+            "1 FAMS @F2@\n"
+            "0 @F2@ FAM\n1 HUSB @I5@\n1 CHIL @I1@\n"
+            "0 @S1@ SOUR\n1 TITL State Births\n1 PUBL https://births.example\n"
+            "0 @S2@ SOUR\n1 TITL Ancestry Family Trees\n"
+            "0 TRLR\n"
+        )
+        out = jt.join(MAIN, extra, {"@I1@": "@I2@"}, {}, evidence="attributed. Partner tree.")
+        sam = record(out, "I2")
+        self.assertIn("1 NAME Sam /Doe/", sam)
+        pat = record(out, "I1000005")
+        self.assertIn("https://births.example", pat)
+        self.assertIn("https://archive.example/p4", pat)
+        self.assertIn('"Pat Roe born 1910"', pat)
+        # @S1@ gets attributed, while online-tree-only @S2@ stays lead only instead of attributed.
+        self.assertIn("2 NOTE Evidence: attributed. Partner tree.", pat)
+        self.assertIn("2 NOTE Evidence: lead only. From an unsourced online tree entry.", pat)
 
 
 if __name__ == "__main__":

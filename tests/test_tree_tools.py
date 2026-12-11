@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support
 
 import person  # noqa: E402
@@ -191,6 +192,14 @@ class LivingTool(Project):
             living.CUTOFF = old
         self.assertEqual(sorted(alive), ["E", "G"])
         self.assertEqual(unknown, ["D"])
+        # When two parents have different birth years, max() wins instead of wife overwriting husb.
+        p2 = {
+            "H": {"by": 1945, "died": False, "famc": [], "fams": ["FP"], "names": ["Hal"]},
+            "W": {"by": 1915, "died": True, "famc": [], "fams": ["FP"], "names": ["Wilma"]},
+            "K": {"by": None, "died": False, "famc": ["FP"], "fams": [], "names": ["Kid"]},
+        }
+        est2 = living.estimates(p2, {"FP": {"husb": "H", "wife": "W", "chil": ["K"]}})
+        self.assertEqual(est2["K"][0], 1970)
 
 
 class LivingCutoffFromConfig(Project):
@@ -278,6 +287,22 @@ class ViewerFacts(unittest.TestCase):
         self.assertIsNone(p["dy"])
         self.assertTrue(p["extinct"])
         self.assertEqual((p["extinct_reason"], p["extinct_sources"]), ("No earlier records", ["Inventory"]))
+
+    def test_multiline_notes_married_name_notes_and_dual_years(self):
+        mtv = load_mtv()
+        self.assertEqual(mtv.year("28 FEB 1729/30"), 1730)
+        self.assertEqual(mtv.year("12 JAN 1699/00"), 1700)
+        recs = mtv.parse(
+            "0 @I1@ INDI\n1 NAME Laura /Smith/\n2 NOTE Married name: Laura Houlette.\n"
+            "1 BIRT\n2 DATE 28 FEB 1729/30\n"
+            "1 NOTE First sentence.\n2 CONT Second sentence.\n2 CONC  Same line.\n0 TRLR\n"
+        )
+        people, _ = mtv.build(recs)
+        p = people["I1"]
+        self.assertEqual(p["names"], ["Laura Smith", "Laura Houlette"])
+        self.assertEqual(p["by"], 1730)
+        note_ev = next(e for e in p["events"] if e["tag"] == "NOTE")
+        self.assertEqual(note_ev["val"], "First sentence.\nSecond sentence. Same line.")
 
 
 class ProjectConfig(unittest.TestCase):

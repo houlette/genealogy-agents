@@ -53,24 +53,44 @@ def highest_number(text):
 
 
 def source_titles(recs):
-    """Source record ID to its title (with author), for flattening citations."""
+    """Source record ID to its title (with author and publication/URL), for flattening citations."""
     titles = {}
     for rid, tag, lines in recs:
         if tag != "SOUR":
             continue
-        title = author = ""
+        title = author = publ = ""
+        cur = None
         for ln in lines[1:]:
-            m = re.match(r"1 (TITL|AUTH) (.*)", ln)
-            if m and m.group(1) == "TITL":
-                title = m.group(2)
-            elif m:
-                author = m.group(2)
-        titles[rid] = ", ".join(x for x in (title, author) if x) or rid
+            m = re.match(r"1 (TITL|AUTH|PUBL) (.*)", ln)
+            if m:
+                cur = m.group(1)
+                if cur == "TITL":
+                    title = m.group(2).strip()
+                elif cur == "AUTH":
+                    author = m.group(2).strip()
+                elif cur == "PUBL":
+                    publ = m.group(2).strip()
+            else:
+                mc = re.match(r"2 (CONC|CONT) (.*)", ln)
+                if mc and cur:
+                    sep = "" if mc.group(1) == "CONC" else " "
+                    if cur == "TITL":
+                        title += sep + mc.group(2)
+                    elif cur == "AUTH":
+                        author += sep + mc.group(2)
+                    elif cur == "PUBL":
+                        publ += sep + mc.group(2)
+                elif ln.startswith("1 "):
+                    cur = None
+        base = ", ".join(x for x in (title, author) if x)
+        if publ and publ not in base:
+            base = f"{base} ({publ})" if base else publ
+        titles[rid] = base or rid
     return titles
 
 
 def flatten_citations(lines, titles):
-    """Turn each 'n SOUR @Sx@' with its PAGE (and CONC/CONT) into one 'n SOUR title; page' line."""
+    """Turn each 'n SOUR @Sx@' with its PAGE, NOTE and DATA/TEXT (and CONC/CONT) into one 'n SOUR ...' line."""
     out, i = [], 0
     while i < len(lines):
         m = re.match(r"(\d) SOUR @([^@]+)@\s*$", lines[i])
@@ -80,24 +100,42 @@ def flatten_citations(lines, titles):
             continue
         lvl = int(m.group(1))
         text = titles.get(m.group(2), m.group(2))
-        page, cur = "", None
+        pages, notes, texts = [], [], []
+        cur_bucket = None
         i += 1
         while i < len(lines):
             lm = re.match(r"(\d) (\w+)(?: (.*))?$", lines[i])
             if not lm or int(lm.group(1)) <= lvl:
                 break
-            sub_lvl, tag, val = int(lm.group(1)), lm.group(2), lm.group(3) or ""
+            sub_lvl, tag, val = int(lm.group(1)), lm.group(2), (lm.group(3) or "").strip()
             if sub_lvl == lvl + 1:
-                cur = tag
-                if tag == "PAGE":
-                    page = val
-            elif cur == "PAGE" and tag == "CONC":
-                page += val
-            elif cur == "PAGE" and tag == "CONT":
-                page += " " + val
+                if tag == "PAGE" and val:
+                    pages.append(val)
+                    cur_bucket = pages
+                elif tag == "NOTE" and val:
+                    notes.append(val)
+                    cur_bucket = notes
+                else:
+                    cur_bucket = None
+            elif sub_lvl == lvl + 2 and tag == "TEXT" and val:
+                texts.append(val)
+                cur_bucket = texts
+            elif cur_bucket and tag in ("CONC", "CONT"):
+                cur_bucket[-1] += ("" if tag == "CONC" else " ") + (lm.group(3) or "")
             i += 1
-        out.append(f"{lvl} SOUR {text}" + (f"; {page}" if page else ""))
+        parts = [text] + [p for p in pages if p] + [n for n in notes if n]
+        if texts:
+            excerpt = " ".join(texts).strip()
+            if len(excerpt) <= 280:
+                parts.append(f'"{excerpt}"')
+        out.append(f"{lvl} SOUR " + "; ".join(parts))
     return out
+
+
+ONLINE_TREE_ONLY_RE = re.compile(
+    r"\b(?:Ancestry (?:Family|member) Trees?|online tree|WikiTree|FamilySearch Family Tree|Geni)\b|with no citation",
+    re.I,
+)
 
 
 def add_evidence(lines, note):
@@ -110,12 +148,18 @@ def add_evidence(lines, note):
         if not m or m.group(1) not in FACTS_WITH_EVIDENCE:
             continue
         has = False
+        sours = []
         while i < len(lines) and not lines[i].startswith(("0 ", "1 ")):
             has = has or lines[i].startswith("2 NOTE Evidence:")
+            if lines[i].startswith("2 SOUR "):
+                sours.append(lines[i][7:])
             out.append(lines[i])
             i += 1
         if not has:
-            out.append(f"2 NOTE Evidence: {note}")
+            if sours and all(ONLINE_TREE_ONLY_RE.search(s) for s in sours):
+                out.append("2 NOTE Evidence: lead only. From an unsourced online tree entry.")
+            else:
+                out.append(f"2 NOTE Evidence: {note}")
     return out
 
 
@@ -182,8 +226,9 @@ def join(main_text, extra_text, same_people=None, same_families=None, evidence=N
         body = flatten_citations(lines, titles)
         if rid in same:
             links = [remap(ln) for ln in body[1:]
-                     if re.match(r"1 (FAMC|FAMS|HUSB|WIFE|CHIL) @([^@]+)@", ln)
-                     and re.match(r"1 \w+ @([^@]+)@", ln).group(1) not in same]
+                     if (re.match(r"1 (FAMC|FAMS|HUSB|WIFE|CHIL) @([^@]+)@", ln)
+                         and re.match(r"1 \w+ @([^@]+)@", ln).group(1) not in same)
+                     or ln.startswith("1 NAME ")]
             added_links.setdefault(same[rid], []).extend(links)
             continue
         if evidence:

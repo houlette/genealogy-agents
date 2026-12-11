@@ -3,29 +3,50 @@
 #   - /home/USER/family/site:/srv/family:ro
 family.example.com {
     encode zstd gzip
+    request_body {
+        max_size 35MB
+    }
     header {
+        Strict-Transport-Security "max-age=63072000; includeSubDomains"
         X-Robots-Tag "noindex, nofollow"
-        Referrer-Policy "same-origin"
+        X-Frame-Options "DENY"
         X-Content-Type-Options "nosniff"
+        Referrer-Policy "same-origin"
+        Permissions-Policy "camera=(), geolocation=(), microphone=(self), payment=()"
+        Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://server.arcgisonline.com; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     }
 
-    # Sign-in, requests, review, admin and per-reader data: the app itself.
-    @app path /signin /request /auth/* /review/* /admin /admin/* /api/* /pimg/*
+    # Sign-in, healthcheck, requests, review, admin and per-reader data: the app itself.
+    @app path /healthz /signin /request /auth/* /review/* /admin /admin/* /api/* /pimg/*
     handle @app {
-        reverse_proxy family-api:8000
+        reverse_proxy family-api:8000 {
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+        }
     }
 
-    # The page and the data change with every deploy; make browsers check for a new copy each time.
-    # app.js and style.css carry a version stamp in index.html, so they may be cached.
-    @fresh path / /index.html /data/*
-    header @fresh Cache-Control "no-cache"
+    @immutable_data path /data/*.v*.json
+    header @immutable_data Cache-Control "private, max-age=31536000, immutable"
+
+    @fresh path / /index.html /data/public.json /data/boot.json
+    header @fresh Cache-Control "private, no-store"
+
+    @versioned path /app.js /style.css /vendor/*
+    header @versioned Cache-Control "private, max-age=604800"
+
+    @pubimg path /img/*
+    header @pubimg Cache-Control "private, no-cache"
 
     # Everything else is the static site, served only to signed-in readers.
     handle {
         forward_auth family-api:8000 {
             uri /auth/check
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
         }
         root * /srv/family
-        file_server
+        file_server {
+            precompressed zstd gzip
+        }
     }
 }

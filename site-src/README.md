@@ -2,9 +2,9 @@ The family website is a private site for relatives, built from the project's tre
 
 There are three parts:
 
-- `tools/build_site.py` reads the project and writes two git-ignored folders: `site/` (the static site every approved reader may load) and `private/` (read only by the sign-in app).
-- `site-src/index.html`, `app.js` and `style.css` are the front end: plain JavaScript with no build step, with Leaflet for the maps loaded from a CDN.
-- `family-app/` is the sign-in app (FastAPI and SQLite) and the deploy script; `family-app/DEPLOYING.md` describes how to run it on a server.
+- `tools/build_site.py` reads the project and writes two git-ignored folders: `site/` (the static site every approved reader may load, including split `data/boot.v<hash>.json` and `data/archive.v<hash>.json` bundles with `.gz` sidecars, plus `data/public.json` retained for server tools and tests) and `private/` (read only by the sign-in app).
+- `site-src/index.html`, `app.js`, `style.css`, and `vendor/` (`vendor/leaflet.js`, `vendor/leaflet.css`) are the front end: plain JavaScript with no build step, with Leaflet for the maps vendored locally.
+- `family-app/` is the sign-in app (FastAPI and SQLite, using `__Host-fh_session` 90-day session cookies, 7-day / 5-use magic links, a 5-attempt 6-digit OTP limit, admin-only 14-day `/review/{tok}` links, and `/healthz`) and `deploy.sh` (atomic `rsync --delay-updates`; pair with a daily SQLite `VACUUM INTO` and `uploads/` backup cron on the server). `family-app/DEPLOYING.md` describes how to run it on a server.
 
 ## Building it
 

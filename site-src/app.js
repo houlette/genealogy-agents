@@ -5,11 +5,22 @@
 // reworked for readers who are not researchers, 15 November 2026; made project-neutral, 17 November 2026.
 "use strict";
 
-const $ = (s, el = document) => el.querySelector(s);
+const $ = (s, el = document) => (el && typeof el.querySelector === "function") ? el.querySelector(s) : null;
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const fold = s => String(s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const fold = s => String(s || "").replace(/[ßẞ]/g, "ss").replace(/[łŁ]/g, "l").replace(/[æÆ]/g, "ae").replace(/[œŒ]/g, "oe").replace(/[øØ]/g, "o").replace(/[đĐðÐ]/g, "d").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const Y0 = 1450, Y1 = 2030;
+function safeHref(u) {
+  const s = String(u || "").trim();
+  if (!s) return "#/";
+  if (/^https?:\/\//i.test(s) || /^#\//.test(s)) return s;
+  if (/^(?:api\/mfile|p?img)\/[\w./-]+$/i.test(s) || /^(?:signin|admin|auth\/signout)$/i.test(s)) return s;
+  return "#/";
+}
+function safeCssUrl(u) {
+  const s = String(u || "").trim();
+  return /^(?:p?img|api\/mfile)\/[\w./-]+$/i.test(s) ? s : "";
+}
 // Dark or white text, whichever reads better on a fill colour.
 function inkOn(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim()); if (!m) return "#fff";
@@ -24,28 +35,171 @@ let ROOTNAME = "", OWNER = "";
 
 let D, ME = {}, P, F, PL, IMG, H, LINES;
 const FILEKEY = {};   // saved file name -> image key, for links in the research notes
+let PRIV_RAW = null, ARCHIVE_PROMISE = null, ARCHIVE_LOADED = false;
+let NAV_DEPTH = 0, LAST_WIN_W = 0, BOOT_HASH_READY = false;
+const LIGHT_BOOT_ROUTES = new Set(["", "tree", "kin", "timeline", "related", "tangled"]);
+
+function invalidateDerivedCaches() {
+  for (const k of Object.keys(UPC)) delete UPC[k];
+  for (const k of Object.keys(UPPREV_CACHE)) delete UPPREV_CACHE[k];
+  for (const k of Object.keys(MYLINES_CACHE)) delete MYLINES_CACHE[k];
+  ANCDAG = {};
+  FAMSCOPE = null;
+  if (typeof VY !== "undefined") VY.cache = null;
+  ALL_SERVICE_CACHE = null;
+}
+
+function registerFileKeys() {
+  for (const k of Object.keys(FILEKEY)) delete FILEKEY[k];
+  for (const [k, v] of Object.entries(IMG || {})) {
+    if (v && v.file) {
+      FILEKEY[v.file] = k;
+      FILEKEY["sources/" + v.file] = k;
+    }
+  }
+}
+
+function rebuildSearchIndices() {
+  if (!P) return;
+  searchIndex = Object.keys(P).filter(known).map(k => {
+    const p = P[k];
+    const pPlaces = [
+      p.bpk ? (PL?.[p.bpk]?.name || p.bpk) : "",
+      p.dpk ? (PL?.[p.dpk]?.name || p.dpk) : "",
+      ...((p.ev || []).map(e => e.pl || e.pk || "")),
+    ].filter(Boolean).join(" ");
+    const yrs = [p.by, p.dy].filter(Boolean).join(" ");
+    return {k, s: fold([p.n, ...(p.alt || []), yrs, pPlaces].join(" "))};
+  });
+  topicIndex = buildTopicIndex();
+}
+
+function applyPrivate(pv) {
+  if (!pv || !D) return;
+  PRIV_RAW = pv;
+  for (const [k, v] of Object.entries(pv.people || {})) {
+    const prev = D.people[k] || {};
+    const mergedImg = v.img ? [...new Set([...(prev.img || []), ...v.img])] : prev.img;
+    D.people[k] = Object.assign({}, prev, v, mergedImg ? {img: mergedImg} : {});
+  }
+  for (const [k, v] of Object.entries(pv.fams || {})) {
+    D.fams[k] = Object.assign({h: null, w: null, c: [], ev: []}, D.fams[k] || {}, v);
+  }
+  Object.assign(D.images, pv.images || {});
+  if (pv.memories) D.memories = pv.memories;
+  const mergeByKey = (arrName, items, keyField) => {
+    if (!Array.isArray(items) || !items.length) return;
+    const cur = [...(D[arrName] || [])];
+    const idxBy = new Map(cur.map((it, idx) => [it[keyField], idx]));
+    for (const it of items) {
+      const kv = it[keyField];
+      if (kv && idxBy.has(kv)) cur[idxBy.get(kv)] = it;
+      else { if (kv) idxBy.set(kv, cur.length); cur.push(it); }
+    }
+    D[arrName] = cur;
+  };
+  mergeByKey("stories", pv.stories, "slug");
+  mergeByKey("curiosities", pv.curiosities, "slug");
+  mergeByKey("service", pv.service, "person");
+  mergeByKey("signatures", pv.signatures, "slug");
+  if (Array.isArray(pv.neighborhoods) && pv.neighborhoods.length) {
+    const curNb = (D.neighborhoods || []).map(nb => ({...nb, stops: [...(nb.stops || [])]}));
+    const bySlug = new Map(curNb.map((nb, idx) => [nb.slug, idx]));
+    for (const pnb of pv.neighborhoods) {
+      if (pnb.slug && bySlug.has(pnb.slug)) {
+        const target = curNb[bySlug.get(pnb.slug)];
+        const haveStop = new Set(target.stops.map(s => `${s.title || ""}|${s.place || ""}|${s.years || ""}`));
+        for (const st of (pnb.stops || [])) {
+          const sk = `${st.title || ""}|${st.place || ""}|${st.years || ""}`;
+          if (!haveStop.has(sk)) { haveStop.add(sk); target.stops.push(st); }
+        }
+      } else {
+        if (pnb.slug) bySlug.set(pnb.slug, curNb.length);
+        curNb.push({...pnb, stops: [...(pnb.stops || [])]});
+      }
+    }
+    D.neighborhoods = curNb;
+  }
+  invalidateDerivedCaches();
+}
+
+function mergeArchiveData(arch) {
+  if (!arch || !D) return;
+  const privPeople = PRIV_RAW?.people || {};
+  for (const [k, av] of Object.entries(arch.people || {})) {
+    const cur = D.people[k];
+    if (!cur || cur.lv) continue;
+    const pvP = privPeople[k] || {};
+    if (!pvP.ev && av.ev) cur.ev = av.ev;
+    if (!pvP.notes && av.notes) cur.notes = av.notes;
+    if (!pvP.story && av.story) cur.story = av.story;
+  }
+  const privFams = PRIV_RAW?.fams || {};
+  for (const [f, evs] of Object.entries(arch.fams || {})) {
+    if (D.fams[f] && !privFams[f]?.ev) D.fams[f].ev = evs;
+  }
+  for (const [ik, iv] of Object.entries(arch.images || {})) {
+    if (D.images[ik]) Object.assign(D.images[ik], iv);
+  }
+  D.stories = [...(arch.stories || [])];
+  if (arch.stories) D.stories = [...arch.stories];
+  if (arch.service) D.service = [...arch.service];
+  if (arch.neighborhoods) D.neighborhoods = arch.neighborhoods.map(nb => ({...nb, stops: [...(nb.stops || [])]}));
+  if (arch.voyages) D.voyages = [...arch.voyages];
+  if (arch.villages) D.villages = [...arch.villages];
+  if (arch.plats) D.plats = [...arch.plats];
+  if (arch.curiosities) D.curiosities = [...arch.curiosities];
+  if (arch.signatures) D.signatures = [...arch.signatures];
+  D.partial = 0;
+  ARCHIVE_LOADED = true;
+  if (PRIV_RAW) applyPrivate(PRIV_RAW);
+  else invalidateDerivedCaches();
+  registerFileKeys();
+  rebuildSearchIndices();
+  const tabsEl = $("#navtabs") || $(".tabs");
+  if (tabsEl) {
+    tabsEl.innerHTML = navHtml();
+    const r0 = normalizeRouteHead(location.hash.replace(/^#\/?/, "").split("/")[0]);
+    syncNavActive(r0, TAB_OF[r0] || "");
+  }
+}
+
+function ensureArchive() {
+  if (!D || !D.partial || ARCHIVE_LOADED) return Promise.resolve();
+  if (ARCHIVE_PROMISE) return ARCHIVE_PROMISE;
+  const archUrl = (typeof document !== "undefined" && document.documentElement?.dataset?.archive) || "data/public.json";
+  ARCHIVE_PROMISE = fetch(archUrl)
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(arch => { mergeArchiveData(arch); })
+    .catch(() => { ARCHIVE_PROMISE = null; });
+  return ARCHIVE_PROMISE;
+}
+
+function normalizeRouteHead(raw) {
+  if (raw === "person") return "p";
+  return raw || "";
+}
 
 // ---------- data ----------
 async function boot() {
+  const bootUrl = (typeof document !== "undefined" && document.documentElement?.dataset?.boot) || "data/public.json";
+  const pData = fetch(bootUrl);
+  const pMe = fetch("api/me").catch(() => null);
+  const pPriv = fetch("api/private").catch(() => null);
   try {
-    const r0 = await fetch("data/public.json");
+    const r0 = await pData;
     if (!r0.ok) throw new Error(r0.status);
     D = await r0.json();
   } catch (e) {
     $("#view").innerHTML = `<div class="home"><h1>The family history could not be loaded</h1><p class="lead">You may have been signed out. <a href="signin">Sign in again</a>, or try once more in a minute.</p></div>`;
     return;
   }
-  try { const r = await fetch("api/me"); if (r.ok) ME = await r.json(); } catch (e) { /* no app: read-only preview */ }
+  ARCHIVE_LOADED = !D.partial;
+  try { const r = await pMe; if (r && r.ok) ME = await r.json(); } catch (e) { /* no app: read-only preview */ }
   D.memories = {};
   try {
-    const r = await fetch("api/private");
-    if (r.ok) {
-      const pv = await r.json();
-      for (const [k, v] of Object.entries(pv.people || {})) D.people[k] = Object.assign({}, D.people[k], v);
-      for (const [k, v] of Object.entries(pv.fams || {})) Object.assign(D.fams[k], v);
-      Object.assign(D.images, pv.images || {});
-      if (pv.memories) D.memories = pv.memories;
-    }
+    const r = await pPriv;
+    if (r && r.ok) applyPrivate(await r.json());
   } catch (e) { /* ignore */ }
   P = D.people; F = D.fams; PL = D.places; IMG = D.images; H = D.history; LINES = D.lines;
   const site = D.site || {};
@@ -54,23 +208,47 @@ async function boot() {
   COUNTRY_MATCH = cs.map(c => [new RegExp(c.match), `--c-${c.color}`]);
   COUNTRIES = [...cs].sort((a, b) => a.color - b.color).map(c => [`--c-${c.color}`, c.label]).concat([["--c-un", "Not known"]]);
   REGION_WORDS = (site.regions || []).map(([re, code]) => [new RegExp(re), code]);
-  for (const [k, v] of Object.entries(IMG)) FILEKEY[v.file] = k;
+  registerFileKeys();
   ME.anchor = ME.anchor || D.root;
-  renderMe();
-  setupComfortMenu();
-  setupHeader();
-  $("#view").addEventListener("click", viewClick);
-  // The page a relative asked for before signing in (saved by the sign-in page; see family-app/app.py).
+  // Saved pre-signin destination hash, applied before deciding whether initial route needs archive bundle.
   try {
     const n = JSON.parse(localStorage.getItem("family_next") || "null");
     localStorage.removeItem("family_next");
     if (n && Date.now() - n.t < 3 * 3600e3 && /^#\/[\w\/%.~-]*$/.test(n.h) && (!location.hash || location.hash === "#/")) history.replaceState(null, "", n.h);
   } catch (e) { /* storage not available */ }
-  addEventListener("hashchange", route);
+  const initParts = location.hash.replace(/^#\/?/, "").split("/");
+  const initHead = (initParts[0] === "stories" && initParts[1]) ? "story" : normalizeRouteHead(initParts[0]);
+  if (D.partial && !LIGHT_BOOT_ROUTES.has(initHead)) {
+    await ensureArchive();
+  }
+  renderMe();
+  setupComfortMenu();
+  setupHeader();
+  $("#view").addEventListener("click", viewClick);
+  LAST_WIN_W = typeof innerWidth === "number" ? innerWidth : 0;
+  addEventListener("hashchange", () => { if (BOOT_HASH_READY) NAV_DEPTH++; route(); });
   addEventListener("popstate", () => { if (!(history.state && history.state.lightbox)) hideLightbox(); });
-  addEventListener("resize", () => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey") drawTimeline(); if (current === "lives") drawLives(); if (current === "work") showWork(); if (current === "years") showYears({keepState: true}); if (current === "numbers") { const sy = window.scrollY; showNumbers(); window.scrollTo(0, sy); } lbFit(); }, 150); });
+  addEventListener("pagehide", () => { stopActiveVoice(); });
+  addEventListener("resize", () => {
+    clearTimeout(J.rz);
+    J.rz = setTimeout(() => {
+      const wNow = typeof innerWidth === "number" ? innerWidth : LAST_WIN_W;
+      const widthChanged = Math.abs(wNow - LAST_WIN_W) >= 4;
+      LAST_WIN_W = wNow;
+      if (widthChanged) {
+        if (current === "journey") drawTimeline();
+        if (current === "lives") drawLives();
+        if (current === "work") showWork();
+        if (current === "years") showYears({keepState: true});
+        if (current === "numbers") { const sy = window.scrollY; showNumbers(); window.scrollTo(0, sy); }
+      }
+      lbFit();
+    }, 150);
+  });
   document.addEventListener("pointerdown", e => { if (!e.target.closest("svg")) tip(); });
   route();
+  BOOT_HASH_READY = true;
+  if (D.partial) setTimeout(() => { ensureArchive().then(() => { if (current === "home") showHome(); }); }, 40);
 }
 
 const isLiving = k => P[k] && P[k].lv;
@@ -137,7 +315,23 @@ const youName = () => viewYou() ? "You" : viewName();
 const yourWord = cap => viewYou() ? (cap ? "Your" : "your") : viewName() + "'s";   // plain text: esc() it in HTML
 
 let SIDE = "own", FAMSCOPE = null;
+function _guestJoinedBridge() {
+  const me = ME.anchor;
+  if (viewYou() || !me || me !== D?.root || known(me) || !(D?.joined || []).length) return null;
+  const ps = fanParents(me).filter(Boolean);
+  if (ps.length !== 2 || !parentsOf(ps[0]).length || !parentsOf(ps[1]).length) return null;
+  const j = D.joined[0];
+  const sameSet = new Set(j?.same || []);
+  const sp = ps.find(p => sameSet.has(p) && parentsOf(p).some(gp => joinedEntryFor(gp))) || ps[1];
+  const own = ps.find(p => p !== sp) || ps[0];
+  const ownSn = Object.keys(upMapC(own)).map(x => P?.[x]?.sn).find(Boolean) || OWNER || "Main";
+  const spName = (j?.label && j.label.endsWith("'s family") ? j.label.slice(0, -9).trim() : "")
+    || Object.keys(upMapC(sp)).map(x => P?.[x]?.sn).find(Boolean) || "Partner";
+  return {me: own, sp, both: D.root, spName, myLabel: `${ownSn} side`, guestBridge: true};
+}
 function sideInfo() {
+  const gb = _guestJoinedBridge();
+  if (gb) return gb;
   const me = ME.anchor;
   if (!me || !P?.[me] || !parentsOf(me).length) return null;
   const sp = spousesOf(me).find(s => parentsOf(s).length > 0);
@@ -159,7 +353,7 @@ function anchorTreeRoot() {
 function sideTreeRoot() {
   const si = sideInfo();
   if (!si) return anchorTreeRoot();
-  if (SIDE === "own") return ME.anchor;
+  if (SIDE === "own") return si.me;
   if (SIDE === "spouse") return si.sp;
   return si.both || si.me;
 }
@@ -191,8 +385,8 @@ function sideWhosePlain(mode = SIDE) {
     return ROOTNAME + "'s";
   }
   if (mode === "spouse") return `${si.spName}'s`;
-  if (mode === "both") return viewYou() ? `your and ${si.spName}'s` : `${viewName()} and ${si.spName}'s`;
-  return yourWord(false);
+  if (mode === "both") return si.guestBridge ? `both sides'` : viewYou() ? `your and ${si.spName}'s` : `${viewName()} and ${si.spName}'s`;
+  return si.guestBridge ? `${si.myLabel.replace(/\s+side$/, "")}'s` : yourWord(false);
 }
 function hasOwnBranchFilter() {
   if (sideInfo()) return true;
@@ -207,7 +401,14 @@ function sideSwitchHtml(forChart = false) {
   return `<div class="sideswitch" role="group" aria-label="Whose side of the family">${items.map(([id, lab]) => `<button type="button" data-side="${id}" aria-pressed="${SIDE === id}">${esc(lab)}</button>`).join("")}</div>`;
 }
 function branchSwitchHtml(allFlag, forSideFn) {
-  if (sideInfo()) return sideSwitchHtml();
+  const si = sideInfo();
+  if (si) {
+    const base = sideSwitchHtml();
+    if (allFlag && forSideFn && forSideFn("both", false).filtered) {
+      return `${base} <button type="button" class="btn ghost" data-allbranch="0" style="min-height:40px;padding:0 12px;font-size:.88rem">Back to ${esc(sideWhosePlain("both"))} family</button>`;
+    }
+    return base;
+  }
   if (!hasOwnBranchFilter() || !forSideFn) return "";
   const own = forSideFn(SIDE, false);
   if (!own.filtered) return "";
@@ -215,6 +416,12 @@ function branchSwitchHtml(allFlag, forSideFn) {
   const ownLab = `${w[0].toUpperCase() + w.slice(1)} side (${own.list.length})`;
   const allLab = `All family (${own.total})`;
   return `<div class="sideswitch" role="group" aria-label="Whose side of the family"><button type="button" data-allbranch="0" aria-pressed="${!allFlag}">${esc(ownLab)}</button><button type="button" data-allbranch="1" aria-pressed="${!!allFlag}">${esc(allLab)}</button></div>`;
+}
+function scopeExpandLabel(total, noun) {
+  const si = sideInfo();
+  if (si && SIDE === "both") return `Include extended in-law branches (${total} ${noun})`;
+  if (si) return `Show all ${total} ${noun} across both sides`;
+  return `Show all ${total} ${noun} across the wider family`;
 }
 function familyScope() {
   if (FAMSCOPE) return FAMSCOPE;
@@ -285,8 +492,12 @@ function viewRel(box) {
     if (!k) return;
     for (const [v, you, name] of [[ME.anchor, viewYou(), viewName()], ...spViews, [D.root, false, ROOTNAME]]) {
       const up = upPrev(v);
-      if (!(k in up.d) || !up.d[k]) continue;
+      if (!(k in up.d)) continue;
       const cap = "cap" in s.dataset, w = s.dataset.w;
+      if (up.d[k] === 0) {
+        if (you && !/^ancestor/.test(w)) { s.textContent = cap ? "You" : "you"; return; }
+        continue;
+      }
       const who = you ? (cap ? "Your" : "your") : (cap ? name[0].toUpperCase() + name.slice(1) : name) + "'s";
       let t;
       if (/^ancestor/.test(w)) t = `${who} ${w}`;
@@ -324,7 +535,7 @@ function savePrefs(next) {
 function setupComfortMenu() {
   const btn = $("#aabtn"), pop = $("#aapop"), wrap = $("#aawrap");
   if (!btn || !pop || !wrap) return;
-  const renderPop = (pwMsg = "") => {
+  const renderPop = (pwMsg = "", focusSel = "") => {
     const pr = readPrefs(), sz = pr.size || "normal", th = pr.theme || "auto";
     pop.innerHTML = `
       <div class="aarow">
@@ -344,17 +555,36 @@ function setupComfortMenu() {
         </div>
       </div>
       ${ME.email ? `<div class="aarow">
-        <span class="aalab">${ME.has_password ? "Change your password" : "Save a password for easy sign-in"}</span>
+        <label class="aalab" for="aapwin">${ME.has_password ? "Change your password" : "Save a password for easy sign-in"}</label>
         <form class="aapwform" id="aapwform">
-          <input type="password" name="password" minlength="6" required autocomplete="new-password" placeholder="At least 6 characters">
+          ${ME.has_password ? `<label class="hint" for="aacurpwin" style="font-size:.82rem">Current password</label>
+          <div class="aapwrow"><input id="aacurpwin" type="password" name="current_password" required autocomplete="current-password" placeholder="Current password"><button type="button" class="btn ghost aapwtog" data-pwtog="aacurpwin" aria-pressed="false">Show</button></div>` : ""}
+          ${ME.has_password ? `<label class="hint" for="aapwin" style="font-size:.82rem">New password</label>` : ""}
+          <div class="aapwrow"><input id="aapwin" type="password" name="password" minlength="6" maxlength="256" required autocomplete="new-password" placeholder="At least 6 characters"><button type="button" class="btn ghost aapwtog" data-pwtog="aapwin" aria-pressed="false">Show</button></div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button type="submit" class="btn">Save password</button>
-            <span class="hint" id="aapwout">${esc(pwMsg)}</span>
+            <span class="hint" id="aapwout" role="status" aria-live="polite">${esc(pwMsg)}</span>
           </div>
         </form>
       </div>` : ""}`;
-    pop.querySelectorAll("[data-aasz]").forEach(b => b.addEventListener("click", () => { savePrefs({size: b.dataset.aasz}); renderPop(); }));
-    pop.querySelectorAll("[data-aath]").forEach(b => b.addEventListener("click", () => { savePrefs({theme: b.dataset.aath}); renderPop(); }));
+    pop.querySelectorAll("[data-aasz]").forEach(b => b.addEventListener("click", () => {
+      const v = b.dataset.aasz;
+      savePrefs({size: v});
+      renderPop("", `[data-aasz="${v}"]`);
+    }));
+    pop.querySelectorAll("[data-aath]").forEach(b => b.addEventListener("click", () => {
+      const v = b.dataset.aath;
+      savePrefs({theme: v});
+      renderPop("", `[data-aath="${v}"]`);
+    }));
+    pop.querySelectorAll("[data-pwtog]").forEach(b => b.addEventListener("click", () => {
+      const inp = document.getElementById(b.dataset.pwtog);
+      if (!inp) return;
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      b.textContent = show ? "Hide" : "Show";
+      b.setAttribute("aria-pressed", String(show));
+    }));
     $("#aapwform", pop)?.addEventListener("submit", async ev => {
       ev.preventDefault();
       const fd = new FormData(ev.target), out = $("#aapwout", pop);
@@ -363,17 +593,18 @@ function setupComfortMenu() {
         const r = await fetch("api/password", {method: "POST", body: fd});
         if (!r.ok) throw new Error((await r.text()) || r.status);
         ME.has_password = true;
-        renderPop("Saved!");
+        renderPop("Saved!", "#aapwform button[type=submit]");
       } catch (err) {
         if (out) out.textContent = err.message;
       }
     });
+    if (focusSel) $(focusSel, pop)?.focus({preventScroll: true});
   };
   const closePop = () => { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); };
   btn.addEventListener("click", ev => {
     ev.stopPropagation();
     const open = pop.hidden;
-    if (open) { renderPop(); pop.hidden = false; btn.setAttribute("aria-expanded", "true"); }
+    if (open) { renderPop(); pop.hidden = false; btn.setAttribute("aria-expanded", "true"); pop.querySelector("button")?.focus({preventScroll: true}); }
     else closePop();
   });
   document.addEventListener("click", ev => { if (!pop.hidden && !wrap.contains(ev.target)) closePop(); });
@@ -381,8 +612,9 @@ function setupComfortMenu() {
 }
 function renderMe() {
   const el = $("#me");
+  if (!el) return;
   if (!ME.email) { el.textContent = ""; return; }
-  el.innerHTML = `<span class="who">${esc(ME.name || ME.email)}</span>${ME.admin ? ' <a href="admin">Admin</a>' : ""} <a href="auth/signout">Sign out</a>`;
+  el.innerHTML = `<span class="who">${esc(ME.name || ME.email)}</span>${ME.admin ? ' <a href="admin">Admin</a>' : ""} <form method="post" action="auth/signout" class="signoutform"><button type="submit" class="signoutbtn">Sign out</button></form>`;
 }
 let searchIndex = [], topicIndex = [];
 function buildTopicIndex() {
@@ -423,14 +655,66 @@ function buildTopicIndex() {
     {href: "#/service", tag: "Map", title: "Military service", sub: "Wartime service across generations", s: "military service war army navy civil war revolutionary wwii wwi"}
   );
   if (ME.email) items.push({href: "#/memories", tag: "Share", title: "Share memories & photos", sub: "Guided prompts & 1-tap voice recording", s: "memory memories photo voice record share prompt"});
+  // Index mapped ancestral places so readers can search towns, parishes, and counties directly.
+  const byPlace = new Map();
+  for (const [k, p] of Object.entries(P || {})) {
+    if (!known(k) || p.lv || (ownFilter && !scope.has(k))) continue;
+    const pks = new Set([p.bpk, p.dpk, ...((p.ev || []).map(e => e.pk))].filter(pk => pk && PL?.[pk]));
+    for (const pk of pks) {
+      const g = byPlace.get(pk) || {pk, name: PL[pk].name || pk, count: 0, sample: k};
+      g.count++;
+      byPlace.set(pk, g);
+    }
+  }
+  for (const g of byPlace.values()) {
+    items.push({
+      href: `#/map/${g.sample}`,
+      tag: "Place",
+      title: g.name,
+      sub: `${g.count} ${g.count === 1 ? "relative" : "relatives"} recorded here`,
+      s: fold(`${g.name} ${g.pk}`),
+    });
+  }
   return items;
 }
+const SEARCH_CLOSERS = new Map();
+let SEARCH_DOC_WIRED = false;
 // A search on any input: results show people (with years & relationship) and, unless peopleOnly, matching places, stories, ships & pages.
 function attachSearch(q, box, onPick, {keepValue = false, peopleOnly = false} = {}) {
+  if (!q || !box) return;
   let hi = 0, choices = [];
-  const close = () => { box.style.display = "none"; };
-  const mine = upMapC(ME.anchor), scope = familyScope();
+  const boxId = box.id || `qres-${Math.random().toString(36).slice(2, 7)}`;
+  if (!box.id) box.id = boxId;
+  q.setAttribute("role", "combobox");
+  q.setAttribute("aria-autocomplete", "list");
+  q.setAttribute("aria-expanded", "false");
+  q.setAttribute("aria-controls", boxId);
+  const close = () => {
+    box.style.display = "none";
+    q.setAttribute("aria-expanded", "false");
+    q.removeAttribute("aria-activedescendant");
+  };
+  SEARCH_CLOSERS.set(q, {box, close});
+  if (!SEARCH_DOC_WIRED) {
+    SEARCH_DOC_WIRED = true;
+    document.addEventListener("click", e => {
+      for (const [inp, entry] of SEARCH_CLOSERS.entries()) {
+        if (!inp.isConnected) { SEARCH_CLOSERS.delete(inp); continue; }
+        if (e.target !== inp && !entry.box.contains(e.target)) entry.close();
+      }
+    });
+  }
+  const syncActive = () => {
+    box.querySelectorAll("a[data-cidx]").forEach(a => {
+      const on = +a.dataset.cidx === hi;
+      a.classList.toggle("hi", on);
+      a.setAttribute("aria-selected", String(on));
+    });
+    if (choices[hi]) q.setAttribute("aria-activedescendant", `${boxId}-opt-${hi}`);
+    else q.removeAttribute("aria-activedescendant");
+  };
   const show = () => {
+    const mine = upMapC(ME.anchor), scope = familyScope();
     const t = fold(q.value).trim().split(/\s+/).filter(Boolean);
     if (!t.length) { choices = []; close(); return; }
     const pHits = searchIndex.filter(x => t.every(w => x.s.includes(w)));
@@ -445,19 +729,21 @@ function attachSearch(q, box, onPick, {keepValue = false, peopleOnly = false} = 
     ];
     hi = 0;
     let html = "";
-    if (pShown.length && tShown.length) html += `<div class="qcat">People</div>`;
-    html += pShown.map((x, idx) => `<a href="#/p/${x.k}" data-cidx="${idx}" role="option" class="${idx === hi ? "hi" : ""}">${esc(P[x.k].n)} <small>${esc(yearsOf(x.k))}</small><span class="r">${esc(relLabel(x.k))}</span></a>`).join("");
-    if (moreP > 0) html += `<div class="qcat">+ ${moreP} more people: type more of the name</div>`;
+    if (pShown.length && tShown.length) html += `<div class="qcat" role="presentation">People</div>`;
+    html += pShown.map((x, idx) => `<a id="${boxId}-opt-${idx}" href="#/p/${x.k}" data-cidx="${idx}" role="option" aria-selected="${idx === hi}" class="${idx === hi ? "hi" : ""}">${esc(P[x.k].n)} <small>${esc(yearsOf(x.k))}</small><span class="r">${esc(relLabel(x.k))}</span></a>`).join("");
+    if (moreP > 0) html += `<div class="qcat" role="presentation">+ ${moreP} more people: type more of the name</div>`;
     if (tShown.length) {
-      html += `<div class="qcat">Places, stories &amp; pages</div>`;
+      html += `<div class="qcat" role="presentation">Places, stories &amp; pages</div>`;
       html += tShown.map((x, j) => {
         const idx = pShown.length + j;
-        return `<a href="${esc(x.href)}" data-cidx="${idx}" role="option" class="${idx === hi ? "hi" : ""}"><span class="qtag">${esc(x.tag)}</span><b>${esc(x.title)}</b>${x.sub ? `<span class="r">${esc(x.sub)}</span>` : ""}</a>`;
+        return `<a id="${boxId}-opt-${idx}" href="${esc(x.href)}" data-cidx="${idx}" role="option" aria-selected="${idx === hi}" class="${idx === hi ? "hi" : ""}"><span class="qtag">${esc(x.tag)}</span><b>${esc(x.title)}</b>${x.sub ? `<span class="r">${esc(x.sub)}</span>` : ""}</a>`;
       }).join("");
     }
-    if (!choices.length) html = `<a role="option">Nothing found for &ldquo;${esc(q.value.trim())}&rdquo;</a>`;
+    if (!choices.length) html = `<div class="qempty" role="status">Nothing found for &ldquo;${esc(q.value.trim())}&rdquo;</div>`;
     box.innerHTML = html;
     box.style.display = "block";
+    q.setAttribute("aria-expanded", "true");
+    syncActive();
   };
   const choose = c => {
     if (!c) return;
@@ -479,7 +765,8 @@ function attachSearch(q, box, onPick, {keepValue = false, peopleOnly = false} = 
     if (e.key === "Escape") { if (!keepValue) q.value = ""; close(); }
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && choices.length) {
       hi = Math.max(0, Math.min(choices.length - 1, hi + (e.key === "ArrowDown" ? 1 : -1)));
-      box.querySelectorAll("a[data-cidx]").forEach(a => a.classList.toggle("hi", +a.dataset.cidx === hi));
+      syncActive();
+      box.querySelector(`#${CSS.escape(`${boxId}-opt-${hi}`)}`)?.scrollIntoView({block: "nearest"});
       e.preventDefault();
     }
   });
@@ -489,7 +776,6 @@ function attachSearch(q, box, onPick, {keepValue = false, peopleOnly = false} = 
     e.preventDefault();
     choose(choices[+a.dataset.cidx]);
   });
-  document.addEventListener("click", e => { if (e.target !== q && !box.contains(e.target)) close(); });
 }
 function navGroups() {
   const scope = familyScope(), ownFilter = hasOwnBranchFilter();
@@ -498,32 +784,33 @@ function navGroups() {
     if (!ownFilter) return true;
     return arr.some(it => (getPids(it) || []).some(p => scope.has(String(p).replace(/^@|@$/g, ""))));
   };
+  const cnt = k => (D?.counts && D.partial) ? (D.counts[k] || 0) : 0;
   const mapItems = [
     {href: "#/map", routes: ["map", "line"], label: "Family journeys", sub: "Follow branches from Europe to America"},
   ];
-  if (hasInScope(D?.neighborhoods, nb => (nb.stops || []).flatMap(s => s.people || [])))
+  if (hasInScope(D?.neighborhoods, nb => (nb.stops || []).flatMap(s => s.people || [])) || cnt("neighborhoods") > 0)
     mapItems.push({href: "#/neighborhoods", routes: ["neighborhoods"], label: "Old neighborhoods", sub: "Walk family streets, churches & homes"});
-  if (hasVoyages() && (!ownFilter || voyagesForSide("both").list.length || voyagesForSide("own").list.length))
+  if ((hasVoyages() && (!ownFilter || voyagesForSide("both").list.length || voyagesForSide("own").list.length)) || cnt("voyages") > 0)
     mapItems.push({href: "#/voyages", routes: ["voyages"], label: "Across the Atlantic", sub: "Immigrant ships, ports & manifests"});
-  if (hasInScope(D?.villages, vl => [...(vl.places || []).flatMap(p => p.people || []), ...(vl.ties || []).flatMap(t => t.people || [])]))
+  if (hasInScope(D?.villages, vl => [...(vl.places || []).flatMap(p => p.people || []), ...(vl.ties || []).flatMap(t => t.people || [])]) || cnt("villages") > 0)
     mapItems.push({href: "#/villages", routes: ["villages"], label: "Ancestral villages", sub: "Parishes, godparents & neighbors"});
-  if (hasInScope(D?.plats, pl => [...(pl.people || []), ...(pl.transfers || []).flatMap(t => t.people || [])]))
+  if (hasInScope(D?.plats, pl => [...(pl.people || []), ...(pl.transfers || []).flatMap(t => t.people || [])]) || cnt("plats") > 0)
     mapItems.push({href: "#/plats", routes: ["plats"], label: "Land & plats", sub: "Frontier land grants & survey maps"});
 
   const storyItems = [];
-  if (!ownFilter || storiesForSide("own").list.length || storiesForSide("both").list.length || !(D?.curiosities || []).length)
+  if (!ownFilter || storiesForSide("own").list.length || storiesForSide("both").list.length || !(D?.curiosities || []).length || cnt("stories") > 0)
     storyItems.push({href: "#/stories", routes: ["stories", "story"], label: "Branch chapters", sub: "Illustrated histories of each line"});
-  if (hasInScope(D?.curiosities, c => c.people))
+  if (hasInScope(D?.curiosities, c => c.people) || cnt("curiosities") > 0)
     storyItems.push({href: "#/curiosities", routes: ["curiosities"], label: "Cabinet of curiosities", sub: "Short true scenes from old records"});
-  if (buildAllService().length && (!ownFilter || serviceForSide("own").list.length || serviceForSide("both").list.length))
+  if ((buildAllService().length && (!ownFilter || serviceForSide("own").list.length || serviceForSide("both").list.length)) || cnt("service") > 0)
     storyItems.push({href: "#/service", routes: ["service"], label: "Military service", sub: "Relatives' wartime routes on a map"});
 
   const recItems = [];
+  if (!ownFilter || recordsForSide("own").list.length || recordsForSide("both").list.length || !ME.email)
+    recItems.push({href: "#/records", routes: ["records"], label: "Original documents", sub: "Saved censuses, registers & photographs"});
   if (ME.email)
     recItems.push({href: "#/memories", routes: ["memories"], label: "Share memories & photos", sub: "Questions only you can answer, or record voice"});
-  if (!ownFilter || recordsForSide("own").list.length || recordsForSide("both").list.length || !recItems.length)
-    recItems.push({href: "#/records", routes: ["records"], label: "Original documents", sub: "Saved censuses, registers & photographs"});
-  if (hasInScope(D?.signatures, s => s.people))
+  if (hasInScope(D?.signatures, s => s.people) || cnt("signatures") > 0)
     recItems.push({href: "#/signatures", routes: ["signatures"], label: "In their own hand", sub: "Signatures, house marks & seals"});
 
   return [
@@ -592,8 +879,7 @@ function syncNavActive(routeKey, tab) {
   });
 }
 function setupHeader() {
-  searchIndex = Object.keys(P).filter(known).map(k => ({k, s: fold([P[k].n, ...(P[k].alt || [])].join(" "))}));
-  topicIndex = buildTopicIndex();
+  rebuildSearchIndices();
   const tabsEl = $("#navtabs") || $(".tabs");
   if (tabsEl) {
     tabsEl.innerHTML = navHtml();
@@ -669,28 +955,44 @@ function closeMenu() {
 
 // ---------- routing ----------
 let current = null;
-const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", almanac: "work", numbers: "work", medicine: "work", records: "records", signatures: "records", memories: "records"};
+const TAB_OF = {"": "home", stories: "stories", story: "stories", curiosities: "stories", service: "stories", tree: "tree", kin: "tree", timeline: "tree", related: "tree", tangled: "tree", map: "map", line: "map", voyages: "map", villages: "map", plats: "map", neighborhoods: "map", work: "work", years: "work", timemachine: "work", almanac: "work", numbers: "work", medicine: "work", records: "records", signatures: "records", memories: "records", p: "", person: ""};
+function findStoryBySlug(rawSlug) {
+  const s = decodeURIComponent(rawSlug || "").trim();
+  if (!s) return null;
+  const clean = s.replace(/^\d+-/, "");
+  return (D?.stories || []).find(x => x.slug === s || x.slug === clean) || null;
+}
 function route() {
-  hideLightbox(); closeMenu(); tip();
+  hideLightbox(); closeMenu(); tip(); stopActiveVoice();
   const h = location.hash.replace(/^#\/?/, "").split("/");
-  const tab = TAB_OF[h[0]] || "";
-  syncNavActive(h[0] || "", tab);
-  const journey = h[0] === "map" || h[0] === "line";
-  if (current === "story" && h[0] !== "story") endStory();
+  let r0 = normalizeRouteHead(h[0]);
+  if (r0 === "stories" && h[1]) r0 = "story";
+  const tab = TAB_OF[r0] || "";
+  syncNavActive(r0, tab);
+  const journey = r0 === "map" || r0 === "line";
+  if (current === "tree" && r0 !== "tree") endTree();
+  if (current === "kin" && r0 !== "kin") endKin();
+  if (current === "story" && r0 !== "story") endStory();
   if (current === "service") endService();
-  if (current === "voyages" && h[0] !== "voyages") endVoyages();
-  if (current === "villages" && h[0] !== "villages") endVillages();
-  if (current === "plats" && h[0] !== "plats") endPlats();
-  if (current === "neighborhoods" && h[0] !== "neighborhoods") endNeighborhoods();
+  if (current === "voyages" && r0 !== "voyages") endVoyages();
+  if (current === "villages" && r0 !== "villages") endVillages();
+  if (current === "plats" && r0 !== "plats") endPlats();
+  if (current === "neighborhoods" && r0 !== "neighborhoods") endNeighborhoods();
   if (current === "journey" && !journey) endJourney();
+  if (D?.partial && !LIGHT_BOOT_ROUTES.has(r0)) {
+    const requestedHash = location.hash;
+    $("#view").innerHTML = `<div class="loading" role="status">Loading archive details…</div>`;
+    ensureArchive().then(() => { if (location.hash === requestedHash) route(); });
+    return;
+  }
   if (!journey) window.scrollTo(0, 0);
-  if (h[0] === "service") return showService(h[1] && P[h[1]] ? h[1] : null);
-  if (h[0] === "voyages") return showVoyages(decodeURIComponent(h[1] || "") || null);
-  if (h[0] === "villages") return showVillages(decodeURIComponent(h[1] || "") || null);
-  if (h[0] === "plats") return showPlats(decodeURIComponent(h[1] || "") || null);
-  if (h[0] === "neighborhoods") return showNeighborhoods(decodeURIComponent(h[1] || "") || null, h[2] != null && h[2] !== "" ? +h[2] : null);
-  if (h[0] === "work") return showWork();
-  if (h[0] === "years" || h[0] === "timemachine") {
+  if (r0 === "service") return showService(h[1] && P[h[1]] ? h[1] : null);
+  if (r0 === "voyages") return showVoyages(decodeURIComponent(h[1] || "") || null);
+  if (r0 === "villages") return showVillages(decodeURIComponent(h[1] || "") || null);
+  if (r0 === "plats") return showPlats(decodeURIComponent(h[1] || "") || null);
+  if (r0 === "neighborhoods") return showNeighborhoods(decodeURIComponent(h[1] || "") || null, h[2] != null && h[2] !== "" ? +h[2] : null);
+  if (r0 === "work") return showWork();
+  if (r0 === "years" || r0 === "timemachine") {
     const a1 = decodeURIComponent(h[1] || ""), a2 = decodeURIComponent(h[2] || "");
     if (a1 === "age") return showYears({mode: "age", val: a2 !== "" && !isNaN(+a2) ? +a2 : null});
     if (a1 === "in" && a2 !== "" && !isNaN(+a2)) return showYears({mode: "year", val: +a2});
@@ -698,21 +1000,25 @@ function route() {
     if (/^\d{1,2}$/.test(a1) || a1 === "100") return showYears({mode: "age", val: +a1});
     return showYears({});
   }
-  if (h[0] === "almanac") return showAlmanac({monArg: decodeURIComponent(h[1] || ""), dayArg: decodeURIComponent(h[2] || "")});
-  if (h[0] === "curiosities") return showCuriosities(decodeURIComponent(h[1] || "") || null);
-  if (h[0] === "stories") return showStories();
-  if (h[0] === "numbers" || h[0] === "medicine") return showNumbers({focus: h[0] === "medicine" || h[1] === "medicine" ? "medicine" : ""});
-  if (h[0] === "story") { const st = (D.stories || []).find(x => x.slug === h[1]); return st ? showStory(st) : showStories(); }
-  if (h[0] === "tree") return showTree(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
-  if (h[0] === "kin") return showKin(h[1] && P[h[1]] ? h[1] : sideTreeRoot(), h[2] && P[h[2]] ? h[2] : null);
-  if (h[0] === "timeline") return showLives(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
-  if (h[0] === "related" || h[0] === "tangled") return showRelated(P[h[1]] ? h[1] : null, P[h[2]] ? h[2] : null);
-  if (h[0] === "records") return showRecords();
-  if (h[0] === "memories") return showMemories(P[h[1]] ? h[1] : null);
-  if (h[0] === "signatures") return showSignatures(decodeURIComponent(h[1] || "") || null);
-  if (h[0] === "p" && P[h[1]]) return showPerson(h[1]);
-  if (h[0] === "map") return showJourney({person: P[h[1]] ? h[1] : null});
-  if (h[0] === "line") return showJourney({line: decodeURIComponent(h[1] || ""), person: h[2]});
+  if (r0 === "almanac") return showAlmanac({monArg: decodeURIComponent(h[1] || ""), dayArg: decodeURIComponent(h[2] || "")});
+  if (r0 === "curiosities") return showCuriosities(decodeURIComponent(h[1] || "") || null);
+  if (r0 === "stories") return showStories();
+  if (r0 === "numbers" || r0 === "medicine") return showNumbers({focus: r0 === "medicine" || h[1] === "medicine" ? "medicine" : ""});
+  if (r0 === "story") {
+    const st = findStoryBySlug(h[1]);
+    if (!st) { if (current === "story") endStory(); return showStories(); }
+    return showStory(st);
+  }
+  if (r0 === "tree") return showTree(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
+  if (r0 === "kin") return showKin(h[1] && P[h[1]] ? h[1] : sideTreeRoot(), h[2] && P[h[2]] ? h[2] : null);
+  if (r0 === "timeline") return showLives(h[1] && P[h[1]] ? h[1] : sideTreeRoot());
+  if (r0 === "related" || r0 === "tangled") return showRelated(P[h[1]] ? h[1] : null, P[h[2]] ? h[2] : null);
+  if (r0 === "records") return showRecords();
+  if (r0 === "memories") return showMemories(P[h[1]] ? h[1] : null);
+  if (r0 === "signatures") return showSignatures(decodeURIComponent(h[1] || "") || null);
+  if (r0 === "p" && P[h[1]]) return showPerson(h[1]);
+  if (r0 === "map") return showJourney({person: P[h[1]] ? h[1] : null});
+  if (r0 === "line") return showJourney({line: decodeURIComponent(h[1] || ""), person: h[2]});
   showHome();
 }
 // One click handler for every page: buttons marked with data- attributes.
@@ -830,7 +1136,11 @@ function viewClick(ev) {
   }
   const g = t.closest("[data-go]"); if (g && g.dataset.go) return go(g.dataset.go);
   const im = t.closest("[data-img]"); if (im) return openImage(im.dataset.img);
-  if (t.closest("[data-back]")) return history.length > 1 ? history.back() : (location.hash = "#/");
+  if (t.closest("[data-back]")) {
+    if (NAV_DEPTH > 0) { NAV_DEPTH = Math.max(0, NAV_DEPTH - 2); history.back(); }
+    else location.hash = "#/";
+    return;
+  }
   if (t.closest("[data-print]")) return window.print();
   if (t.closest("[data-add]")) { const f = $("#add"); if (f) { f.scrollIntoView({behavior: "smooth", block: "start"}); $("textarea", f).focus({preventScroll: true}); } return; }
   if (t.closest("[data-surprise]")) return surprise();
@@ -897,7 +1207,17 @@ function isDarkTheme() {
   const th = document.documentElement.dataset.theme;
   return th === "dark" || (th !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
 }
+function initLeafletMap(id, opts) {
+  if (typeof window !== "undefined" && !window.L) {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = `<div class="cuempty" style="margin:18px"><p>Interactive map unavailable offline; the timeline and narrative below remain readable.</p></div>`;
+    return null;
+  }
+  if (typeof L === "undefined") return null;
+  return L.map(id, opts);
+}
 function baseTiles(map, dark) {
+  if (!map || typeof L === "undefined") return;
   const url = kind => `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${dark ? "Dark" : "Light"}_Gray_${kind}/MapServer/tile/{z}/{y}/{x}`;
   L.tileLayer(url("Base"), {maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"}).addTo(map);
   L.tileLayer(url("Reference"), {maxZoom: 16}).addTo(map);
@@ -909,8 +1229,9 @@ function mapSwitchHtml(mode) {
   const hasVl = mode === "villages" || scopeHit(D?.villages, vl => [...(vl.places || []).flatMap(p => p.people || []), ...(vl.ties || []).flatMap(t => t.people || [])]);
   const hasLp = mode === "plats" || scopeHit(D?.plats, pl => [...(pl.people || []), ...(pl.transfers || []).flatMap(t => t.people || [])]);
   const hasNb = mode === "neighborhoods" || scopeHit(D?.neighborhoods, nb => (nb.stops || []).flatMap(s => s.people || []));
-  if (!hasVy && !hasVl && !hasLp && !hasNb) return "";
-  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a>${hasVy ? `<a href="#/voyages" class="${mode === "voyages" ? "on" : ""}">Atlantic voyages</a>` : ""}${hasVl ? `<a href="#/villages" class="${mode === "villages" ? "on" : ""}">Ancestral villages</a>` : ""}${hasLp ? `<a href="#/plats" class="${mode === "plats" ? "on" : ""}">Land &amp; plats</a>` : ""}${hasNb ? `<a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a>` : ""}</div>`;
+  const hasSv = mode === "service" || (buildAllService().length > 0 && (!ownFilter || serviceForSide("own").list.length > 0 || serviceForSide("both").list.length > 0));
+  if (!hasVy && !hasVl && !hasLp && !hasNb && !hasSv) return "";
+  return `<div class="treeswitch mapswitch" role="group" aria-label="Map view"><a href="#/map" class="${mode === "journey" ? "on" : ""}">Family journeys</a>${hasVy ? `<a href="#/voyages" class="${mode === "voyages" ? "on" : ""}">Atlantic voyages</a>` : ""}${hasVl ? `<a href="#/villages" class="${mode === "villages" ? "on" : ""}">Ancestral villages</a>` : ""}${hasLp ? `<a href="#/plats" class="${mode === "plats" ? "on" : ""}">Land &amp; plats</a>` : ""}${hasNb ? `<a href="#/neighborhoods" class="${mode === "neighborhoods" ? "on" : ""}">Old neighborhoods</a>` : ""}${hasSv ? `<a href="#/service" class="${mode === "service" ? "on" : ""}">Military service</a>` : ""}</div>`;
 }
 function buildJourneyShell() {
   current = "journey";
@@ -934,18 +1255,24 @@ function buildJourneyShell() {
     </section>
     <aside class="panel" id="panel" aria-live="polite"></aside>
   </div>`;
-  J.map = L.map("map", {zoomControl: true});
-  baseTiles(J.map, isDarkTheme());
-  J.all = L.layerGroup().addTo(J.map);
-  J.layers = L.layerGroup().addTo(J.map);
-  J.allMode = "";
-  J.hl = L.layerGroup().addTo(J.map);
-  J.here = L.marker([0, 0], {icon: L.divIcon({className: "", html: '<div class="pulse"></div>', iconSize: [18, 18], iconAnchor: [9, 9]}), interactive: false, keyboard: false});
+  J.map = initLeafletMap("map", {zoomControl: true});
+  if (J.map) {
+    baseTiles(J.map, isDarkTheme());
+    J.all = L.layerGroup().addTo(J.map);
+    J.layers = L.layerGroup().addTo(J.map);
+    J.allMode = "";
+    J.hl = L.layerGroup().addTo(J.map);
+    J.here = L.marker([0, 0], {icon: L.divIcon({className: "", html: '<div class="pulse"></div>', iconSize: [18, 18], iconAnchor: [9, 9]}), interactive: false, keyboard: false});
+  } else {
+    const noopLayer = {clearLayers() {}, addTo() { return this; }};
+    J.all = noopLayer; J.layers = noopLayer; J.hl = noopLayer; J.allMode = "";
+    J.here = {setLatLng() { return this; }, addTo() {}};
+  }
   J.line = null;
   $("#linesel").addEventListener("change", e => { location.hash = "#/line/" + encodeURIComponent(e.target.value); });
   $("#allsel").addEventListener("change", e => { J.allMode = e.target.value; drawAll(true); });
   $("#play").addEventListener("click", togglePlay);
-  $("#restart").addEventListener("click", () => { stop(); J.pinned = false; setYear(J.start); J.map.flyToBounds(J.bounds, {padding: [30, 30], duration: 1}); });
+  $("#restart").addEventListener("click", () => { stop(); J.pinned = false; setYear(J.start); if (J.map && J.bounds) J.map.flyToBounds(J.bounds, {padding: [30, 30], duration: 1}); });
   const svg = $("#tl");
   J.ro = new ResizeObserver(() => { clearTimeout(J.rz); J.rz = setTimeout(() => { if (current === "journey" && Math.abs(svg.getBoundingClientRect().height - J.HT) > 2) drawTimeline(); }, 120); });
   J.ro.observe(svg);
@@ -980,33 +1307,42 @@ function setLine(Lc) {
   path.sort((a, b) => a.y - b.y);
   J.route = path.filter((s, i) => i === 0 || s.pk !== path[i - 1].pk);
   J.layers.clearLayers(); J.hl.clearLayers(); J.segs = []; J.markers = {};
-  for (let i = 1; i < J.route.length; i++) {
-    const a = coords(J.route[i - 1].pk), b = coords(J.route[i].pk);
-    const pts = isEurope(a) !== isEurope(b) ? arc(a, b) : [a, b];
-    L.polyline(pts, {color: css("--muted"), weight: 1.5, opacity: .45, dashArray: "4 6"}).addTo(J.layers);
-    J.segs.push({y: J.route[i].y, line: L.polyline(pts, {color: css("--accent"), weight: 3, opacity: 0}).addTo(J.layers)});
+  if (J.map) {
+    for (let i = 1; i < J.route.length; i++) {
+      const a = coords(J.route[i - 1].pk), b = coords(J.route[i].pk);
+      const pts = isEurope(a) !== isEurope(b) ? arc(a, b) : [a, b];
+      L.polyline(pts, {color: css("--muted"), weight: 1.5, opacity: .45, dashArray: "4 6"}).addTo(J.layers);
+      J.segs.push({y: J.route[i].y, line: L.polyline(pts, {color: css("--accent"), weight: 3, opacity: 0}).addTo(J.layers)});
+    }
+    const keys = [...new Set(all.map(s => s.pk))];
+    keys.forEach(pk => {
+      const c = coords(pk);
+      J.markers[pk] = L.circleMarker(c, {radius: 5, color: css(isEurope(c) ? "--map-europe" : "--map-america"), weight: 2, fillColor: css("--surface"), fillOpacity: 1})
+        .bindTooltip(esc(PL[pk].name) + (PL[pk].approx ? " (approximate)" : ""), {direction: "top"}).addTo(J.layers)
+        .on("click", () => { const s = all.filter(s => s.pk === pk); if (s.length) go(s[s.length - 1].k); });
+    });
+    J.bounds = keys.length ? L.latLngBounds(keys.map(coords)) : L.latLngBounds([[25, -100], [60, 20]]);
+    J.map.fitBounds(J.bounds, {padding: [30, 30], maxZoom: 9});
   }
-  const keys = [...new Set(all.map(s => s.pk))];
-  keys.forEach(pk => {
-    const c = coords(pk);
-    J.markers[pk] = L.circleMarker(c, {radius: 5, color: css(isEurope(c) ? "--map-europe" : "--map-america"), weight: 2, fillColor: css("--surface"), fillOpacity: 1})
-      .bindTooltip(esc(PL[pk].name) + (PL[pk].approx ? " (approximate)" : ""), {direction: "top"}).addTo(J.layers)
-      .on("click", () => { const s = all.filter(s => s.pk === pk); if (s.length) go(s[s.length - 1].k); });
-  });
-  J.bounds = keys.length ? L.latLngBounds(keys.map(coords)) : L.latLngBounds([[25, -100], [60, 20]]);
-  J.map.fitBounds(J.bounds, {padding: [30, 30], maxZoom: 9});
   J.start = Math.floor((birthYear(J.chain[0]) || 1600) - 5);
   J.lanes = [];
   J.chain.forEach(k => { const b = birthYear(k) || 1600; let l = J.lanes.findIndex(end => end < b - 2); if (l < 0) { J.lanes.push(0); l = J.lanes.length - 1; } J.lanes[l] = endYear(k) || b + 60; P[k]._lane = l; });
   const regs = new Set(["world"]); J.chain.forEach(k => (P[k].regions || []).forEach(r => regs.add(r)));
   J.hist = H.filter(h => h.regions.some(r => regs.has(r)) && !h.near || (h.people || []).some(x => J.chain.includes(x)) || h.near && J.chain.some(k => (P[k].ev || []).some(e => e.pk && new RegExp(h.near).test(e.pk) && e.y >= h.y - 30 && e.y <= (h.y2 || h.y) + 30)));
-  J.y0 = Math.max(Y0, J.start - 10); J.y1 = Math.min(Y1, new Date().getFullYear() + 5);
+  J.y0 = J.start < Y0 ? Math.floor((J.start - 10) / 10) * 10 : Math.max(Y0, J.start - 10);
+  J.y1 = Math.min(Y1, new Date().getFullYear() + 5);
+  $("#tl")?.setAttribute("aria-valuemin", String(J.y0));
   J.year = J.start; J.region = null;
   drawTimeline();
 }
 const tlX = y => 14 + (y - J.y0) / (J.y1 - J.y0) * (J.W - 28);
 const tlYear = x => Math.round(J.y0 + (x - 14) / (J.W - 28) * (J.y1 - J.y0));
-const colorFor = k => { const r = P[k]?.regions || [], b = (P[k]?.ev || []).find(e => /Born|Christened|Baptized/.test(e.t)); const br = b ? regionKey(b.pk) : null; return css(br || "--c-un"); };
+const colorFor = k => {
+  const b = (P[k]?.ev || []).find(e => /Born|Christened|Baptized/.test(e.t) && e.pk);
+  const pk = b ? b.pk : (P[k]?.bpk || "");
+  const br = pk ? regionKey(pk) : null;
+  return css(br || "--c-un");
+};
 function regionKey(place) {
   if (!place) return null;
   const hit = COUNTRY_MATCH.find(([re]) => re.test(place));
@@ -1044,7 +1380,7 @@ function drawTimeline() {
   el("circle", {cx: 0, cy: 4, r: 5, fill: css("--ink")}, head);
   const used = new Set(J.chain.map(k => colorFor(k)));
   $("#tllegend").innerHTML = COUNTRIES.map(([v, t]) => [v, v === "--c-un" ? "Birthplace unknown" : "Born in " + t])
-    .filter(([v]) => used.has(css(v))).map(([v, t]) => `<span><i style="background:var(${v})"></i>${t}</span>`).join("") + '<span><i style="background:var(--history)"></i>History</span>';
+    .filter(([v]) => used.has(css(v))).map(([v, t]) => `<span><i style="background:var(${v})"></i>${esc(t)}</span>`).join("") + '<span><i style="background:var(--history)"></i>History</span>';
   setYear(J.year, true);
 }
 function focusFor(y) { let f = J.chain[0]; J.chain.forEach(k => { if ((birthYear(k) || 9999) + 22 <= y) f = k; }); return f; }
@@ -1055,15 +1391,17 @@ function setYear(y, quiet) {
   const h = $("#head"); if (h) h.setAttribute("transform", `translate(${tlX(J.year)},0)`);
   J.segs.forEach(s => s.line.setStyle({opacity: s.y <= J.year + 0.01 ? .9 : 0}));
   const done = J.route.filter(s => s.y <= J.year + 0.01), cur = done[done.length - 1];
-  if (cur) {
-    J.here.setLatLng(coords(cur.pk)).addTo(J.map);
-    const reg = isEurope(coords(cur.pk)) ? "eu" : "am";
-    if (J.playing && reg !== J.region) {
-      J.region = reg;
-      const pts = J.route.map(s => coords(s.pk)).filter(c => isEurope(c) === (reg === "eu"));
-      J.map.flyToBounds(L.latLngBounds(pts), {padding: [40, 40], duration: 1.6, maxZoom: 8});
-    }
-  } else J.map.removeLayer(J.here);
+  if (J.map) {
+    if (cur) {
+      J.here.setLatLng(coords(cur.pk)).addTo(J.map);
+      const reg = isEurope(coords(cur.pk)) ? "eu" : "am";
+      if (J.playing && reg !== J.region) {
+        J.region = reg;
+        const pts = J.route.map(s => coords(s.pk)).filter(c => isEurope(c) === (reg === "eu"));
+        J.map.flyToBounds(L.latLngBounds(pts), {padding: [40, 40], duration: 1.6, maxZoom: 8});
+      }
+    } else J.map.removeLayer(J.here);
+  }
   if (!J.pinned && !quiet) { const f = focusFor(J.year); if (f !== J.sel) select(f, false); }
 }
 function togglePlay() {
@@ -1081,7 +1419,10 @@ const go = k => { location.hash = "#/map/" + k; };
 function homeOf(k) {
   const ev = (P[k].ev || []).filter(e => coords(e.pk));
   const b = ev.find(e => /Born|Christened|Baptized/.test(e.t)) || [...ev].sort((a, c) => (a.y || 9999) - (c.y || 9999))[0];
-  return b ? b.pk : null;
+  if (b) return b.pk;
+  if (P[k]?.bpk && coords(P[k].bpk)) return P[k].bpk;
+  if (P[k]?.dpk && coords(P[k].dpk)) return P[k].dpk;
+  return null;
 }
 function drawAll(fly) {
   J.all.clearLayers();
@@ -1114,13 +1455,15 @@ function select(k, fromUser) {
   Object.values(J.markers).forEach(m => m.setRadius(5));
   J.hl.clearLayers();
   const pks = [...new Set((P[k].ev || []).map(e => e.pk).filter(pk => coords(pk)))];
-  pks.forEach(pk => {
-    if (J.markers[pk]) J.markers[pk].setRadius(8);
-    else L.circleMarker(coords(pk), {radius: 7, color: css("--accent"), weight: 2, fillColor: css("--surface"), fillOpacity: 1}).bindTooltip(esc(PL[pk].name), {direction: "top"}).addTo(J.hl);
-  });
+  if (J.map) {
+    pks.forEach(pk => {
+      if (J.markers[pk]) J.markers[pk].setRadius(8);
+      else L.circleMarker(coords(pk), {radius: 7, color: css("--accent"), weight: 2, fillColor: css("--surface"), fillOpacity: 1}).bindTooltip(esc(PL[pk].name), {direction: "top"}).addTo(J.hl);
+    });
+  }
   if (fromUser) {
     if (J.chain.includes(k) && birthYear(k)) setYear(Math.min(endYear(k) || birthYear(k) + 30, birthYear(k) + 30), true);
-    if (pks.length) J.map.flyToBounds(L.latLngBounds(pks.map(coords)), {padding: [60, 60], maxZoom: 10, duration: 1.2});
+    if (J.map && pks.length) J.map.flyToBounds(L.latLngBounds(pks.map(coords)), {padding: [60, 60], maxZoom: 10, duration: 1.2});
   }
   renderPanel(k);
 }
@@ -1177,10 +1520,43 @@ const recCard = k => {
   const lensTag = r.lens ? `<em class="reclens">Deciphered · ${esc(r.lens.lang || "Manuscript")}</em>` : "";
   return `<button class="rec" type="button" data-img="${k}"><img loading="lazy" src="${esc(r.th)}" alt=""><div>${lensTag}<b>${esc(r.title || r.cite.split(",").slice(0, 2).join(","))}</b><span>${esc(names)}</span></div></button>`;
 };
-// A citation as HTML: saved files the site may show become links to the image, and web addresses become links.
+// A citation as HTML: saved files the site may show become links to the image, @I...@ IDs link to relatives, and web addresses become links.
 function citeHtml(t) {
-  return esc(t).replace(/sources\/[^ ;),]+/g, m => { const key = FILEKEY[m.replace(/\.$/, "").split("/").pop()]; return key ? `<button type="button" class="linkbtn" data-img="${key}">${m}</button>` : m; })
-    .replace(/https?:\/\/[^\s)<]+/g, u => { const v = u.replace(/[.,;]+$/, ""); return `<a href="${v}" target="_blank" rel="noopener">${v}</a>${u.slice(v.length)}`; });
+  const cleaned = String(t ?? "")
+    .replace(/\s*\((?:claude-sub-\d+|gemini-[a-z0-9-]+)\)/gi, "")
+    .replace(/\b(?:claude-sub-\d+|gemini-[a-z0-9-]+)\b/gi, "")
+    .replace(/`?@F\d+@`?/g, "family record");
+  const tokenRe = /(https?:\/\/[^\s)<>"']+|sources\/[^ ;),<>"']+|`?@I(\d+)@`?)/g;
+  let out = "", pos = 0, m;
+  while ((m = tokenRe.exec(cleaned)) !== null) {
+    const before = cleaned.slice(pos, m.index);
+    out += esc(before);
+    const tok = m[1];
+    if (m[2]) {
+      const pid = "I" + m[2];
+      if (P && known(pid)) {
+        const nm = P[pid].n;
+        const after = cleaned.slice(m.index + tok.length);
+        // If the ancestor's name immediately precedes or follows (@I54@), avoid repeating the full name twice.
+        const nameBefore = before.trimEnd().endsWith(nm) || (before.trimEnd().endsWith("(") && before.trimEnd().slice(0, -1).trimEnd().endsWith(nm));
+        const nameAfter = after.trimStart().startsWith(nm);
+        out += `<a href="#/p/${pid}">${esc(nameBefore || nameAfter ? "profile" : nm)}</a>`;
+      } else if (P?.[pid]?.lv) {
+        out += "living relative";
+      }
+    } else if (/^https?:\/\//i.test(tok)) {
+      const v = tok.replace(/[.,;:]+$/, "");
+      out += `<a href="${esc(safeHref(v))}" target="_blank" rel="noopener">${esc(v)}</a>${esc(tok.slice(v.length))}`;
+    } else {
+      const base = tok.replace(/[.,;]+$/, "");
+      const trail = tok.slice(base.length);
+      const key = FILEKEY[base] || FILEKEY[base.split("/").pop()];
+      out += (key ? `<button type="button" class="linkbtn" data-img="${esc(key)}">${esc(base)}</button>` : esc(base)) + esc(trail);
+    }
+    pos = m.index + tok.length;
+  }
+  out += esc(cleaned.slice(pos));
+  return out;
 }
 function researchNotes(k) {
   const p = P[k];
@@ -1216,9 +1592,9 @@ function personMemoriesHtml(k, first) {
       ${m.prompt ? `<p class="pmemprompt">${esc(m.prompt)}</p>` : ""}
       ${m.message ? `<p class="pmembody">${esc(m.message)}</p>` : ""}
       ${(m.img || m.doc || m.audio) ? `<div class="pmemmedia">
-        ${m.img ? `<a href="${esc(m.img)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(m.img)}" alt="Shared family photograph"></a>` : ""}
-        ${m.doc ? `<a class="btn ghost" href="${esc(m.doc)}" target="_blank" rel="noopener">Open shared document</a>` : ""}
-        ${m.audio ? `<audio controls preload="metadata" src="${esc(m.audio)}"></audio>` : ""}
+        ${m.img ? `<a href="${esc(safeHref(m.img))}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(safeHref(m.img))}" alt="Shared family photograph"></a>` : ""}
+        ${m.doc ? `<a class="btn ghost" href="${esc(safeHref(m.doc))}" target="_blank" rel="noopener">Open shared document</a>` : ""}
+        ${m.audio ? `<div class="pmemaudio"><audio controls preload="metadata" src="${esc(safeHref(m.audio))}">${m.audio_type ? `<source src="${esc(safeHref(m.audio))}" type="${esc(m.audio_type)}">` : ""}</audio><a class="hint" href="${esc(safeHref(m.audio))}" download style="font-size:.82rem">Download audio</a></div>` : ""}
       </div>` : ""}
     </article>`).join("")}</div></section>`;
 }
@@ -1312,12 +1688,35 @@ const evBadge = ([t, c, solid]) => `<span class="ev ${c}${solid ? " solid" : ""}
 
 // ---------- contributions & 1-tap voice memory recording ----------
 let ACTIVE_REC = null;
+function revokeVoiceUrl(f) {
+  if (f && f._voiceUrl) {
+    try { URL.revokeObjectURL(f._voiceUrl); } catch (e) {}
+    f._voiceUrl = null;
+  }
+}
 function stopActiveVoice() {
-  if (!ACTIVE_REC) return;
-  try { if (ACTIVE_REC.rec && ACTIVE_REC.rec.state !== "inactive") ACTIVE_REC.rec.stop(); } catch (e) {}
-  try { (ACTIVE_REC.stream?.getTracks() || []).forEach(tr => tr.stop()); } catch (e) {}
-  clearInterval(ACTIVE_REC.timer);
+  if (!ACTIVE_REC) return Promise.resolve();
+  const cur = ACTIVE_REC;
   ACTIVE_REC = null;
+  clearInterval(cur.timer);
+  try {
+    if (cur.rec && cur.rec.state !== "inactive") {
+      cur.rec.stop();
+      return cur.donePromise || Promise.resolve();
+    }
+  } catch (e) {}
+  try { (cur.stream?.getTracks() || []).forEach(tr => tr.stop()); } catch (e) {}
+  cur.resolveDone?.();
+  return Promise.resolve();
+}
+function hasUnsentContrib(root = document) {
+  for (const f of root.querySelectorAll("form.contrib")) {
+    if (f._voiceBlob && f._voiceBlob.size > 0) return true;
+    if (ACTIVE_REC && ACTIVE_REC.form === f) return true;
+    const msg = ($("textarea[name=message]", f)?.value || "").trim();
+    if (msg.length > 0) return true;
+  }
+  return false;
 }
 function voiceRecorderHtml(uid) {
   const canRec = typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
@@ -1358,16 +1757,22 @@ function wireContribForms(root = document) {
     if (!btn) return;
     btn.addEventListener("click", async () => {
       if (ACTIVE_REC && ACTIVE_REC.form === f) {
-        stopActiveVoice();
+        await stopActiveVoice();
         return;
       }
-      stopActiveVoice();
+      await stopActiveVoice();
       try {
         const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        if (!f.isConnected) {
+          (stream.getTracks() || []).forEach(tr => tr.stop());
+          return;
+        }
         const mime = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"].find(m => MediaRecorder.isTypeSupported?.(m)) || "";
         const rec = mime ? new MediaRecorder(stream, {mimeType: mime}) : new MediaRecorder(stream);
         const chunks = [];
         let secs = 0;
+        let resolveDone;
+        const donePromise = new Promise(res => { resolveDone = res; });
         btn.classList.add("rec");
         btn.querySelector("span").textContent = "Stop recording";
         tmEl.hidden = false;
@@ -1377,30 +1782,40 @@ function wireContribForms(root = document) {
           tmEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
           if (secs >= 300) stopActiveVoice();
         }, 1000);
-        ACTIVE_REC = {form: f, rec, stream, timer};
+        ACTIVE_REC = {form: f, rec, stream, timer, donePromise, resolveDone};
         rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+        rec.onerror = () => {
+          try { (stream.getTracks() || []).forEach(tr => tr.stop()); } catch (e) {}
+          clearInterval(timer);
+          resolveDone();
+        };
         rec.onstop = () => {
           btn.classList.remove("rec");
           btn.querySelector("span").textContent = "Record again";
           tmEl.hidden = true;
-          (stream.getTracks() || []).forEach(tr => tr.stop());
+          try { (stream.getTracks() || []).forEach(tr => tr.stop()); } catch (e) {}
           clearInterval(timer);
-          if (!chunks.length) return;
-          const actualType = (rec.mimeType || mime || "audio/webm").split(";")[0];
-          const ext = actualType.includes("mp4") || actualType.includes("aac") ? "m4a" : actualType.includes("ogg") ? "ogg" : "webm";
-          const blob = new Blob(chunks, {type: actualType});
-          f._voiceBlob = blob;
-          f._voiceName = `voice-memory.${ext}`;
-          if (aud) aud.src = URL.createObjectURL(blob);
-          if (prev) prev.hidden = false;
+          if (chunks.length) {
+            const actualType = (rec.mimeType || mime || "audio/webm").split(";")[0];
+            const ext = actualType.includes("mp4") || actualType.includes("aac") ? "m4a" : actualType.includes("ogg") ? "ogg" : "webm";
+            const blob = new Blob(chunks, {type: actualType});
+            revokeVoiceUrl(f);
+            f._voiceBlob = blob;
+            f._voiceName = `voice-memory.${ext}`;
+            f._voiceUrl = URL.createObjectURL(blob);
+            if (aud) aud.src = f._voiceUrl;
+            if (prev) prev.hidden = false;
+          }
+          resolveDone();
         };
-        rec.start();
+        rec.start(1000);
       } catch (err) {
         const out = $("[data-out]", f);
         if (out) out.textContent = "Microphone access was not granted; you can type below or attach an audio file.";
       }
     });
     clr?.addEventListener("click", () => {
+      revokeVoiceUrl(f);
       f._voiceBlob = null;
       f._voiceName = null;
       if (aud) aud.removeAttribute("src");
@@ -1412,24 +1827,31 @@ function wireContribForms(root = document) {
 document.addEventListener("submit", async ev => {
   const f = ev.target.closest("form.contrib"); if (!f) return;
   ev.preventDefault();
-  if (ACTIVE_REC && ACTIVE_REC.form === f) stopActiveVoice();
+  if (ACTIVE_REC && ACTIVE_REC.form === f) await stopActiveVoice();
   const out = $("[data-out]", f), btn = $("button[type=submit]", f), fd = new FormData(f);
   fd.append("person", f.dataset.person);
   if (f.dataset.prompt) fd.append("prompt", f.dataset.prompt);
   if (f._voiceBlob) fd.set("audio", f._voiceBlob, f._voiceName || "voice-memory.webm");
   const msg = (fd.get("message") || "").toString().trim();
-  const hasAudio = (f._voiceBlob && f._voiceBlob.size > 0) || (fd.get("audio") && fd.get("audio").size > 0);
+  const audFile = fd.get("audio");
+  const hasAudio = (f._voiceBlob && f._voiceBlob.size > 0) || (audFile && audFile.size > 0);
   if (!msg && !hasAudio) { out.textContent = "Please write a note or record a voice memory first."; return; }
   const file = fd.get("photo");
-  if (file && file.size > 15 * 1024 * 1024) { out.textContent = "That file is over 15 MB; please send a smaller one."; return; }
+  if ((file && file.size > 15 * 1024 * 1024) || (audFile && audFile.size > 15 * 1024 * 1024)) {
+    out.textContent = "That file or recording is over 15 MB; please send a shorter or smaller one.";
+    return;
+  }
   btn.disabled = true; out.textContent = "Sending…";
   try {
     const r = await fetch("api/contribute", {method: "POST", body: fd});
     if (!r.ok) throw new Error((await r.text()) || r.status);
     f.reset();
+    revokeVoiceUrl(f);
     f._voiceBlob = null;
     const prev = f.querySelector("[data-vprev]");
     if (prev) prev.hidden = true;
+    const vbtnSpan = f.querySelector("[data-vtoggle] span");
+    if (vbtnSpan) vbtnSpan.textContent = "Record a voice memory";
     out.textContent = `Thank you! ${OWNER} now has your memory.`;
     f.dispatchEvent(new CustomEvent("memory-sent", {bubbles: true}));
   } catch (e) { out.textContent = "That did not go through: " + e.message; }
@@ -1447,7 +1869,12 @@ function tip(ev, html) {
 let treeLegend = "";
 // The fan's centre, and the trail of centres from the reader (or the site's root) to it, shown as breadcrumbs.
 // The centre is in the address (#/tree/<id>); the trail is rebuilt from the tree when the page is reloaded.
-const FAN = {centre: null, trail: [], pick: null, paths: {}};
+const FAN = {centre: null, trail: [], pick: null, paths: {}, ctl: null};
+function endTree() {
+  FAN.paths = {};
+  FAN.ctl?.destroy?.();
+  FAN.ctl = null;
+}
 const crumbName = k => sideInfo()?.both === k && SIDE === "both" ? "Both sides" : k === ME.anchor ? youName() : nameOf(k);
 function fanTrail(k) {
   const t = FAN.trail, n = FAN.pick;
@@ -1619,7 +2046,8 @@ function drawFan(root) {
   el("tspan", {x: cx, dy: cn[1] ? "-0.4em" : "0.35em"}, t).textContent = cn[0];
   el("tspan", {x: cx, dy: "1.2em"}, t).textContent = cn[1];
   wrap.appendChild(svg);
-  fanZoom(svg, wrap, full, first, G - 1, cut ? `The first ${G - 1} generations` : null);
+  FAN.ctl?.destroy?.();
+  FAN.ctl = fanZoom(svg, wrap, full, first, G - 1, cut ? `The first ${G - 1} generations` : null);
 }
 // A tapped slice: outlined everywhere the person appears, with their details in the panel (and, on a phone, in a card on the chart).
 function fanSelect(k, n) {
@@ -1710,21 +2138,39 @@ function fanZoom(svg, wrap, full, start, gens, label, onView) {
   });
   wrap.appendChild(bar);
   apply();
-  new ResizeObserver(apply).observe(svg);
+  const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
+  if (ro) ro.observe(svg);
   return {
     fly, get vb() { return {...vb}; },
     set: v => { halt(); vb = {...v}; apply(); },
     centre: (x, y) => { halt(); vb = {...vb, x: x - vb.w / 2, y: y - vb.h / 2}; apply(); },
+    destroy: () => { halt(); ro?.disconnect(); },
   };
+}
+function fanKeyboardListHtml(base) {
+  if (current !== "tree" || !base || !P?.[base]) return "";
+  const gen = upMap(base);
+  const byGen = {};
+  for (const [k, g] of Object.entries(gen)) {
+    if (g >= 1 && g <= 6 && known(k)) (byGen[g] ||= []).push(k);
+  }
+  const gs = Object.keys(byGen).map(Number).sort((a, b) => a - b);
+  if (!gs.length) return "";
+  return `<details class="fankblist"><summary>Browse ancestors in a keyboard list</summary>${gs.map(g =>
+    `<div class="fankbgen"><b>${esc(backLabel(g)[0].toUpperCase() + backLabel(g).slice(1))}</b><ul>${byGen[g].map(k =>
+      `<li><a href="#/p/${k}">${esc(P[k].n)}</a> <small>${esc(yearsOf(k))}</small> · <a href="#/tree/${k}">center chart</a></li>`
+    ).join("")}</ul></div>`
+  ).join("")}</details>`;
 }
 function renderPanelLite(k) {
   const p = P[k], panel = $("#panel");
   const touch = typeof matchMedia === "function" && (matchMedia("(pointer: coarse)").matches || innerWidth <= 900);
   if (!known(k)) {
+    const guestHint = !viewYou() && D?.joined?.length ? " Living relatives in the nearest generations are hidden for privacy; tap any named ancestor to the outer rings (or use the side buttons above) to explore their line." : "";
     panel.innerHTML = `<h2>${k === ME.anchor ? esc(yourWord(true)) : "The"} family tree</h2><p class="intro">${current === "kin"
-      ? "The ancestors run to the left in couples, father above mother, the earliest generations furthest left as on the timeline. The line under a name opens that person's brothers and sisters, with any of their children the research has found. The arrows beside each person walk along the line; tap anyone for details."
+      ? "The ancestors run to the left in couples, father above mother, the earliest generations furthest left as on the timeline. The line under a name opens that person's brothers and sisters, with any of their children the research has found. The arrows beside each person walk along the line; tap anyone for details." + guestHint
       : current === "lives" ? LIVES_HELP
-      : `The chart shows every generation of ancestors the research has found; zoom out to see the outer rings. A branch where more is known gets more of the circle. Colors show where each person was born. Tap a name for details${touch ? "." : ", and double-click it to put that person in the center."}`}</p>${treeLegend}`;
+      : `The chart shows every generation of ancestors the research has found; zoom out to see the outer rings. A branch where more is known gets more of the circle. Colors show where each person was born. Tap a name for details${touch ? "." : ", and double-click it to put that person in the center."}` + guestHint}</p>${fanKeyboardListHtml(FAN.centre || k)}${treeLegend}`;
     return;
   }
   const first = esc(firstName(k));
@@ -1737,12 +2183,13 @@ function renderPanelLite(k) {
     <p><a class="btn" href="#/p/${k}">Open ${first}'s page &rsaquo;</a></p>
     ${treeBtns ? `<p class="treebtns">${treeBtns}</p>` : ""}
     ${current === "kin" ? kinSibsHTML(k) : ""}
-    <p class="hint">${current === "kin" ? `The arrow to the left of a person goes to their parents and the one to the right back to their child; the arrow keys do the same, with up and down moving between father and mother. Relationships are to ${viewYou() ? "you" : esc(viewName())}.`
+    <p class="hint">${current === "kin" ? `The arrow to the left of a person goes to their parents and the one to the right back to their child; the arrow keys do the same when the chart is focused, with up and down moving between father and mother. Relationships are to ${viewYou() ? "you" : esc(viewName())}.`
       : current === "lives" ? LIVES_HELP
       : k === FAN.centre ? `The chart shows ${first}'s ancestors, every generation the research has found. Zoom out to see the outer rings.` : `Choose "Center the fan here"${touch ? "" : `, or double-click ${first}'s name in the chart,`} to see ${first}'s ancestors in the middle.`}</p>
+    ${fanKeyboardListHtml(FAN.centre)}
     ${treeLegend}`;
 }
-const countryKey = () => COUNTRIES.map(([v, t]) => `<span><i style="background:var(${v})"></i>${t}</span>`).join("");
+const countryKey = () => COUNTRIES.map(([v, t]) => `<span><i style="background:var(${v})"></i>${esc(t)}</span>`).join("");
 const treeSwitch = (mode, k) => `<span class="treeswitch"><a href="#/tree/${k}" class="${mode === "fan" ? "on" : ""}">Fan of ancestors</a><a href="#/kin/${k}" class="${mode === "kin" ? "on" : ""}">Family tree with siblings</a><a href="#/timeline/${k}" class="${mode === "lives" ? "on" : ""}">Timeline</a></span>`;
 
 // ---------- family tree with siblings: generations as columns, the earliest at the left as on the timeline ----------
@@ -1750,7 +2197,13 @@ const treeSwitch = (mode, k) => `<span class="treeswitch"><a href="#/tree/${k}" 
 // The arrows beside each box walk the line: the left arrow goes to that person's parents, the right one back to their
 // child, and the view flies there. Zoomed out, the names give way to surnames placed as a map places its labels.
 // The address is #/kin/<base>/<focus>, so the browser's back button retraces the walk. Claude, 22 November 2026.
-const KIN = {depth: 0, base: null, focus: null, open: new Set(), ctl: null, L: null, sel: null};
+const KIN = {depth: 0, base: null, focus: null, open: new Set(), ctl: null, L: null, sel: null, node: null};
+function endKin() {
+  KIN.ctl?.destroy?.();
+  KIN.ctl = null;
+  KIN.L = null;
+  KIN.node = null;
+}
 const KIN_ROWS = ["parents", "grandparents", "great-grandparents"];
 const backLabel = n => n <= 3 ? KIN_ROWS[n - 1] : `${ord(n - 2)} great-grandparents`;
 const KG = {BW: 232, GAP: 88, PAIR: 8, SEP: 18, LINE: 19, BH: 52, TAG: 20};
@@ -1765,10 +2218,10 @@ function showKin(base, focus) {
   }
   current = "kin"; stop();
   const deep = kinDeep(base);
-  if (KIN.base !== base) { KIN.open.clear(); KIN.depth = deep; KIN.sel = null; }
-  KIN.base = base; KIN.depth = Math.min(KIN.depth || deep, deep);
+  if (KIN.base !== base) { KIN.open.clear(); KIN.depth = deep > 10 ? 8 : deep; KIN.sel = null; }
+  KIN.base = base; KIN.depth = Math.min(KIN.depth || (deep > 10 ? 8 : deep), deep);
   const opts = Array.from({length: deep}, (_, i) => `<option value="${i + 1}"${i + 1 === KIN.depth ? " selected" : ""}>${backLabel(i + 1)}</option>`).join("");
-  treeLegend = `<div class="fanlegend"><b>Color stripe: where each person was born</b>${countryKey()}<span><i style="border:2px solid var(--accent);background:none"></i>${esc(yourWord(true))} direct line</span></div>`;
+  treeLegend = `<div class="fanlegend"><b>Color stripe: where each person was born</b>${countryKey()}<span><i style="border:2px solid var(--accent);background:none"></i>${esc(yourWord(true))} direct line</span><span><i style="border:1.5px dashed var(--ink);background:none"></i>Probable parents</span><span><i style="border:1.5px dotted var(--ink);background:none"></i>Parents a theory</span></div>`;
   $("#view").innerHTML = `<div class="treeview"><div class="treebar">${sideSwitchHtml(true)}${treeSwitch("kin", base)}
     <label class="kindepth">Go back to the <select id="kindepth">${opts}</select></label><span class="hint">Tap anyone for details. The arrows beside each person walk along the line (the arrow keys do the same); zoom out to see the family names.</span><nav class="crumbs" id="kincrumbs" aria-label="The line followed"></nav></div>
     <div class="fanwrap kinwrap" id="kin" tabindex="0" aria-label="Family tree: earlier generations to the left"><div class="kincols" id="kincols" aria-hidden="true"></div><div class="kinmap" id="kinmap" aria-hidden="true"></div><div class="selcard" id="selcard" hidden></div></div><aside class="panel" id="panel"></aside></div>`;
@@ -1873,7 +2326,12 @@ function drawKin() {
     const pa = [n.fa, n.mo].filter(Boolean);
     if (!pa.length) return;
     const xm = n.X - GAP / 2, pr = n.X - GAP, ys = [n.cy, ...pa.map(p => p.cy)];
-    el("path", {d: `M${n.X},${n.cy} H${xm} M${xm},${Math.min(...ys)} V${Math.max(...ys)}` + pa.map(p => ` M${xm},${p.cy} H${pr}`).join(""), class: n.k in mine ? "on" : ""}, lines);
+    const lnk = P[n.k]?.link || "";
+    const lCls = [n.k in mine ? "on" : "", /hypothesis/.test(lnk) ? "hyp" : lnk === "probable" ? "prob" : ""].filter(Boolean).join(" ");
+    const attrs = {d: `M${n.X},${n.cy} H${xm} M${xm},${Math.min(...ys)} V${Math.max(...ys)}` + pa.map(p => ` M${xm},${p.cy} H${pr}`).join(""), class: lCls};
+    if (/hypothesis/.test(lnk)) attrs["stroke-dasharray"] = "2.2 4";
+    else if (lnk === "probable") attrs["stroke-dasharray"] = "6 4";
+    el("path", attrs, lines);
   });
   nodes.forEach(n => {
     const k = n.k, x = n.X, y = n.Y, kn = known(k), list = n.list, open = KIN.open.has(k) && list.length;
@@ -1888,10 +2346,12 @@ function drawKin() {
       });
     }
     el("rect", {x, y, width: BW, height: n.hm, rx: 6, class: "main"}, b);
-    el("rect", {x, y, width: 5, height: n.hm, rx: 2, class: "stripe", style: `fill:var(${kn ? (regionKey((P[k].ev || []).find(e => /Born|Christened|Baptized/.test(e.t))?.pk) || "--c-un") : "--c-un"})`}, b);
+    const bPk = (P[k].ev || []).find(e => /Born|Christened|Baptized/.test(e.t) && e.pk)?.pk || P[k].bpk || "";
+    el("rect", {x, y, width: 5, height: n.hm, rx: 2, class: "stripe", style: `fill:var(${kn ? (regionKey(bPk) || "--c-un") : "--c-un"})`}, b);
     const rel = relLabel(k), relS = rel && rel.startsWith(yourWord(true) + " ") ? rel.slice(yourWord(true).length + 1) : rel;
+    const lnkTag = /hypothesis/.test(P[k]?.link || "") ? "theory" : P[k]?.link === "probable" ? "prob." : "";
     el("text", {x: x + 13, y: y + 22, "font-size": 15.5, class: "nm"}, b).textContent = fit(nameOf(k), 27);
-    el("text", {x: x + 13, y: y + 41, "font-size": 12.5, class: "sub"}, b).textContent = n.dup ? "Also on another line: see the arrow" : fit([kn ? yearsOf(k) : "", relS].filter(Boolean).join(" · "), 34);
+    el("text", {x: x + 13, y: y + 41, "font-size": 12.5, class: "sub"}, b).textContent = n.dup ? "Also on another line: see the arrow" : fit([kn ? yearsOf(k) : "", lnkTag, relS].filter(Boolean).join(" · "), 34);
     if (list.length) el("text", {x: x + 13, y: y + 61, "font-size": 12.5, class: "tag", "data-tag": k}, b).textContent = fit(tagText(n), 36);
     // Arrows: to this person's parents (or, past the chosen depth, a dashed one that adds generations; on a second
     // appearance, one that goes to the first), and back to the child on the line.
@@ -1938,7 +2398,9 @@ function drawKin() {
   svg.addEventListener("pointerleave", () => tip());
   const pad = 40, full = {x: -pad, y: -pad - 30, w: L.W + 2 * pad, h: L.H + 2 * pad + 30};
   const count = nodes.length + nodes.reduce((a, n) => a + n.list.length, 0);
-  KIN.ctl = fanZoom(svg, wrap, full, KIN.ctl ? KIN.ctl.vb : full, N, `Show all ${count} people`, kinView);
+  const prevVb = KIN.ctl ? KIN.ctl.vb : full;
+  KIN.ctl?.destroy?.();
+  KIN.ctl = fanZoom(svg, wrap, full, prevVb, N, `Show all ${count} people`, kinView);
   kinMinimap();
   if (KIN.node) kinCrumbs(KIN.L.first[KIN.node.k] || KIN.L.root);
   if (KIN.sel) svg.querySelectorAll(`g.kin[data-id="${KIN.sel}"]`).forEach(e => e.classList.add("sel"));
@@ -2075,6 +2537,8 @@ function kinToggle(k) {
 // Arrow keys: left to the parents, right back to the child, up and down between father and mother.
 function kinKeys(ev) {
   if (current !== "kin" || ev.altKey || ev.ctrlKey || ev.metaKey || /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName) || !KIN.node) return;
+  const kinEl = $("#kin");
+  if (ev.target && ev.target !== document.body && kinEl && !kinEl.contains(ev.target)) return;
   const n = KIN.node, c = n.child;
   let to = null;
   if (ev.key === "ArrowLeft") to = n.fa || n.mo || (n.more || n.dup ? "x" : null);
@@ -2308,10 +2772,10 @@ function drawLives(first) {
 const ST = {allSides: false};
 const CU = {kind: "", order: "chrono", q: "", imgOnly: false, allSides: false, spot: ""};
 const CU_KINDS = {
-  lawsuits: {id: "lawsuits", label: "Lawsuits & feuds", color: "#a3471f"},
-  weather: {id: "weather", label: "Weather & daily life", color: "#2f6f9f"},
-  wills: {id: "wills", label: "Wills & family drama", color: "#8c5c19"},
-  survival: {id: "survival", label: "Work & survival", color: "#2e6b4e"},
+  lawsuits: {id: "lawsuits", label: "Lawsuits & feuds", color: "var(--w-crafts)"},
+  weather: {id: "weather", label: "Weather & daily life", color: "var(--ev-blue)"},
+  wills: {id: "wills", label: "Wills & family drama", color: "var(--w-labor)"},
+  survival: {id: "survival", label: "Work & survival", color: "var(--ev-green)"},
 };
 function expandToBothSides(stateObj, prop, forSideFn) {
   if (sideInfo()) {
@@ -2445,6 +2909,7 @@ function personCuriosities(k) {
 }
 function storyReadMins(st) {
   if (st._mins) return st._mins;
+  if (!st.steps && st.stepCount) return Math.max(2, Math.round(st.stepCount * 1.4));
   const txt = (st.steps || []).map(s => String(s.html || "").replace(/<[^>]+>/g, " ")).join(" ");
   const words = txt.trim().split(/\s+/).filter(Boolean).length;
   return (st._mins = Math.max(1, Math.round(words / 205)));
@@ -2487,13 +2952,16 @@ function showStories() {
   $("#view").innerHTML = `<div class="records">${topBar}<h1>Stories</h1><p class="sub">Chapters of the family's history, one for each branch. As you read down a chapter, the map follows along.${hasCu ? ` Or flip through <a href="#/curiosities">Cabinet of curiosities</a> for short one-minute scenes from the archives.` : ""}</p>
     ${list.length ? `<div class="storylist">${list.map(st => {
       const mins = storyReadMins(st);
+      const stepTotal = (st.steps || []).length || st.stepCount || 0;
       const atStep = savedProg[st.slug];
-      const progNote = atStep > 0 && atStep < (st.steps || []).length - 1 ? ` · In progress` : "";
-      return `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="storymeta"><span class="k">${esc(st.line ? "The " + st.line + " line" : "Family chapter")}</span><span class="readtime">${mins} min read${progNote}</span></div>
+      const progNote = atStep > 0 && atStep < stepTotal - 1 ? ` · In progress` : "";
+      const pids = [...(st.people || []), ...((st.steps || []).map(s => s.person).filter(Boolean))];
+      const jTag = ST.allSides ? pids.map(p => joinedEntryFor(String(p).replace(/^@|@$/g, ""))?.label).find(Boolean) : "";
+      return `<a class="storycard" href="#/story/${esc(st.slug)}"><div class="storymeta"><span class="k">${esc(st.line ? "The " + st.line + " line" : "Family chapter")}${jTag ? " · " + esc(jTag) : ""}</span><span class="readtime">${mins} min read${progNote}</span></div>
       <h2>${esc(st.title)}</h2><p>${esc(st.subtitle)}</p></a>`;
     }).join("")}</div>`
       : total ? `<div class="cuempty"><p>No narrative branch chapters have been written for ${esc(sideWhosePlain())} side yet.</p></div>` : "<p>No chapters yet.</p>"}
-    ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="stallsides">Show all ${total} branch chapters across ${sideInfo() ? "both sides" : "the wider family"}</button></p>` : ""}</div>`;
+    ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="stallsides">${esc(scopeExpandLabel(total, "branch chapters"))}</button></p>` : ""}</div>`;
   $("#stallsides")?.addEventListener("click", () => { expandToBothSides(ST, "allSides", storiesForSide); showStories(); });
 }
 function showCuriosities(slug) {
@@ -2538,8 +3006,8 @@ function showCuriosities(slug) {
       <div class="curow2">
         <input id="cuq" class="cusearch" type="search" placeholder="Search surname, place, or keyword..." aria-label="Search curiosity scenes" value="${esc(CU.q)}">
         <div class="treeswitch cuorder" role="group" aria-label="Sort order">
-          <button type="button" data-cuord="chrono" class="${CU.order === "chrono" ? "on" : ""}">Oldest first</button>
-          <button type="button" data-cuord="recent" class="${CU.order === "recent" ? "on" : ""}">Newest first</button>
+          <button type="button" data-cuord="chrono" class="${CU.order === "chrono" ? "on" : ""}" aria-pressed="${String(CU.order === "chrono")}">Oldest first</button>
+          <button type="button" data-cuord="recent" class="${CU.order === "recent" ? "on" : ""}" aria-pressed="${String(CU.order === "recent")}">Newest first</button>
         </div>
       </div>
     </div>
@@ -2547,7 +3015,7 @@ function showCuriosities(slug) {
     <p class="hint cucount" id="cucount" aria-live="polite"></p>
     <div class="cugrid" id="cugrid"></div>`
       : `<div class="cuempty"><p>No curiosity scenes have been curated for ${esc(sideWhosePlain())} side yet.</p></div>`}
-    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="cuallsides">Show all ${totalAll} scenes across ${sideInfo() ? "both sides of the family" : "the wider family"}</button></p>` : ""}
+    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="cuallsides">${esc(scopeExpandLabel(totalAll, "scenes"))}</button></p>` : ""}
   </div>`;
 
   const renderDeck = () => {
@@ -2605,10 +3073,11 @@ function showCuriosities(slug) {
         ${imgs.length ? `<div class="grid nbimgs cuimgs">${imgs.map(recCard).join("")}</div>` : ""}
         <div class="nblinks culinks">
           ${(c.links || []).map(lk => {
-            const ext = /^https?:/i.test(lk.href || "");
+            const href = safeHref(lk.href);
+            const ext = /^https?:/i.test(href);
             return ext
-              ? `<a class="btn ghost nbsv" href="${esc(lk.href)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`
-              : `<a class="btn ghost nbsv" href="${esc(lk.href)}">${esc(lk.label)} &rsaquo;</a>`;
+              ? `<a class="btn ghost nbsv" href="${esc(href)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`
+              : `<a class="btn ghost nbsv" href="${esc(href)}">${esc(lk.label)} &rsaquo;</a>`;
           }).join("")}
           <button type="button" class="btn ghost nbsv" data-share="#/curiosities/${encodeURIComponent(c.slug)}" data-sharetitle="${esc(c.title)}" data-sharetext="${esc(c.title + (c.date ? " (" + c.date + ")" : ""))}">Share scene</button>
         </div>
@@ -2632,7 +3101,11 @@ function showCuriosities(slug) {
   });
   document.querySelectorAll(".cuorder [data-cuord]").forEach(b => b.addEventListener("click", () => {
     CU.order = b.dataset.cuord;
-    document.querySelectorAll(".cuorder [data-cuord]").forEach(x => x.classList.toggle("on", x.dataset.cuord === CU.order));
+    document.querySelectorAll(".cuorder [data-cuord]").forEach(x => {
+      const on = x.dataset.cuord === CU.order;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
     renderDeck();
   }));
   $("#cuq")?.addEventListener("input", e => { CU.q = e.target.value; CU.spot = ""; renderDeck(); });
@@ -2694,20 +3167,22 @@ function showStory(st) {
   $("#stresume")?.addEventListener("click", () => {
     document.querySelector(`.step[data-i="${resumeIdx}"]`)?.scrollIntoView({behavior: "smooth", block: "start"});
   });
-  S.map = L.map("smap", {zoomControl: true, scrollWheelZoom: false});
-  baseTiles(S.map, isDarkTheme());
-  S.layers = L.layerGroup().addTo(S.map);
+  S.map = initLeafletMap("smap", {zoomControl: true, scrollWheelZoom: false});
   S.pts = steps.filter(x => x.lat != null);
-  S.pts.forEach(x => L.circleMarker([x.lat, x.lon], {radius: 5, color: css(x.lon > -30 ? "--map-europe" : "--map-america"), weight: 2, fillColor: css("--surface"), fillOpacity: 1})
-    .bindTooltip(esc(x.name), {direction: "top"}).addTo(S.layers));
-  for (let i = 1; i < S.pts.length; i++) {
-    const a = [S.pts[i - 1].lat, S.pts[i - 1].lon], b = [S.pts[i].lat, S.pts[i].lon];
-    const pts = isEurope(a) !== isEurope(b) ? arc(a, b) : [a, b];
-    L.polyline(pts, {color: css("--muted"), weight: 1.5, opacity: .45, dashArray: "4 6"}).addTo(S.layers);
-    S.pts[i].seg = L.polyline(pts, {color: css("--accent"), weight: 3, opacity: 0}).addTo(S.layers);
+  if (S.map) {
+    baseTiles(S.map, isDarkTheme());
+    S.layers = L.layerGroup().addTo(S.map);
+    S.pts.forEach(x => L.circleMarker([x.lat, x.lon], {radius: 5, color: css(x.lon > -30 ? "--map-europe" : "--map-america"), weight: 2, fillColor: css("--surface"), fillOpacity: 1})
+      .bindTooltip(esc(x.name), {direction: "top"}).addTo(S.layers));
+    for (let i = 1; i < S.pts.length; i++) {
+      const a = [S.pts[i - 1].lat, S.pts[i - 1].lon], b = [S.pts[i].lat, S.pts[i].lon];
+      const pts = isEurope(a) !== isEurope(b) ? arc(a, b) : [a, b];
+      L.polyline(pts, {color: css("--muted"), weight: 1.5, opacity: .45, dashArray: "4 6"}).addTo(S.layers);
+      S.pts[i].seg = L.polyline(pts, {color: css("--accent"), weight: 3, opacity: 0}).addTo(S.layers);
+    }
+    S.here = L.marker([0, 0], {icon: L.divIcon({className: "", html: '<div class="pulse"></div>', iconSize: [18, 18], iconAnchor: [9, 9]}), interactive: false, keyboard: false});
+    if (S.pts.length) S.map.fitBounds(L.latLngBounds(S.pts.map(x => [x.lat, x.lon])), {padding: [30, 30]});
   }
-  S.here = L.marker([0, 0], {icon: L.divIcon({className: "", html: '<div class="pulse"></div>', iconSize: [18, 18], iconAnchor: [9, 9]}), interactive: false, keyboard: false});
-  S.map.fitBounds(L.latLngBounds(S.pts.map(x => [x.lat, x.lon])), {padding: [30, 30]});
   S.i = -1;
   S.obs = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) storyStep(steps, +e.target.dataset.i); }), {rootMargin: "-45% 0px -50% 0px"});
   document.querySelectorAll(".step").forEach(el => S.obs.observe(el));
@@ -2726,8 +3201,9 @@ function storyStep(steps, i) {
   }
   document.querySelectorAll(".step").forEach(el => el.classList.toggle("on", +el.dataset.i === i));
   const x = steps[i];
+  if (!S.map) return;
   if (x.kind === "note" || x.lat == null) {
-    S.map.flyToBounds(L.latLngBounds(S.pts.map(p => [p.lat, p.lon])), {padding: [30, 30], duration: 1.2});
+    if (S.pts.length) S.map.flyToBounds(L.latLngBounds(S.pts.map(p => [p.lat, p.lon])), {padding: [30, 30], duration: 1.2});
     S.pts.forEach(p => p.seg && p.seg.setStyle({opacity: .9}));
     $("#syear").textContent = "";
     return;
@@ -2766,7 +3242,8 @@ function showService(k) {
     const first = x => x.stops.find(s => s.y)?.y || 0;
     wars.sort((a, b) => Math.min(...sideList.filter(x => x.war === a).map(first)) - Math.min(...sideList.filter(x => x.war === b).map(first)));
     const bsw = branchSwitchHtml(SV.allSides, serviceForSide);
-    const topBar = (storySwitchHtml("service") || bsw) ? `<div class="nbtopbar">${storySwitchHtml("service")}${bsw}</div>` : "";
+    const msw = mapSwitchHtml("service");
+    const topBar = (storySwitchHtml("service") || msw || bsw) ? `<div class="nbtopbar">${storySwitchHtml("service")}${msw}${bsw}</div>` : "";
     $("#view").innerHTML = `<div class="records">${topBar}<h1>Military service</h1><p class="sub">Family members whose service is traced in the records, stop by stop. Open one to follow the route on a map.</p>
       ${wars.length ? wars.map(w => `<h2 class="svwar">${esc(w)}</h2><div class="storylist">${sideList.filter(x => x.war === w).map(x => {
         const rel = relLabel(x.person), yrs = yearsOf(x.person);
@@ -2774,7 +3251,7 @@ function showService(k) {
         <div class="k">${esc(x.branch)}${rel ? " · " + esc(rel) : ""}</div><h2>${esc(nameOf(x.person))}</h2>${yrs ? `<div class="dates" style="font-size:.9rem;margin:-2px 0 4px">${esc(yrs)}</div>` : ""}<p>${esc(x.unit)}</p></a>`;
       }).join("")}</div>`).join("")
         : total ? `<div class="cuempty"><p>No mapped military service routes have been curated for ${esc(sideWhosePlain())} side yet.</p></div>` : "<p>None yet.</p>"}
-      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="svallsides">Show all ${total} service routes across ${sideInfo() ? "both sides" : "the wider family"}</button></p>` : ""}
+      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="svallsides">${esc(scopeExpandLabel(total, "service routes"))}</button></p>` : ""}
       <p class="foot">Others in the tree have some record of service, or only a draft registration, and will be added as their records are checked.</p></div>`;
     $("#svallsides")?.addEventListener("click", () => { expandToBothSides(SV, "allSides", serviceForSide); showService(null); });
     return;
@@ -2797,7 +3274,8 @@ function showService(k) {
     <div class="storymap"><button class="maptoggle" type="button" data-maptoggle aria-expanded="true">Hide map</button><div class="map" id="svmap"></div><div class="yearbig" id="svyear"></div></div>
   </div>`;
   window.scrollTo(0, 0);
-  SV.map = L.map("svmap", {zoomControl: true, scrollWheelZoom: false, worldCopyJump: false});
+  SV.map = initLeafletMap("svmap", {zoomControl: true, scrollWheelZoom: false, worldCopyJump: false});
+  if (!SV.map) return;
   baseTiles(SV.map, isDarkTheme());
   SV.layers = L.layerGroup().addTo(SV.map);
   // Unwrap longitudes so a Pacific crossing runs west across the ocean, not east across the world.
@@ -2946,7 +3424,7 @@ function showNeighborhoods(slug, stopIdx) {
           ${close.length ? `<div class="nbclose">Includes ${close.join(" and ")}</div>` : ""}
         </a>`;
       }).join("") || (total ? `<div class="cuempty"><p>No street-level neighborhood tours have been curated for ${esc(sideWhosePlain())} side yet.</p></div>` : "<p>No neighborhood tours yet.</p>")}</div>
-      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="nballcities">Show all ${total} family cities</button></p>` : ""}
+      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="nballcities">${esc(scopeExpandLabel(total, "family cities"))}</button></p>` : ""}
     </div>`;
     $("#nballcities")?.addEventListener("click", () => { expandToBothSides(NB, "allCities", neighborhoodsForSide); showNeighborhoods(null, null); });
     return;
@@ -3013,8 +3491,8 @@ function showNeighborhoods(slug, stopIdx) {
       <button class="maptoggle" type="button" data-maptoggle aria-expanded="true">Hide map</button>
       <div class="nbmapbar">
         <div class="treeswitch nblayers" role="group" aria-label="Map style">
-          <button type="button" data-nblayer="street" class="${NB.tileMode === "street" ? "on" : ""}">Street map</button>
-          <button type="button" data-nblayer="aerial" class="${NB.tileMode === "aerial" ? "on" : ""}">Aerial photo</button>
+          <button type="button" data-nblayer="street" class="${NB.tileMode === "street" ? "on" : ""}" aria-pressed="${String(NB.tileMode === "street")}">Street map</button>
+          <button type="button" data-nblayer="aerial" class="${NB.tileMode === "aerial" ? "on" : ""}" aria-pressed="${String(NB.tileMode === "aerial")}">Aerial photo</button>
         </div>
         <button type="button" class="btn ghost nbfit" id="nbfit">All stops</button>
       </div>
@@ -3024,7 +3502,8 @@ function showNeighborhoods(slug, stopIdx) {
   </div>`;
 
   window.scrollTo(0, 0);
-  NB.map = L.map("nbmap", {zoomControl: true, scrollWheelZoom: false});
+  NB.map = initLeafletMap("nbmap", {zoomControl: true, scrollWheelZoom: false});
+  if (!NB.map) return;
   setNbTiles();
   NB.layers = L.layerGroup().addTo(NB.map);
 
@@ -3064,7 +3543,11 @@ function showNeighborhoods(slug, stopIdx) {
 
   document.querySelectorAll(".nbmapbar [data-nblayer]").forEach(b => b.addEventListener("click", () => {
     NB.tileMode = b.dataset.nblayer;
-    document.querySelectorAll(".nbmapbar [data-nblayer]").forEach(x => x.classList.toggle("on", x.dataset.nblayer === NB.tileMode));
+    document.querySelectorAll(".nbmapbar [data-nblayer]").forEach(x => {
+      const on = x.dataset.nblayer === NB.tileMode;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
     setNbTiles();
   }));
   $("#nbfit")?.addEventListener("click", () => {
@@ -3095,7 +3578,8 @@ function showNeighborhoods(slug, stopIdx) {
 
   if (stopIdx != null && Number.isFinite(stopIdx) && stops[stopIdx]) {
     NB.lockUntil = Date.now() + 1100;
-    setTimeout(() => nbFocus(stopIdx, true, true), 60);
+    clearTimeout(NB.tmr);
+    NB.tmr = setTimeout(() => { if (current === "neighborhoods" && NB.map) nbFocus(stopIdx, true, true); }, 60);
   }
 }
 function nbFocus(i, scroll, fromClick) {
@@ -3120,13 +3604,14 @@ function nbFocus(i, scroll, fromClick) {
   if (scroll) document.querySelector(`.nbstops .nbstop[data-i="${i}"]`)?.scrollIntoView({behavior: "smooth", block: "center"});
 }
 function endNeighborhoods() {
+  clearTimeout(NB.tmr);
   if (NB.obs) NB.obs.disconnect();
   if (NB.map) NB.map.remove();
   NB.obs = null; NB.map = null; NB.layers = null; NB.tileGroup = null; NB.marks = []; NB.i = -1;
 }
 
 // ---------- across the atlantic: immigrant ships, ports, and crossings ----------
-const VY = {map: null, obs: null, layers: null, focusLayer: null, items: [], filter: "", port: "", order: "chrono", allSides: false, slug: null, i: -1, lockUntil: 0, cache: null};
+const VY = {map: null, obs: null, layers: null, focusLayer: null, items: [], filter: "documented", port: "", order: "chrono", allSides: false, slug: null, i: -1, lockUntil: 0, cache: null, tmr: null};
 const VY_SURE = {
   manifest: {label: "Passenger list saved", badge: ["Original passenger list", "green", 1], solid: true},
   ship_record: {label: "Named ship in record", badge: ["Named ship in record", "green", 0], solid: true},
@@ -3321,9 +3806,13 @@ function showVoyages(slug) {
     VY.filter = ""; VY.port = "";
   }
   const {list: baseList, total, filtered} = voyagesForSide(SIDE, VY.allSides);
+  const isDocVy = v => !v.auto || !!v.ship || v.sure !== "sought";
+  const docCount = baseList.filter(isDocVy).length;
+  if (VY.filter === "documented" && (!docCount || docCount === baseList.length)) VY.filter = "";
   const ordered = VY.order === "recent" ? [...baseList].sort((a, b) => (b.y || 0) - (a.y || 0)) : [...baseList].sort((a, b) => (a.y || 9999) - (b.y || 9999));
 
   const matchFilter = v => {
+    if (VY.filter === "documented" && !isDocVy(v)) return false;
     if (VY.filter === "ship" && !v.ship) return false;
     if (VY.filter === "manifest" && !(v.files || []).some(fn => FILEKEY[fn] && IMG[FILEKEY[fn]])) return false;
     if (VY.filter === "sought" && v.ship) return false;
@@ -3348,6 +3837,7 @@ function showVoyages(slug) {
   const spanText = ys.length ? `${Math.min(...ys)} – ${Math.max(...ys)}` : "";
 
   const countF = f => {
+    if (f === "documented") return docCount;
     if (f === "ship") return baseList.filter(v => v.ship).length;
     if (f === "manifest") return baseList.filter(v => (v.files || []).some(fn => FILEKEY[fn] && IMG[FILEKEY[fn]])).length;
     if (f === "sought") return baseList.filter(v => !v.ship).length;
@@ -3356,7 +3846,8 @@ function showVoyages(slug) {
     return baseList.length;
   };
   const filterDefs = [
-    ["", `All (${baseList.length})`],
+    ...(docCount > 0 && docCount < baseList.length ? [["documented", `Documented (${docCount})`]] : []),
+    ["", docCount > 0 && docCount < baseList.length ? `All incl. inferred (${baseList.length})` : `All (${baseList.length})`],
     ["ship", `Named ship (${countF("ship")})`],
     ["manifest", `Manifest image (${countF("manifest")})`],
     ["1800s", `1800s (${countF("1800s")})`],
@@ -3387,8 +3878,8 @@ function showVoyages(slug) {
             ${topPorts.map(([pt, n]) => `<button type="button" data-vyport="${esc(pt)}" aria-pressed="${String(VY.port === pt)}">${esc(pt)} (${n})</button>`).join("")}
           </div>` : ""}
           <div class="treeswitch vyorder" role="group" aria-label="Sort order">
-            <button type="button" data-vyord="chrono" class="${VY.order === "chrono" ? "on" : ""}">Oldest first</button>
-            <button type="button" data-vyord="recent" class="${VY.order === "recent" ? "on" : ""}">Newest first</button>
+            <button type="button" data-vyord="chrono" class="${VY.order === "chrono" ? "on" : ""}" aria-pressed="${String(VY.order === "chrono")}">Oldest first</button>
+            <button type="button" data-vyord="recent" class="${VY.order === "recent" ? "on" : ""}" aria-pressed="${String(VY.order === "recent")}">Newest first</button>
           </div>
         </div>
       </div>
@@ -3422,7 +3913,7 @@ function showVoyages(slug) {
           ${vy.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(vy.src)}</p></details>` : ""}
         </li>`;
       }).join("") || (baseList.length ? `<li class="nbstop"><p class="nbbody">No crossings match that filter. <button type="button" class="btn ghost" id="vyreset">Show all crossings</button></p></li>` : `<li class="cuempty"><p>No immigrant crossings are recorded on ${esc(sideWhosePlain())} side yet.</p></li>`)}</ol>
-      ${filtered ? `<p style="margin-top:16px"><button type="button" class="btn ghost" id="vyallsides">Show all ${total} crossings across every branch</button></p>` : ""}
+      ${filtered ? `<p style="margin-top:16px"><button type="button" class="btn ghost" id="vyallsides">${esc(scopeExpandLabel(total, "crossings"))}</button></p>` : ""}
       <p class="foot">Solid ocean arcs connect documented or probable ports; dashed lines show crossings whose exact vessel or port is still sought, or overland routes from home parish to port and from port to settlement.</p>
     </div>
     <div class="storymap vymap">
@@ -3435,7 +3926,8 @@ function showVoyages(slug) {
     </div>
   </div>`;
 
-  VY.map = L.map("vymap", {zoomControl: true, scrollWheelZoom: false});
+  VY.map = initLeafletMap("vymap", {zoomControl: true, scrollWheelZoom: false});
+  if (!VY.map) return;
   baseTiles(VY.map, isDarkTheme());
   VY.layers = L.layerGroup().addTo(VY.map);
   VY.focusLayer = L.layerGroup().addTo(VY.map);
@@ -3546,7 +4038,8 @@ function showVoyages(slug) {
     const targetIdx = vis.findIndex(v => v.slug === slug);
     if (targetIdx >= 0) {
       VY.lockUntil = Date.now() + 1200;
-      setTimeout(() => vyFocus(targetIdx, true, true), 60);
+      clearTimeout(VY.tmr);
+      VY.tmr = setTimeout(() => { if (current === "voyages" && VY.map) vyFocus(targetIdx, true, true); }, 60);
     }
   }
 }
@@ -3594,6 +4087,7 @@ function vyFocus(i, scroll, zoomTo) {
   if (scroll) document.querySelector(`.vylane .vycard[data-i="${i}"]`)?.scrollIntoView({behavior: "smooth", block: "center"});
 }
 function endVoyages() {
+  clearTimeout(VY.tmr);
   if (VY.obs) VY.obs.disconnect();
   if (VY.map) VY.map.remove();
   VY.obs = null; VY.map = null; VY.layers = null; VY.focusLayer = null; VY.arcs = []; VY.i = -1;
@@ -3602,10 +4096,10 @@ function endVoyages() {
 // ---------- ancestral villages: parish clusters & godparent / witness / neighbor ties ----------
 const VL = {slug: null, map: null, layers: null, tileGroup: null, tileMode: "topo", marks: [], surname: "", tieKind: "", allClusters: false, i: -1};
 const VL_TIE_KINDS = {
-  godparent: {id: "godparent", label: "Godparent / sponsor", plural: "Godparents & sponsors", color: "#a3471f", cls: "vl-godparent"},
-  witness: {id: "witness", label: "Witness / surety", plural: "Witnesses & bondsmen", color: "#355c8c", cls: "vl-witness"},
-  neighbor: {id: "neighbor", label: "Neighbors / survey", plural: "Neighbors & chain-carriers", color: "#9c6b19", cls: "vl-neighbor"},
-  marriage: {id: "marriage", label: "Intermarriage", plural: "Intermarriages", color: "#2e6b4e", cls: "vl-marriage"},
+  godparent: {id: "godparent", label: "Godparent / sponsor", plural: "Godparents & sponsors", color: "var(--w-crafts)", cls: "vl-godparent"},
+  witness: {id: "witness", label: "Witness / surety", plural: "Witnesses & bondsmen", color: "var(--ev-blue)", cls: "vl-witness"},
+  neighbor: {id: "neighbor", label: "Neighbors / survey", plural: "Neighbors & chain-carriers", color: "var(--w-labor)", cls: "vl-neighbor"},
+  marriage: {id: "marriage", label: "Intermarriage", plural: "Intermarriages", color: "var(--ev-green)", cls: "vl-marriage"},
 };
 const VL_PLACE_CLS = {parish: "nb-church", village: "nb-home", creek: "nb-landmark", farm: "nb-work"};
 
@@ -3760,7 +4254,7 @@ function showVillages(slug) {
           ${close.length ? `<div class="nbclose">Includes ${close.join(" and ")}</div>` : ""}
         </a>`;
       }).join("") || (total ? `<div class="cuempty"><p>No ancestral village clusters have been curated for ${esc(sideWhosePlain())} side yet.</p></div>` : "<p>No ancestral village clusters yet.</p>")}</div>
-      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="vlall">Show all ${total} ancestral regions</button></p>` : ""}
+      ${filtered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="vlall">${esc(scopeExpandLabel(total, "ancestral regions"))}</button></p>` : ""}
     </div>`;
     $("#vlall")?.addEventListener("click", () => { expandToBothSides(VL, "allClusters", villagesForSide); showVillages(null); });
     return;
@@ -3878,8 +4372,8 @@ function showVillages(slug) {
       <button class="maptoggle" type="button" data-maptoggle aria-expanded="true">Hide map</button>
       <div class="nbmapbar">
         <div class="treeswitch nblayers" role="group" aria-label="Map style">
-          <button type="button" data-vllayer="topo" class="${VL.tileMode === "topo" ? "on" : ""}">Topo &amp; roads</button>
-          <button type="button" data-vllayer="aerial" class="${VL.tileMode === "aerial" ? "on" : ""}">Aerial photo</button>
+          <button type="button" data-vllayer="topo" class="${VL.tileMode === "topo" ? "on" : ""}" aria-pressed="${String(VL.tileMode === "topo")}">Topo &amp; roads</button>
+          <button type="button" data-vllayer="aerial" class="${VL.tileMode === "aerial" ? "on" : ""}" aria-pressed="${String(VL.tileMode === "aerial")}">Aerial photo</button>
         </div>
         <button type="button" class="btn ghost nbfit" id="vlfit">All villages</button>
       </div>
@@ -3888,7 +4382,8 @@ function showVillages(slug) {
     </div>
   </div>`;
 
-  VL.map = L.map("vlmap", {zoomControl: true, scrollWheelZoom: false});
+  VL.map = initLeafletMap("vlmap", {zoomControl: true, scrollWheelZoom: false});
+  if (!VL.map) return;
   setVlTiles();
   VL.layers = L.layerGroup().addTo(VL.map);
 
@@ -3931,7 +4426,11 @@ function showVillages(slug) {
 
   document.querySelectorAll(".nbmapbar [data-vllayer]").forEach(b => b.addEventListener("click", () => {
     VL.tileMode = b.dataset.vllayer;
-    document.querySelectorAll(".nbmapbar [data-vllayer]").forEach(x => x.classList.toggle("on", x.dataset.vllayer === VL.tileMode));
+    document.querySelectorAll(".nbmapbar [data-vllayer]").forEach(x => {
+      const on = x.dataset.vllayer === VL.tileMode;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
     setVlTiles();
   }));
   $("#vlfit")?.addEventListener("click", () => {
@@ -4283,8 +4782,8 @@ function showPlats(slug) {
         </div>
         <div class="vyrow2">
           <div class="treeswitch vyorder plorder" role="group" aria-label="Sort order">
-            <button type="button" data-plord="chrono" class="${LP.order === "chrono" ? "on" : ""}">Earliest survey</button>
-            <button type="button" data-plord="acres" class="${LP.order === "acres" ? "on" : ""}">Largest acreage</button>
+            <button type="button" data-plord="chrono" class="${LP.order === "chrono" ? "on" : ""}" aria-pressed="${String(LP.order === "chrono")}">Earliest survey</button>
+            <button type="button" data-plord="acres" class="${LP.order === "acres" ? "on" : ""}" aria-pressed="${String(LP.order === "acres")}">Largest acreage</button>
           </div>
         </div>
       </div>
@@ -4340,22 +4839,22 @@ function showPlats(slug) {
           </div>` : ""}
 
           <div class="nblinks">
-            ${(pl.ext_links || []).map(lk => `<a class="btn ghost nbsv" href="${esc(lk.url)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`).join("")}
+            ${(pl.ext_links || []).map(lk => `<a class="btn ghost nbsv" href="${esc(safeHref(lk.url))}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`).join("")}
             ${placed ? `<a class="btn ghost nbsv" href="https://www.google.com/maps/search/?api=1&query=${mapQ}" target="_blank" rel="noopener">Open creek on Google Maps &#8599;</a>` : ""}
           </div>
           ${pl.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(pl.src)}</p></details>` : ""}
         </li>`;
       }).join("") || `<li class="cuempty"><p>No frontier land plats have been curated for ${esc(sideWhosePlain())} side yet.</p></li>`}</ol>
 
-      ${sideFiltered ? `<p style="margin-top:16px"><button type="button" class="btn ghost" id="plallsides">Show all ${totalAll} tracts across ${sideInfo() ? "both sides of the family" : "the wider family"}</button></p>` : ""}
+      ${sideFiltered ? `<p style="margin-top:16px"><button type="button" class="btn ghost" id="plallsides">${esc(scopeExpandLabel(totalAll, "tracts"))}</button></p>` : ""}
       <p class="foot">Tap any tract card or polygon on the map to zoom to its true-scale footprint along the creek, then switch to Aerial photo to compare its acreage with today's landscape.</p>
     </div>
     <div class="storymap nbmap vymap plmap">
       <button class="maptoggle" type="button" data-maptoggle aria-expanded="true">Hide map</button>
       <div class="nbmapbar vymapbar">
         <div class="treeswitch nblayers" role="group" aria-label="Map style">
-          <button type="button" data-pllayer="topo" class="${LP.tileMode === "topo" ? "on" : ""}">Topo &amp; roads</button>
-          <button type="button" data-pllayer="aerial" class="${LP.tileMode === "aerial" ? "on" : ""}">Aerial photo</button>
+          <button type="button" data-pllayer="topo" class="${LP.tileMode === "topo" ? "on" : ""}" aria-pressed="${String(LP.tileMode === "topo")}">Topo &amp; roads</button>
+          <button type="button" data-pllayer="aerial" class="${LP.tileMode === "aerial" ? "on" : ""}" aria-pressed="${String(LP.tileMode === "aerial")}">Aerial photo</button>
         </div>
         <button type="button" class="btn ghost nbfit" id="plfit">All tracts</button>
       </div>
@@ -4365,7 +4864,8 @@ function showPlats(slug) {
     </div>
   </div>`;
 
-  LP.map = L.map("plmap", {zoomControl: true, scrollWheelZoom: false});
+  LP.map = initLeafletMap("plmap", {zoomControl: true, scrollWheelZoom: false});
+  if (!LP.map) return;
   setLpTiles();
   LP.layers = L.layerGroup().addTo(LP.map);
   LP.marks = [];
@@ -4405,7 +4905,11 @@ function showPlats(slug) {
 
   document.querySelectorAll(".nbmapbar [data-pllayer]").forEach(b => b.addEventListener("click", () => {
     LP.tileMode = b.dataset.pllayer;
-    document.querySelectorAll(".nbmapbar [data-pllayer]").forEach(x => x.classList.toggle("on", x.dataset.pllayer === LP.tileMode));
+    document.querySelectorAll(".nbmapbar [data-pllayer]").forEach(x => {
+      const on = x.dataset.pllayer === LP.tileMode;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
     setLpTiles();
   }));
   $("#plfit")?.addEventListener("click", () => {
@@ -4449,7 +4953,8 @@ function showPlats(slug) {
     const targetIdx = vis.findIndex(p => p.slug === slug);
     if (targetIdx >= 0) {
       LP.lockUntil = Date.now() + 1200;
-      setTimeout(() => plFocus(targetIdx, true, true), 60);
+      clearTimeout(LP.tmr);
+      LP.tmr = setTimeout(() => { if (current === "plats" && LP.map) plFocus(targetIdx, true, true); }, 60);
     }
   }
 }
@@ -4486,6 +4991,7 @@ function plFocus(i, scroll, zoomTo) {
   if (scroll) document.querySelector(`.pllane .plcard[data-i="${i}"]`)?.scrollIntoView({behavior: "smooth", block: "center"});
 }
 function endPlats() {
+  clearTimeout(LP.tmr);
   if (LP.obs) LP.obs.disconnect();
   if (LP.map) LP.map.remove();
   LP.obs = null; LP.map = null; LP.layers = null; LP.tileGroup = null; LP.marks = []; LP.i = -1;
@@ -4527,7 +5033,8 @@ const centuryOf = y => Math.floor(y / 100) * 100;
 const centuryName = c => `${c}s`;
 function birthCountry(k) {
   const b = (P[k]?.ev || []).find(e => /Born|Christened|Baptized/.test(e.t) && e.pk);
-  return b ? (regionKey(b.pk) || "--c-un") : "--c-un";
+  const pk = b ? b.pk : (P[k]?.bpk || "");
+  return pk ? (regionKey(pk) || "--c-un") : "--c-un";
 }
 // Horizontal bars: rows [{label, value, text, tip}]. On a narrow screen each label sits above its bar.
 function hbars(rows, {max, labelW = 170, fmt = v => v, W = 640} = {}) {
@@ -4554,7 +5061,7 @@ function vbars(rows, {unit = "", W = 400} = {}) {
       <text x="${cx}" y="${H - 8}" text-anchor="middle">${esc(r.label)}</text></g>`;
   }).join("")}</svg>`;
 }
-const table = (head, rows) => `<details><summary>Show as a table</summary><table><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table></details>`;
+const table = (head, rows) => `<details><summary>Show as a table</summary><div class="tablewrap"><table><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table></div></details>`;
 
 // ---------- seasonal rhythms & 12-month family almanac (#/almanac & #/numbers) ----------
 const MONTHS_SHORT = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
@@ -4569,15 +5076,27 @@ const ALM_CATS = [
 ];
 const ALM = {mon: null, day: null, cat: "all", leads: false};
 
+function resolveDualYr(yStr, slStr) {
+  const y = +yStr;
+  if (!slStr) return y;
+  if (slStr.length === 4) return +slStr;
+  const tail = +slStr, cand = Math.floor(y / 100) * 100 + tail;
+  return cand < y ? cand + 100 : cand;
+}
+
 function parseAlmDate(raw) {
   const s = String(raw || "").trim();
-  const m1 = /^(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{3,4})$/.exec(s);
+  const m1 = /^(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{3,4})(?:\/(\d{2,4}))?$/i.exec(s);
   if (m1) {
-    const mon = MONTHS_SHORT.indexOf(m1[2]), day = +m1[1], y = +m1[3];
+    const mStr = m1[2][0].toUpperCase() + m1[2].slice(1).toLowerCase();
+    const mon = MONTHS_SHORT.indexOf(mStr), day = +m1[1], y = resolveDualYr(m1[3], m1[4]);
     if (mon >= 0 && day >= 1 && day <= ALM_DAYS[mon]) return {mon, day, y, exact: true};
   }
-  const m2 = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{3,4})$/.exec(s);
-  if (m2) return {mon: MONTHS_SHORT.indexOf(m2[1]), day: null, y: +m2[2], exact: false};
+  const m2 = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{3,4})(?:\/(\d{2,4}))?$/i.exec(s);
+  if (m2) {
+    const mStr = m2[1][0].toUpperCase() + m2[1].slice(1).toLowerCase();
+    return {mon: MONTHS_SHORT.indexOf(mStr), day: null, y: resolveDualYr(m2[2], m2[3]), exact: false};
+  }
   return null;
 }
 
@@ -4657,7 +5176,7 @@ function buildAlmanacData(mode = SIDE, includeLeads = false) {
       }
       for (const ch of childrenOf(r)) {
         closeExtra.add(ch);
-        for (const sp of spousesOf(ch)) closeExtra.add(sp);
+        if (!si || mode === "both") for (const sp of spousesOf(ch)) closeExtra.add(sp);
         for (const gc of childrenOf(ch)) closeExtra.add(gc);
       }
     };
@@ -5566,17 +6085,17 @@ function showNumbers(opts = {}) {
     const m = upMap(r);
     for (const [k, d] of Object.entries(m)) if (!rootSet.has(k) && (!(k in gen) || d < gen[k])) gen[k] = d;
   }
-  const anc = Object.keys(gen);
-  const maxG = Math.max(0, ...Object.values(gen));
+  const anc = Object.keys(gen).filter(k => !P[k]?.lv);
+  const maxG = Math.max(0, ...anc.map(k => gen[k]));
   // The reader's tree (Ryan, 23 November 2026: every view on this page from the person signed in): their direct
   // ancestors, and the families those ancestors made, so the brothers, sisters, half-siblings and husbands and wives
   // count too. Without the brothers and sisters the ages at death would leave out every child who died young.
-  const fams = Object.keys(F).filter(f => F[f].h in gen || F[f].w in gen || rootSet.has(F[f].h) || rootSet.has(F[f].w));
-  const tree = new Set([...roots, ...anc, ...fams.flatMap(f => [F[f].h, F[f].w, ...(F[f].c || [])]).filter(Boolean)]);
-  const known = [...tree].filter(k => P[k]?.n);
-  const dead = known.filter(k => P[k].dy && P[k].by);
+  const fams = Object.keys(F).filter(f => (F[f].h in gen && !P[F[f].h]?.lv) || (F[f].w in gen && !P[F[f].w]?.lv) || rootSet.has(F[f].h) || rootSet.has(F[f].w));
+  const tree = new Set([...roots, ...anc, ...fams.flatMap(f => [F[f].h, F[f].w, ...(F[f].c || [])]).filter(Boolean)].filter(k => !P[k]?.lv));
+  const known = [...tree].filter(k => P[k]?.n && !P[k]?.lv);
+  const dead = known.filter(k => P[k].dy && P[k].by && !(P[k].dy2 && P[k].dy2 - P[k].dy > 10) && !(P[k].by2 && P[k].by2 - P[k].by > 10));
   const recs = Object.keys(IMG).filter(i => (IMG[i].people || []).some(k => tree.has(k)));
-  const places = new Set(known.flatMap(k => (P[k].ev || []).map(e => e.pk).filter(pk => pk && PL[pk])));
+  const places = new Set(known.flatMap(k => [...(P[k].ev || []).map(e => e.pk), P[k].bpk, P[k].dpk].filter(pk => pk && PL[pk])));
 
   // Research frontier
   const front = [];
@@ -5584,17 +6103,36 @@ function showNumbers(opts = {}) {
   const frontRows = front.map(f => ({label: f.g === 1 ? "Parents" : f.g === 2 ? "Grandparents" : f.g === 3 ? "Great-grandparents" : `${ord(f.g - 2)} great-grandparents`,
     value: f.n / f.of * 100, text: `${f.n} of ${f.of.toLocaleString()}`, tip: `Generation ${f.g}: ${f.n} found of ${f.of.toLocaleString()} possible (${(f.n / f.of * 100).toFixed(f.n / f.of < .01 ? 2 : 0)}%)`}));
 
-  // Origins by paper trail: each branch's share goes to the birth country of its earliest known ancestor.
-  // When that ancestor's birthplace is not recorded, the branch goes to the nearest descendant on it whose is.
-  const share = {};
-  const walk = (k, w, depth, near) => {
-    const own = birthCountry(k), c = own !== "--c-un" ? own : near;
-    const ps = parentsOf(k);
-    if (!ps.length || depth > 40) { share[c] = (share[c] || 0) + w; return; }
-    ps.forEach(x => walk(x, w / 2, depth + 1, c));
-    if (ps.length === 1) share[c] = (share[c] || 0) + w / 2;
+  // Origins by paper trail: each branch's share goes to the birth country of its earliest known non-living ancestor.
+  // Memoized across pedigree collapse with a cycle guard, and dividing by Math.max(2, ps.length) when multiple famc exist.
+  const share = {}, walkMemo = new Map(), walkBusy = new Set();
+  const distFor = (k, near) => {
+    const own = P[k]?.lv ? "--c-un" : birthCountry(k);
+    const c = (!P[k]?.lv && own !== "--c-un") ? own : near;
+    const mKey = `${k}|${c}`;
+    if (walkMemo.has(mKey)) return walkMemo.get(mKey);
+    const ps = [...new Set(parentsOf(k))].filter(x => P[x] && !walkBusy.has(x));
+    if (!ps.length) {
+      const leaf = {[c]: 1};
+      walkMemo.set(mKey, leaf);
+      return leaf;
+    }
+    walkBusy.add(k);
+    const denom = Math.max(2, ps.length);
+    const out = {};
+    for (const x of ps) {
+      const sub = distFor(x, c);
+      for (const [cv, sv] of Object.entries(sub)) out[cv] = (out[cv] || 0) + sv / denom;
+    }
+    if (ps.length === 1) out[c] = (out[c] || 0) + 0.5;
+    walkBusy.delete(k);
+    walkMemo.set(mKey, out);
+    return out;
   };
-  roots.forEach(r => walk(r, 1 / roots.length, 0, "--c-un"));
+  for (const r of roots) {
+    const d = distFor(r, "--c-un");
+    for (const [cv, sv] of Object.entries(d)) share[cv] = (share[cv] || 0) + sv / roots.length;
+  }
   const orig = COUNTRIES.map(([v, t]) => ({v, t, f: share[v] || 0})).filter(o => o.f > 0.0005);
   let ox = 0;
   const CW = Math.max(250, Math.min(640, $("#view").clientWidth - 78)), CW2 = Math.min(420, CW), OW = CW;
@@ -5648,7 +6186,7 @@ function showNumbers(opts = {}) {
     givenNames(k).forEach(n => {
       if (parentsOf(k).some(p => onLine(p) && givenNames(p).includes(n))) return;   // not the start of a chain
       const ch = [k]; let c = lineChild(k);
-      while (c && P[c]?.n && givenNames(c).includes(n)) { ch.push(c); c = lineChild(c); }
+      while (c && P[c]?.n && !P[c]?.lv && givenNames(c).includes(n)) { ch.push(c); c = lineChild(c); }
       if (ch.length >= 2) chains.push({n, ch});
     });
   });
@@ -5722,8 +6260,8 @@ function showNumbers(opts = {}) {
     <div id="num-origins">
     ${sec("How far back the tree reaches", `Ancestors found in each generation, out of the number ${roots.length > 1 ? "both sides have together" : "every person has"} (${roots.length * 2} parents, ${roots.length * 4} grandparents, ${roots.length * 8} great-grandparents and so on).`, hbars(frontRows, {max: 100, labelW: 215, W: CW}),
       table(["Generation", "Found", "Possible"], front.map((f, i) => [frontRows[i].label, f.n, f.of])))}
-    ${sec("Where the family came from", `Each branch of the tree counted back to its earliest known ancestor and that person's country of birth (or, where it is not recorded, the birth country of the nearest descendant on the branch whose birthplace is), as shares of ${whose} ancestry.${D.site?.origins_note ? " " + esc(D.site.origins_note) : ""}`, origBar +
-      `<div class="legendrow">${orig.map(o => `<span><i style="background:var(${o.v})"></i>${o.t} ${(o.f * 100).toFixed(1)}%</span>`).join("")}</div>`,
+    ${sec("Where the family came from", `Each branch of the tree counted back to its earliest known ancestor and that person's country of birth (or, where it is not recorded, the birth country of the nearest non-living descendant on the branch whose birthplace is), as shares of ${whose} ancestry.${D.site?.origins_note ? " " + esc(D.site.origins_note) : ""}`, origBar +
+      `<div class="legendrow">${orig.map(o => `<span><i style="background:var(${o.v})"></i>${esc(o.t)} ${(o.f * 100).toFixed(1)}%</span>`).join("")}</div>`,
       table(["Country", "Share"], orig.map(o => [o.t, (o.f * 100).toFixed(1) + "%"])))}
     </div>
     <div class="cols2" id="num-lifespans">
@@ -5824,7 +6362,8 @@ function classifyOccu(raw) {
 function stripNegatedClauses(blob) {
   return String(blob || "")
     .replace(/\([^)]*(?:not what the image shows|indexed in error|in error|misread|earlier sidecar|older sidecar|crossed out|withdrawn)[^)]*\)/gi, " ")
-    .split(/(?<=[.;])\s+/)
+    .replace(/([.;])\s+/g, "$1\n")
+    .split("\n")
     .filter(cl => !/(?:not what the image shows|indexed in error|in error|misread|earlier sidecar|older sidecar|crossed out|withdrawn|no real estate|no personal estate|nothing in real estate)/i.test(cl))
     .join(". ");
 }
@@ -6025,7 +6564,7 @@ function extractEmployers(occRecords) {
     } else if (/^(?:Baltimore|Joint car|Standard|American|Republic|Truscon|Stratton|Schmutz|Peerless|Kroger|Boy Scouts)/i.test(seg) || (cparts[0] && EMP_SUFFIX_RE.test(cparts[0]) && !/\b(?:cutter|polisher|clerk|craneman|solderer|molder|laborer|worker|salesman|driver|machinist|foreman|operator|bartender|helper)\b/i.test(cparts[0]))) {
       emp = cparts[0];
     }
-    emp = emp.replace(/\([^)]*\)/g, "").replace(/^(?:the\s+|employee of the\s+|retired from the\s+|retired,\s+|works at\s+|worked for\s+)/i, "").replace(/^[,\s]+|[,;?\s]+$/g, "").replace(/(?<!\b(?:Co|Corp|Mfg|Inc|Ltd))\.\s*$/i, "").replace(/\b(\d+\s+(?:weeks|hours)|not at work).*$/i, "").trim();
+    emp = emp.replace(/\([^)]*\)/g, "").replace(/^(?:the\s+|employee of the\s+|retired from the\s+|retired,\s+|works at\s+|worked for\s+)/i, "").replace(/^[,\s]+|[,;?\s]+$/g, "").replace(/\b(Co|Corp|Mfg|Inc|Ltd)\.\s*$|\.\s*$/i, (_, abbr) => abbr ? abbr + "." : "").replace(/\b(\d+\s+(?:weeks|hours)|not at work).*$/i, "").trim();
     if (!emp || emp.length < 4 || /^(?:church|railroad|steel mill|plumbing factory|plumbing supplies|wholesale hardware company|livery barn|automobile agency|office building)$/i.test(emp)) continue;
     let key = normKey(emp);
     if (!key) continue;
@@ -6384,7 +6923,7 @@ function showWork() {
       `<div class="wlegend" role="group" aria-label="Filter by sector">${activeSectors.map(s => `<button type="button" data-sec="${s.id}" aria-pressed="${WORK.sector === s.id}"><i style="background:${s.color}"></i>${esc(s.label)}</button>`).join("")}</div>` +
       sliceHtml +
       (buckets.length ? table(["Period", ...activeSectors.map(s => s.short), "Total"], buckets.map(b => [b.label, ...activeSectors.map(s => b.counts[s.id] || 0), b.total])) : ""),
-      `<div class="treeswitch" role="group" aria-label="Group by"><button type="button" class="${WORK.mode === "era" ? "on" : ""}" data-mode="era">By era</button><button type="button" class="${WORK.mode === "gen" ? "on" : ""}" data-mode="gen">By generation</button></div>`)}
+      `<div class="treeswitch" role="group" aria-label="Group by"><button type="button" class="${WORK.mode === "era" ? "on" : ""}" aria-pressed="${String(WORK.mode === "era")}" data-mode="era">By era</button><button type="button" class="${WORK.mode === "gen" ? "on" : ""}" aria-pressed="${String(WORK.mode === "gen")}" data-mode="gen">By generation</button></div>`)}
 
     <div class="cols2">
       ${sec("Trades handed down",
@@ -6575,11 +7114,15 @@ function tmLifeBounds(k) {
   } else {
     return null;
   }
-  const dy = p.dy || null, dq = p.dq || "";
+  const dy = p.dy || null, dy2 = p.dy2 || null, dq = p.dq || "";
   const buriEv = evs.find(e => e.t === "Buried" && e.y != null && !/^before\b/i.test(e.d || ""));
   const buriY = buriEv ? Math.floor(buriEv.y) : null;
   let endY = null, diedIn = null, approxDeath = false;
-  if (dy != null && (dq === "" || dq === "about ")) {
+  if (dy != null && dy2 != null && dy2 > dy + 2) {
+    endY = Math.max(dy2, lastLiving !== null ? lastLiving : dy);
+    diedIn = null;
+    approxDeath = true;
+  } else if (dy != null && (dq === "" || dq === "about ")) {
     endY = dy;
     diedIn = dy;
     approxDeath = dq === "about ";
@@ -6953,7 +7496,7 @@ function tmCardHtml(s, it, mode, targetAge) {
   const badgeTxt = mode === "age"
     ? `In ${s.yr} · ${s.approxAge ? "about age " : "age "}${targetAge}`
     : s.ageLabel;
-  const kindDot = {birth: "#2e6b4e", family: "#a3471f", move: "#2f6f9f", work: "#7d5a2b", civic: "#5c4b8a", death: "#6e655c"};
+  const kindDot = {birth: "var(--ev-green)", family: "var(--w-crafts)", move: "var(--ev-blue)", work: "var(--w-labor)", civic: "var(--ev-purple)", death: "var(--muted)"};
   const evHtml = s.events.length
     ? `<ul class="tmevs">${s.events.slice(0, 4).map(ev => `<li><i style="background:${kindDot[ev.kind] || "var(--accent)"}"></i><span>${esc(ev.text)}</span></li>`).join("")}</ul>`
     : "";
@@ -7457,10 +8000,10 @@ const REC = {group: "", q: "", n: 24, all: false, lensOnly: false, list: []};
 const REC_GROUPS = ["Family photographs", "Births and baptisms", "Marriages", "Deaths and burials", "Censuses", "Arrivals and citizenship", "Military", "Wills and estates", "Land and court records", "Other records"];
 const SG = {kind: "", order: "chrono", q: "", scanOnly: false, allSides: false, spot: ""};
 const SG_KINDS = {
-  french: {id: "french", label: "French script & paraphes", short: "French & paraphe", color: "#5c4b8a"},
-  kurrent: {id: "kurrent", label: "German Kurrent", short: "German Kurrent", color: "#2f6f9f"},
-  monogram: {id: "monogram", label: "Marks, monograms & seals", short: "Mark / monogram", color: "#a3471f"},
-  english: {id: "english", label: "English & American cursive", short: "English cursive", color: "#2e6b4e"},
+  french: {id: "french", label: "French script & paraphes", short: "French & paraphe", color: "var(--ev-purple)"},
+  kurrent: {id: "kurrent", label: "German Kurrent", short: "German Kurrent", color: "var(--ev-blue)"},
+  monogram: {id: "monogram", label: "Marks, monograms & seals", short: "Mark / monogram", color: "var(--w-crafts)"},
+  english: {id: "english", label: "English & American cursive", short: "English cursive", color: "var(--ev-green)"},
 };
 function signaturesForSide(mode = SIDE, forceAll = false) {
   const all = D?.signatures || [];
@@ -7536,14 +8079,9 @@ function sigSpecimenHtml(s, compact = false) {
       <div class="sigplatecap">Incised maker's signature on rifle barrel</div>
     </div>`;
   }
-  const cls = s.kind === "kurrent" ? "sig-kurrent" : s.kind === "french" ? "sig-french" : "sig-english";
-  const paraph = s.specimen_kind === "paraphe"
-    ? `<svg class="sigparaph" viewBox="0 0 120 18" width="110" height="16" aria-hidden="true"><path d="M4 11 C 32 3, 74 3, 108 10 C 86 16, 42 16, 22 9 C 46 6, 78 8, 114 13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`
-    : "";
-  return `<div class="sigplate ${cls}${compact ? " compact" : ""}">
+  return `<div class="sigplate sig-transcribed${compact ? " compact" : ""}">
     <div class="sigdiplo">${esc(s.diplomatic || "")}</div>
-    ${paraph}
-    <div class="sigplatecap">Diplomatic spelling transcribed from original record</div>
+    <div class="sigplatecap">Recorded spelling transcribed from original record (no scan on file)</div>
   </div>`;
 }
 function personSignaturesHtml(k, first) {
@@ -7624,8 +8162,8 @@ function showSignatures(slug) {
       <div class="curow2">
         <input id="sgq" class="cusearch" type="search" placeholder="Search ancestor, spelling, or place..." aria-label="Search signatures and marks" value="${esc(SG.q)}">
         <div class="treeswitch sgorder" role="group" aria-label="Sort order">
-          <button type="button" data-sgord="chrono" class="${SG.order === "chrono" ? "on" : ""}">Oldest first</button>
-          <button type="button" data-sgord="recent" class="${SG.order === "recent" ? "on" : ""}">Newest first</button>
+          <button type="button" data-sgord="chrono" class="${SG.order === "chrono" ? "on" : ""}" aria-pressed="${String(SG.order === "chrono")}">Oldest first</button>
+          <button type="button" data-sgord="recent" class="${SG.order === "recent" ? "on" : ""}" aria-pressed="${String(SG.order === "recent")}">Newest first</button>
         </div>
       </div>
     </div>
@@ -7633,7 +8171,7 @@ function showSignatures(slug) {
     <p class="hint cucount" id="sgcount" aria-live="polite"></p>
     <div class="cugrid sggrid" id="sggrid"></div>`
       : `<div class="cuempty"><p>No signatures, marks, or seals have been curated for ${esc(sideWhosePlain())} side yet.</p></div>`}
-    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="sgallsides">Show all ${totalAll} signatures &amp; marks across ${sideInfo() ? "both sides of the family" : "the wider family"}</button></p>` : ""}
+    ${sideFiltered ? `<p style="margin-top:18px"><button type="button" class="btn ghost" id="sgallsides">${esc(scopeExpandLabel(totalAll, "signatures & marks"))}</button></p>` : ""}
   </div>`;
 
   const renderGallery = () => {
@@ -7680,10 +8218,11 @@ function showSignatures(slug) {
         }).join("")}</div>` : ""}
         <p class="cubody">${esc(s.text || "")}</p>
         ${(s.links || []).length ? `<div class="nblinks culinks">${s.links.map(lk => {
-          const ext = /^https?:/i.test(lk.href || "");
+          const href = safeHref(lk.href);
+          const ext = /^https?:/i.test(href);
           return ext
-            ? `<a class="btn ghost nbsv" href="${esc(lk.href)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`
-            : `<a class="btn ghost nbsv" href="${esc(lk.href)}">${esc(lk.label)} &rsaquo;</a>`;
+            ? `<a class="btn ghost nbsv" href="${esc(href)}" target="_blank" rel="noopener">${esc(lk.label)} &#8599;</a>`
+            : `<a class="btn ghost nbsv" href="${esc(href)}">${esc(lk.label)} &rsaquo;</a>`;
         }).join("")}</div>` : ""}
         ${s.src ? `<details class="srcnote"><summary>About the sources</summary><p>${citeHtml(s.src)}</p></details>` : ""}
       </article>`;
@@ -7705,7 +8244,11 @@ function showSignatures(slug) {
   });
   document.querySelectorAll(".sgorder [data-sgord]").forEach(b => b.addEventListener("click", () => {
     SG.order = b.dataset.sgord;
-    document.querySelectorAll(".sgorder [data-sgord]").forEach(x => x.classList.toggle("on", x.dataset.sgord === SG.order));
+    document.querySelectorAll(".sgorder [data-sgord]").forEach(x => {
+      const on = x.dataset.sgord === SG.order;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
     renderGallery();
   }));
   $("#sgq")?.addEventListener("input", e => { SG.q = e.target.value; SG.spot = ""; renderGallery(); });
@@ -7771,9 +8314,24 @@ const MEM = {filter: "all", openId: "", photoMode: false, answered: new Set()};
 
 function memShortPlace(raw) {
   if (!raw) return "";
-  const parts = String(raw).split(",").map(s => s.trim()).filter(Boolean);
+  let parts = String(raw).split(",").map(s => s.trim()).filter(Boolean);
   if (parts.length && /^(USA|United States|British America)$/i.test(parts[parts.length - 1])) parts.pop();
+  parts = parts.filter(seg => !/^(?:not stated|unknown|unrecorded|(?:ward|precinct|enumeration district|ed|district)\s+[\w-]+)$/i.test(seg));
+  while (parts.length > 1 && (/^\d+\s+/.test(parts[0]) || /\b(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Blvd|Boulevard|Ct|Court|Way|Hwy|Highway)\.?$/i.test(parts[0]))) {
+    parts.shift();
+  }
+  if (parts.length >= 3) return `${parts[0]}, ${parts[parts.length - 1]}`;
   return parts.slice(0, 2).join(", ");
+}
+
+function formatMemOccClause(first, rawTx, place) {
+  const cleaned = cleanNoteText(rawTx || "").replace(/\(\?\)/g, "").replace(/\s*;\s*\d+\s+weeks.*$/i, "").trim();
+  if (!cleaned) return "";
+  const low = cleaned[0].toLowerCase() + cleaned.slice(1);
+  if (/^(?:worked|employed|retired|farming|farmed|keeping|keeps|kept|served|teaching|taught)\b/i.test(cleaned)) {
+    return `${first} ${low}${place ? ` in ${place}` : ""}`;
+  }
+  return `${first} worked as ${/^[aeiou]/i.test(low) ? "an" : "a"} ${low}${place ? ` in ${place}` : ""}`;
 }
 
 function buildMemoryPrompts(focusPid = null) {
@@ -7781,12 +8339,15 @@ function buildMemoryPrompts(focusPid = null) {
   if (!roots.length && ME.anchor && P?.[ME.anchor]) roots.push(ME.anchor);
   const candidates = [];
   const seen = new Set();
-  const pushCand = (k, bucket, rank) => {
+  const pushCand = (k, bucket, rank, allowLivingFocus = false) => {
     if (!k || seen.has(k) || !known(k)) return;
+    // Never generate past-tense memorial prompts for living spouses, parents, or siblings;
+    // keep only the present-tense self prompt (or an explicitly chosen relative).
+    if (P[k]?.lv && !(k === ME.anchor && viewYou()) && !allowLivingFocus) return;
     seen.add(k);
     candidates.push({k, bucket, rank});
   };
-  if (focusPid && known(focusPid)) pushCand(focusPid, "close", -1);
+  if (focusPid && known(focusPid)) pushCand(focusPid, "close", -1, true);
   for (const r of roots) {
     pushCand(r, "close", 1);
     for (const sp of spousesOf(r)) pushCand(sp, "close", 2);
@@ -7819,13 +8380,16 @@ function buildMemoryPrompts(focusPid = null) {
     let question = "";
     if (k === ME.anchor && viewYou()) {
       question = `What is a favorite childhood memory, hometown address, or family tradition you want the next generation to hear in your own words?`;
+    } else if (P[k]?.lv) {
+      question = `What favorite family story, shared memory, or photograph with ${first} would you like to preserve for the archive?`;
     } else if (milEv) {
-      const unit = milEv.tx ? ` (${milEv.tx})` : "";
+      const unit = milEv.tx ? ` (${cleanNoteText(milEv.tx)})` : "";
       question = `Records show ${first}'s wartime service${unit}. Did ${subj} ever talk about ${poss} years in uniform, or keep letters, medals, or snapshots from that time?`;
-    } else if (occEv && place) {
-      question = `${first} worked as ${/^[aeiou]/i.test(occEv.tx) ? "an" : "a"} ${occEv.tx.toLowerCase()} in ${place}. What do you remember or what were you told about ${poss} daily life, personality, or home there?`;
-    } else if (occEv) {
-      question = `Records describe ${first}'s work as ${occEv.tx.toLowerCase()}. What stories, skills, or habits do you associate with ${word(p.sx, "him", "her", "them")}?`;
+    } else if (occEv && formatMemOccClause(first, occEv.tx, place)) {
+      const clause = formatMemOccClause(first, occEv.tx, place);
+      question = place
+        ? `${clause}. What do you remember or what were you told about ${poss} daily life, personality, or home there?`
+        : `${clause}. What stories, skills, or habits do you associate with ${word(p.sx, "him", "her", "them")}?`;
     } else if (place) {
       question = `${first} lived in ${place}${liveEv?.d ? ` (${liveEv.d})` : ""}. What details of ${poss} house, Sunday gatherings, voice, or sayings come to mind?`;
     } else {
@@ -7931,13 +8495,16 @@ function showMemories(focusPid = null) {
   wireContribForms(viewEl);
   attachSearch($("#mempick"), $("#mempickres"), k => { location.hash = `#/memories/${k}`; }, {peopleOnly: true});
 
+  const confirmDiscardDraft = () => !hasUnsentContrib(viewEl) || confirm("You have an unsubmitted voice recording or note. Discard it?");
   viewEl.querySelectorAll("[data-memf]").forEach(b => b.addEventListener("click", () => {
+    if (!confirmDiscardDraft()) return;
     MEM.filter = b.dataset.memf;
     MEM.openId = "";
     MEM.photoMode = false;
     showMemories(null);
   }));
   viewEl.querySelectorAll("[data-memopen]").forEach(b => b.addEventListener("click", () => {
+    if (MEM.openId && MEM.openId !== b.dataset.memopen && !confirmDiscardDraft()) return;
     MEM.openId = b.dataset.memopen;
     MEM.photoMode = b.dataset.photo === "1";
     const sc = window.scrollY;
@@ -7947,6 +8514,7 @@ function showMemories(focusPid = null) {
     else window.scrollTo(0, sc);
   }));
   viewEl.querySelectorAll("[data-memclose]").forEach(b => b.addEventListener("click", () => {
+    if (!confirmDiscardDraft()) return;
     stopActiveVoice();
     MEM.openId = "";
     MEM.photoMode = false;
@@ -7961,7 +8529,7 @@ function showMemories(focusPid = null) {
 }
 
 // ---------- record viewer: opening a record adds a history entry, so the Back button closes it ----------
-const LB = {key: null, list: [], z: 1, fitW: 0, opener: null, loupe: false, ink: false, tab: "both", hi: "", quizIdx: 0, quizPick: "", quizSolved: false, pin: null};
+const LB = {key: null, list: [], z: 1, fitW: 0, opener: null, loupe: false, ink: false, tab: "both", hi: "", quizIdx: 0, quizPick: "", quizSolved: false, pin: null, closing: false};
 
 function highlightOrigHtml(orig, spots, activeWord) {
   const lines = String(orig || "").split("\n").filter(ln => ln.trim().length > 0);
@@ -7987,7 +8555,7 @@ function highlightOrigHtml(orig, spots, activeWord) {
     for (const h of hits) {
       out += esc(ln.slice(pos, h.start));
       const isOn = actLow && h.sp.w.toLowerCase() === actLow;
-      out += `<mark class="lbmark${isOn ? " on" : ""}" data-spotw="${esc(h.sp.w)}" title="${esc(h.sp.m)}">${esc(ln.slice(h.start, h.end))}</mark>`;
+      out += `<mark class="lbmark${isOn ? " on" : ""}" data-spotw="${esc(h.sp.w)}" tabindex="0" role="button" aria-pressed="${String(!!isOn)}" title="${esc(h.sp.m)}">${esc(ln.slice(h.start, h.end))}</mark>`;
       pos = h.end;
     }
     out += esc(ln.slice(pos));
@@ -8072,16 +8640,21 @@ function lensPanelHtml(im) {
       ${im.yr ? `<span class="lbyr">${im.yr}</span>` : ""}
     </div>
     <div class="treeswitch lbtabs" role="group" aria-label="Manuscript decoder mode">
-      <button type="button" data-lbtab="both" class="${tab === "both" ? "on" : ""}">Side by side</button>
-      ${spots.length ? `<button type="button" data-lbtab="words" class="${tab === "words" ? "on" : ""}">Key words (${spots.length})</button>` : ""}
-      ${spots.length >= 2 ? `<button type="button" data-lbtab="quiz" class="${tab === "quiz" ? "on" : ""}">Spot a word</button>` : ""}
+      <button type="button" data-lbtab="both" class="${tab === "both" ? "on" : ""}" aria-pressed="${String(tab === "both")}">Side by side</button>
+      ${spots.length ? `<button type="button" data-lbtab="words" class="${tab === "words" ? "on" : ""}" aria-pressed="${String(tab === "words")}">Key words (${spots.length})</button>` : ""}
+      ${spots.length >= 2 ? `<button type="button" data-lbtab="quiz" class="${tab === "quiz" ? "on" : ""}" aria-pressed="${String(tab === "quiz")}">Spot a word</button>` : ""}
     </div>
     ${body}
   </div>`;
 }
 
-function openImage(key, keepHistory) {
+function openImage(key, keepHistory, focusNavDir = 0) {
+  if (D?.partial && !ARCHIVE_LOADED) {
+    ensureArchive().then(() => openImage(key, keepHistory, focusNavDir));
+    return;
+  }
   const im = IMG[key], lb = $("#lightbox"); if (!im) return;
+  LB.closing = false;
   if (!keepHistory) {
     LB.opener = document.activeElement;
     if (current === "records" && REC.list.includes(key)) LB.list = REC.list;
@@ -8123,11 +8696,18 @@ function openImage(key, keepHistory) {
       LB.tab = b.dataset.lbtab;
       renderLensMount();
     }));
-    m.querySelectorAll("[data-spotw]").forEach(el => el.addEventListener("click", () => {
-      const w = el.dataset.spotw;
-      LB.hi = LB.hi === w ? "" : w;
-      renderLensMount();
-    }));
+    m.querySelectorAll("[data-spotw]").forEach(el => {
+      const toggleSpot = () => {
+        const w = el.dataset.spotw;
+        LB.hi = LB.hi === w ? "" : w;
+        renderLensMount();
+        m.querySelector(`[data-spotw="${CSS.escape(w)}"]`)?.focus({preventScroll: true});
+      };
+      el.addEventListener("click", toggleSpot);
+      if (el.tagName !== "BUTTON") {
+        el.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggleSpot(); } });
+      }
+    });
     m.querySelectorAll("[data-qpick]").forEach(b => b.addEventListener("click", () => {
       const spots = im.lens?.spots || [];
       const target = spots[LB.quizIdx % spots.length];
@@ -8155,6 +8735,10 @@ function openImage(key, keepHistory) {
 
   lb.setAttribute("aria-label", title);
   lb.classList.add("on");
+  for (const bgSel of ["#top", "#view"]) {
+    const bgEl = $(bgSel);
+    if (bgEl) { bgEl.inert = true; bgEl.setAttribute("aria-hidden", "true"); }
+  }
   lbFit();
 
   const lbimg = $(".lbimg", lb), imgbox = $(".imgbox", lb), img = $(".imgbox img", lb), loupe = $("#lbloupe", lb), loupeCap = $("#lbloupecap", lb);
@@ -8174,7 +8758,8 @@ function openImage(key, keepHistory) {
     const bgW = Math.round(iRect.width * MAG), bgH = Math.round(iRect.height * MAG);
     loupe.style.left = Math.round(left) + "px";
     loupe.style.top = Math.round(top) + "px";
-    loupe.style.backgroundImage = `url("${im.src}")`;
+    const safeSrc = safeCssUrl(im.src);
+    loupe.style.backgroundImage = safeSrc ? `url("${safeSrc}")` : "none";
     loupe.style.backgroundSize = `${bgW}px ${bgH}px`;
     loupe.style.backgroundPosition = `${Math.round(LW / 2 - fx * bgW)}px ${Math.round(LH / 2 - fy * bgH)}px`;
     loupe.classList.toggle("pinned", !!LB.pin);
@@ -8241,8 +8826,8 @@ function openImage(key, keepHistory) {
   imgbox.addEventListener("click", e => { if (e.target === imgbox && !dragged) closeLightbox(); });
   $(".lbtools", lb).addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.nav) { const next = LB.list[idx + (+b.dataset.nav)]; if (next) openImage(next, true); return; }
-    if (b.dataset.swap) { openImage(b.dataset.swap, true); return; }
+    if (b.dataset.nav) { const next = LB.list[idx + (+b.dataset.nav)]; if (next) openImage(next, true, +b.dataset.nav); return; }
+    if (b.dataset.swap) { openImage(b.dataset.swap, true, 99); return; }
     if (b.dataset.lens === "loupe") {
       LB.loupe = !LB.loupe;
       LB.pin = null;
@@ -8270,7 +8855,9 @@ function openImage(key, keepHistory) {
   // A link to a person replaces the viewer's history entry, so Back does not return to a closed viewer.
   lb.querySelectorAll(".who a").forEach(a => a.addEventListener("click", e => { e.preventDefault(); hideLightbox(); location.replace(a.href); }));
   if (!keepHistory && !(history.state && history.state.lightbox)) history.pushState({lightbox: 1}, "");
-  if (!keepHistory) $(".lbclose", lb).focus();
+  if (!keepHistory) $(".lbclose", lb)?.focus();
+  else if (focusNavDir === 99) ($("[data-swap]", lb) || $(".lbclose", lb))?.focus();
+  else if (focusNavDir) ($(`button[data-nav="${focusNavDir}"]:not(:disabled)`, lb) || $(".lbclose", lb))?.focus();
 }
 function lbFit() {
   const box = $("#lightbox .imgbox"), im = IMG[LB.key]; if (!box || !im) return;
@@ -8283,9 +8870,18 @@ function lbApply() {
   if (img) img.style.width = Math.round(LB.fitW * LB.z) + "px";
   if (box) box.classList.toggle("zoomed", LB.z > 1);
 }
-function closeLightbox() { if (history.state && history.state.lightbox) history.back(); else hideLightbox(); }
+function closeLightbox() {
+  if (LB.closing) return;
+  if (history.state && history.state.lightbox) { LB.closing = true; history.back(); }
+  else hideLightbox();
+}
 function hideLightbox() {
-  const lb = $("#lightbox"); if (!lb.classList.contains("on")) return;
+  LB.closing = false;
+  for (const bgSel of ["#top", "#view"]) {
+    const bgEl = $(bgSel);
+    if (bgEl) { bgEl.inert = false; bgEl.removeAttribute("aria-hidden"); }
+  }
+  const lb = $("#lightbox"); if (!lb || !lb.classList.contains("on")) return;
   lb.classList.remove("on"); lb.innerHTML = ""; LB.key = null; LB.list = [];
   if (LB.opener && document.contains(LB.opener)) LB.opener.focus({preventScroll: true});
   LB.opener = null;
@@ -8294,16 +8890,21 @@ addEventListener("resize", () => {
   if ($("#lightbox")?.classList.contains("on")) { lbFit(); LB.recenterLoupe?.(); }
 });
 addEventListener("keydown", e => {
-  const lb = $("#lightbox"); if (!lb.classList.contains("on")) return;
+  const lb = $("#lightbox"); if (!lb || !lb.classList.contains("on")) return;
   if (e.key === "Escape") return closeLightbox();
-  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && LB.list.length > 1) {
-    const idx = LB.list.indexOf(LB.key), next = LB.list[idx + (e.key === "ArrowRight" ? 1 : -1)];
-    if (next) { e.preventDefault(); openImage(next, true); }
+  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && LB.list.length > 1 && LB.z <= 1) {
+    const idx = LB.list.indexOf(LB.key), dir = e.key === "ArrowRight" ? 1 : -1, next = LB.list[idx + dir];
+    if (next) { e.preventDefault(); openImage(next, true, dir); }
     return;
   }
-  if (e.key === "Tab") {   // keep the keyboard inside the viewer while it is open
-    const f = [...lb.querySelectorAll("button:not(:disabled), a[href], summary")], i = f.indexOf(document.activeElement);
-    e.preventDefault(); f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+  if (e.key === "Tab") {   // keep the keyboard inside the viewer while it is open, skipping links inside closed <details>
+    const f = [...lb.querySelectorAll('button:not(:disabled), a[href], summary, [data-spotw][tabindex="0"]')]
+      .filter(el => el.tagName === "SUMMARY" || !el.closest("details:not([open])"));
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement);
+    e.preventDefault();
+    const nextIdx = i < 0 ? 0 : (i + (e.shiftKey ? -1 : 1) + f.length) % f.length;
+    f[nextIdx].focus();
   }
 });
 
@@ -8317,8 +8918,9 @@ function onThisDay() {
   const verb = {Born: "was born", Died: "died", Christened: "was baptized", Baptized: "was baptized", Buried: "was buried"};
   const all = [];
   const add = (e, text, k, living = false) => {
-    const m = /^(\d{1,2}) ([A-Z][a-z]{2}) (\d{4})$/.exec(e.d || "");
-    if (m && (living || !weak(e))) all.push({day: +m[1], mon: MON.indexOf(m[2]), y: +m[3], text, k, pl: living ? "" : e.pl, living});
+    const m = /^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})(?:\/(\d{2,4}))?$/.exec(e.d || "");
+    const mStr = m ? (m[2][0].toUpperCase() + m[2].slice(1).toLowerCase()) : "";
+    if (m && MON.indexOf(mStr) >= 0 && (living || !weak(e))) all.push({day: +m[1], mon: MON.indexOf(mStr), y: resolveDualYr(m[3], m[4]), text, k, pl: living ? "" : e.pl, living});
   };
   for (const k in P) {
     const p = P[k];
@@ -8381,13 +8983,15 @@ function showHome() {
     return 2;
   };
   const topStories = [...shownStories].sort((a, b) => storyRank(a) - storyRank(b)).slice(0, 3);
-  const cuAll = (D.curiosities || []).length, cuOwn = ownFilter ? (D.curiosities || []).filter(c => (c.people || []).some(p => scope.has(p))).length : cuAll;
-  const plAll = (D.plats || []).length, plOwn = ownFilter ? (D.plats || []).filter(pl => platPeopleIds(pl).some(p => scope.has(p))).length : plAll;
-  const nbAll = (D.neighborhoods || []).length, nbOwn = ownFilter ? (D.neighborhoods || []).filter(nb => (nb.stops || []).some(s => (s.people || []).some(p => scope.has(p)))).length : nbAll;
-  const vlAll = (D.villages || []).length, vlOwn = ownFilter ? (D.villages || []).filter(vl => clusterPeopleIds(vl).some(p => scope.has(p))).length : vlAll;
-  const allSv = buildAllService(), svAll = allSv.length, svOwn = ownFilter ? allSv.filter(s => s.person && scope.has(s.person)).length : svAll;
-  const allVy = buildAllVoyages(), vyAll = allVy.length, vyOwn = ownFilter ? allVy.filter(v => (v.people || []).some(p => scope.has(p))).length : vyAll;
-  const sgAll = (D.signatures || []).length, sgOwn = ownFilter ? (D.signatures || []).filter(s => (s.people || []).some(p => scope.has(p))).length : sgAll;
+  const cuAll = (D.curiosities || []).length || ((D.partial && D.counts?.curiosities) || 0), cuOwn = (D.partial && !D.curiosities?.length) ? cuAll : (ownFilter ? (D.curiosities || []).filter(c => (c.people || []).some(p => scope.has(p))).length : cuAll);
+  const plAll = (D.plats || []).length || ((D.partial && D.counts?.plats) || 0), plOwn = (D.partial && !D.plats?.length) ? plAll : (ownFilter ? (D.plats || []).filter(pl => platPeopleIds(pl).some(p => scope.has(p))).length : plAll);
+  const nbAll = (D.neighborhoods || []).length || ((D.partial && D.counts?.neighborhoods) || 0), nbOwn = (D.partial && !D.neighborhoods?.length) ? nbAll : (ownFilter ? (D.neighborhoods || []).filter(nb => (nb.stops || []).some(s => (s.people || []).some(p => scope.has(p)))).length : nbAll);
+  const vlAll = (D.villages || []).length || ((D.partial && D.counts?.villages) || 0), vlOwn = (D.partial && !D.villages?.length) ? vlAll : (ownFilter ? (D.villages || []).filter(vl => clusterPeopleIds(vl).some(p => scope.has(p))).length : vlAll);
+  const allSv = buildAllService(), svAll = allSv.length || ((D.partial && D.counts?.service) || 0), svOwn = (D.partial && !allSv.length) ? svAll : (ownFilter ? allSv.filter(s => s.person && scope.has(s.person)).length : svAll);
+  const allVy = buildAllVoyages(), vyAll = allVy.length || ((D.partial && D.counts?.voyages) || 0), vyOwn = (D.partial && !allVy.length) ? vyAll : (ownFilter ? allVy.filter(v => (v.people || []).some(p => scope.has(p))).length : vyAll);
+  const sgAll = (D.signatures || []).length || ((D.partial && D.counts?.signatures) || 0), sgOwn = (D.partial && !D.signatures?.length) ? sgAll : (ownFilter ? (D.signatures || []).filter(s => (s.people || []).some(p => scope.has(p))).length : sgAll);
+  const siHome = sideInfo();
+  const scopeNote = siHome && !siHome.guestBridge ? ` across ${linked ? "your and " + esc(siHome.spName) + "'s" : esc(viewName()) + " and " + esc(siHome.spName) + "'s"} lines` : "";
   const withParts = [];
   if (shownStories.length) withParts.push(`${shownStories.length} ${shownStories.length === 1 ? "story" : "stories"}`);
   if (recCount) withParts.push(`${recCount} original ${recCount === 1 ? "record" : "records"}`);
@@ -8422,7 +9026,7 @@ function showHome() {
   $("#view").innerHTML = `<div class="home">
     <section class="hero" style="margin-top:0">
       <h1>${hello}</h1>
-      <p class="lead">This is our family's history: ${people} people over ${gens} generations${withParts.length ? `, with ${withParts.join(" and ")}` : ""}. Find someone you know, ${shownStories.length ? "read a story" : "trace a family line"}, or follow a family across the map.</p>
+      <p class="lead">This is our family's history: ${people} people${scopeNote} over ${gens} generations${withParts.length ? `, with ${withParts.join(" and ")}` : ""}. Find someone you know, ${shownStories.length ? "read a story" : "trace a family line"}, or follow a family across the map.</p>
       <div class="search bigsearch"><label for="hq">Search people, places, ships, and stories</label>
         <input id="hq" type="search" autocomplete="off" placeholder="Type a name, town, ship, or topic (for example ${esc((P[parentsOf(me)[0]] || {}).sn || (myLines("own")[0] || {}).sn || "Smith")})"><div class="qres" id="hqres" role="listbox"></div></div>
     </section>
@@ -8756,10 +9360,17 @@ function personTangledHtml(k, info) {
   }
   return `<div class="ptangled">${parts.join("")}</div>`;
 }
+let UPPREV_P = null, UPPREV_F = null;
+const UPPREV_CACHE = {};
 function upPrev(k) {
+  if (UPPREV_P !== P || UPPREV_F !== F) {
+    UPPREV_P = P; UPPREV_F = F;
+    for (const ck of Object.keys(UPPREV_CACHE)) delete UPPREV_CACHE[ck];
+  }
+  if (UPPREV_CACHE[k]) return UPPREV_CACHE[k];
   const d = {[k]: 0}, prev = {}, q = [k];
   while (q.length) { const x = q.shift(); for (const p of parentsOf(x)) if (!(p in d)) { d[p] = d[x] + 1; prev[p] = x; q.push(p); } }
-  return {d, prev};
+  return (UPPREV_CACHE[k] = {d, prev});
 }
 function kinPath(a, b) {
   const A = upPrev(a), B = upPrev(b);
@@ -8901,7 +9512,14 @@ function showRelated(a, b) {
     else if (a === si.me) SIDE = "own";
     else if (si.both && a === si.both) SIDE = "both";
   }
-  const defA = known(sideTreeRoot()) ? sideTreeRoot() : (known(ME.anchor) ? ME.anchor : null);
+  let defA = known(sideTreeRoot()) ? sideTreeRoot() : (known(ME.anchor) ? ME.anchor : null);
+  if (!defA) {
+    const base = sideTreeRoot() || ME.anchor || D?.root;
+    if (base && P?.[base]) {
+      const ancEntries = Object.entries(upMapC(base)).filter(([k]) => known(k) && !P[k]?.lv).sort((x, y) => x[1] - y[1]);
+      if (ancEntries.length) defA = ancEntries[0][0];
+    }
+  }
   a = a || defA;
   REL.a = a; REL.b = b || null;
   const whoA = a && (known(a) || a === D?.root) ? relPersonName(a) : "", whoB = b && (known(b) || b === D?.root) ? relPersonName(b) : "";
@@ -9003,4 +9621,4 @@ function showRelated(a, b) {
   attachSearch($("#rb"), $("#rbres"), k => { location.hash = `#/related/${a || k}/${a ? k : ""}`; }, {keepValue: true, peopleOnly: true});
 }
 
-addEventListener("DOMContentLoaded", () => { if (window.L) boot(); else addEventListener("load", boot); });
+addEventListener("DOMContentLoaded", boot);

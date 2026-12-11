@@ -37,7 +37,9 @@ def estimates(people, fams):
             for f in p["famc"]:
                 for par in (fams[f]["husb"], fams[f]["wife"]):
                     if par in est:
-                        est[k] = (est[par][0] + 25, f"parent {people[par]['names'][0]}")
+                        cand = (est[par][0] + 25, f"parent {people[par]['names'][0]}")
+                        if k not in est or cand[0] > est[k][0]:
+                            est[k] = cand
             for f in p["fams"]:
                 fam = fams[f]
                 for c in fam["chil"]:

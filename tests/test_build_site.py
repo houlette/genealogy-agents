@@ -9,11 +9,14 @@ about privacy: living people must never reach the public data.
 """
 import json
 import os
+import re
 import shutil
+import sys
 import tempfile
 import unittest
 import unittest.mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support
 
 import build_site as bs
@@ -76,6 +79,9 @@ def site_project(tmp, tree=None, site=None, rights=RIGHTS, extra_images=(), file
     os.makedirs(os.path.join(tmp, "site-src"), exist_ok=True)
     for name in ("index.html", "app.js", "style.css"):
         shutil.copy(os.path.join(support.FRAMEWORK, "site-src", name), os.path.join(tmp, "site-src", name))
+    v_src = os.path.join(support.FRAMEWORK, "site-src", "vendor")
+    if os.path.isdir(v_src):
+        shutil.copytree(v_src, os.path.join(tmp, "site-src", "vendor"), dirs_exist_ok=True)
     if rights is not None:
         write(os.path.join(tmp, "site-src", "rights.json"), rights)
     if site is not None:
@@ -351,7 +357,7 @@ class BuildTests(unittest.TestCase):
         self.assertIn("I3", self.priv["people"])
         died = [e for e in self.priv["people"]["I3"]["ev"] if e["t"] == "Died"][0]
         self.assertIn("obituary", died["src"][0])
-        self.assertEqual(self.priv["audience"]["I3"], ["I1", "I4"])
+        self.assertEqual(self.priv["audience"]["I3"], ["I1", "I2", "I4"])
 
     def test_public_people_keep_notes_citations_and_evidence(self):
         lud = self.pub["people"]["I11"]
@@ -1493,6 +1499,92 @@ class FrontEndTests(unittest.TestCase):
         self.assertIn("8. 7bris", out["choices"])
         self.assertIn("8 September 1671 (baptism)", out["quizHtml"])
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_progressive_merge_privacy_prompts_dual_year_and_safe_links(self):
+        out = self.run_app("""
+          D = {
+            root: "I1",
+            partial: true,
+            people: {
+              I1: {n: "Ryan Houlette", sn: "Houlette", sx: "M", by: 1980, lv: 1, famc: ["F1"], fams: []},
+              I2: {n: "Living Dad", sn: "Houlette", sx: "M", by: 1950, lv: 1, famc: ["F2"], fams: ["F1"]},
+              I3: {n: "Late Grandma", sn: "Kuethe", sx: "F", by: 1922, dy: 2005, rc: 1, famc: [], fams: ["F2"], img: ["pub1", "pub2"]},
+              I4: {n: "Jan Michalak", sn: "Michalak", sx: "M", by: 1875, dy: 1948, famc: [], fams: [], img: ["scan1", "scan2"]},
+            },
+            fams: {
+              F1: {h: "I2", w: null, c: ["I1"]},
+              F2: {h: null, w: "I3", c: ["I2"]},
+            },
+            places: {"Louisville, Jefferson, Kentucky, USA": {lat: 38.25, lon: -85.75, name: "Louisville"}},
+            images: {
+              pub1: {src: "img/p1.webp", people: ["I3"]},
+              pub2: {src: "img/p2.webp", people: ["I3"]},
+              scan1: {src: "img/s1.webp", people: ["I4"]},
+              scan2: {src: "img/s2.webp", people: ["I4"]},
+            },
+            stories: [],
+            curiosities: [{slug: "pub-cu", title: "Old scene", people: ["I4"]}],
+            service: [],
+            signatures: [],
+            neighborhoods: [{slug: "lou", title: "Louisville", stops: [{title: "1900 Bakery", people: ["I4"]}]}],
+          };
+          P = D.people; F = D.fams; PL = D.places; IMG = D.images;
+          ME = {email: "ryan@example.com", anchor: "I1", self: true};
+          // Archive shard arrives first or second; private merge must preserve public img keys!
+          mergeArchiveData({
+            people: {
+              I4: {notes: ["Cited with @I3@ in Louisville."], story: ["<p>Jan worked in Louisville.</p>"], ev: [{t: "Lived", y: 1910, d: "1910", pk: "Louisville, Jefferson, Kentucky, USA"}]},
+            },
+            fams: {},
+            images: {scan1: {cite: "1910 Census, naming @I4@"}},
+            curiosities: [{slug: "pub-cu", title: "Old scene", people: ["I4"]}, {slug: "arch-cu", title: "Second scene", people: ["I4"]}],
+          });
+          applyPrivate({
+            people: {
+              I3: {img: ["priv1"], ev: [{t: "Lived", y: 1950, d: "1950", pk: "1234 Bardstown Rd, Louisville, Jefferson, Kentucky, USA"}]},
+              I4: {img: ["priv2"]},
+            },
+            fams: {F99: {h: "I4", w: null, c: []}},
+            images: {priv1: {src: "img/pv1.webp", people: ["I3"]}, priv2: {src: "img/pv2.webp", people: ["I4"]}},
+            curiosities: [{slug: "priv-cu", title: "Private scene", people: ["I3"]}],
+            neighborhoods: [{slug: "lou", title: "Louisville", stops: [{title: "1955 House", people: ["I3"]}]}],
+          });
+          const prompts = buildMemoryPrompts();
+          JSON.stringify({
+            i3Imgs: P.I3.img,
+            i4Imgs: P.I4.img,
+            hasF99: !!F.F99,
+            cuSlugs: D.curiosities.map(c => c.slug),
+            louStops: D.neighborhoods[0].stops.map(s => s.title),
+            promptIds: prompts.map(p => p.k),
+            shortAddr: memShortPlace("1234 Bardstown Rd, Ward 3, Not Stated, Louisville, Jefferson, Kentucky, USA"),
+            dualDate: parseAlmDate("28 FEB 1729/30"),
+            foldPolishGerman: fold("Żegocin Mörsch Morhauß Ærø"),
+            safeBad: safeHref("javascript:alert(1)"),
+            safeGood: safeHref("https://familysearch.org/ark:/61903/1:1:XYZ"),
+            citeLinked: citeHtml("Named with @I4@ and @I9999@ in deed"),
+          })""")
+        self.assertEqual(out["i3Imgs"], ["pub1", "pub2", "priv1"])
+        self.assertEqual(out["i4Imgs"], ["scan1", "scan2", "priv2"])
+        self.assertTrue(out["hasF99"])
+        self.assertEqual(out["cuSlugs"], ["pub-cu", "arch-cu", "priv-cu"])
+        self.assertEqual(out["louStops"], ["1900 Bakery", "1955 House"])
+        # Other living relatives (I2) never appear in memory prompts; only reader's present-tense self prompt (I1) and deceased Grandma (I3) do.
+        self.assertEqual(out["promptIds"], ["I1", "I3"])
+        self.assertNotIn("I2", out["promptIds"])
+        # memShortPlace strips street numbers, Ward, and "Not Stated".
+        self.assertEqual(out["shortAddr"], "Louisville, Kentucky")
+        # Dual-year Old Style / New Style date parses to 1730, month 1 (Feb), day 28.
+        self.assertEqual(out["dualDate"], {"y": 1730, "mon": 1, "day": 28, "exact": True})
+        # fold() handles Polish/German/Nordic letters.
+        self.assertEqual(out["foldPolishGerman"], "zegocin morsch morhauss aero")
+        # safeHref rejects javascript: and allows https:.
+        self.assertEqual(out["safeBad"], "#/")
+        self.assertEqual(out["safeGood"], "https://familysearch.org/ark:/61903/1:1:XYZ")
+        # citeHtml linkifies known @I4@ to person link and leaves unknown @I9999@ harmlessly escaped.
+        self.assertIn('href="#/p/I4"', out["citeLinked"])
+        self.assertIn("Jan Michalak", out["citeLinked"])
+
     def test_span_end_year_extracts_multi_year_spans_without_point_uncertainty(self):
         self.assertAlmostEqual(bs.span_end_year("FROM 5 MAR 1943 TO 5 APR 1946", "EVEN", "Military service"), 1946.261, places=3)
         self.assertEqual(bs.span_end_year("BET 1753 AND 1759", "OCCU", "Occupation"), 1759.0)
@@ -2589,6 +2681,152 @@ class JoinedContentAndPortraitsTests(unittest.TestCase):
             r = build(tmp)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("I1000003 is living", r.stderr)
+
+
+@unittest.skipUnless(HAVE_DEPS, "needs the markdown and Pillow packages")
+class PrivacyAndSplitBundleTests(unittest.TestCase):
+    def test_dual_year_vital_bounds_markdown_sanitizer_and_bold_id_cleanup(self):
+        self.assertAlmostEqual(bs.sort_year("28 FEB 1729/30"), bs.sort_year("28 FEB 1730"), places=2)
+        self.assertAlmostEqual(bs.sort_year("15 JAN 1699/00"), bs.sort_year("15 JAN 1700"), places=2)
+        self.assertEqual(bs.date_phrase("28 FEB 1729/30"), "on 28 February 1729/30")
+        self.assertEqual(
+            bs.vital_upper_year([{"label": "Died", "date": "BET 1740 AND 1761"}], ("Died", "Buried")),
+            1761,
+        )
+        cleaned = bs.clean_biography_body(
+            "**Arthur Roe `@I12@`** lived here. See `open-questions.md` for details.\n"
+        )
+        self.assertEqual(cleaned, "**Arthur Roe** lived here.")
+        safe = bs._sanitize_rendered_html('<p onclick="evil()">Hello <strong>world</strong><script>alert(1)</script><a href="javascript:evil()">x</a></p>')
+        self.assertIn("<strong>world</strong>", safe)
+        self.assertNotIn("script", safe.lower())
+        self.assertNotIn("onclick", safe.lower())
+        self.assertNotIn("javascript:", safe.lower())
+
+    def test_living_places_recent_curated_partition_modern_censuses_and_split_bundles(self):
+        tree = (
+            tree_with_ludwig()
+            .replace(
+                "0 @I1@ INDI\n1 NAME Alex /Adler/",
+                "0 @I1@ INDI\n1 NAME Alex /Adler/\n1 RESI\n2 DATE 2024\n2 ADDR 42 Maple Ave\n2 PLAC Livington, Ohio, USA",
+            )
+            .replace(
+                "0 @I3@ INDI\n1 NAME Clara /Brandt/",
+                "0 @I3@ INDI\n1 NAME Clara /Brandt/\n1 RESI\n2 DATE 2015\n2 ADDR 99 Elm Street\n2 PLAC Springfield, Ohio, USA",
+            )
+            .replace(
+                "0 @I11@ INDI\n1 NAME Ludwig /Brandt/",
+                "0 @I11@ INDI\n1 NAME Ludwig Gabriel /Brandt/\n1 RESI\n2 DATE 1930\n2 PLAC Springfield, Ohio, USA\n"
+                "2 SOUR 1930 United States Federal Census, Springfield, sheet 9, with image (sources/1930-04-census-Springfield-Ludwig.jpg)\n"
+                "2 NOTE Evidence: direct, original.\n"
+                "1 NOTE Mentioned living descendant Bernd Adler in later family correspondence.",
+            )
+            .replace(
+                "0 TRLR",
+                "0 @I12@ INDI\n1 NAME Young /Sibling/\n1 SEX M\n1 BIRT\n2 DATE 1995\n1 DEAT\n2 DATE 2021\n"
+                "1 NOTE Private obituary note for Young Sibling.\n1 FAMC @F1@\n"
+                "0 @I13@ INDI\n1 NAME Ludwig /Brandt/\n1 SEX M\n1 BIRT\n2 DATE 1998\n0 TRLR",
+            )
+            .replace("1 CHIL @I4@", "1 CHIL @I4@\n1 CHIL @I12@")
+        )
+        rights = dict(RIGHTS, show=[*RIGHTS["show"], r"\bUnited States Federal Census\b"])
+        places_map = {
+            "42 Maple Ave, Livington, Ohio, USA": {"lat": 40.1, "lon": -83.1, "precision": "place"},
+            "Livington, Ohio, USA": {"lat": 40.1, "lon": -83.1, "precision": "place"},
+            "99 Elm Street, Springfield, Ohio, USA": {"lat": 39.92, "lon": -83.81, "precision": "place"},
+            "Springfield, Ohio, USA": {"lat": 39.92, "lon": -83.81, "precision": "place"},
+        }
+        bio = (
+            "### Ludwig Gabriel Brandt {#I11}\n\n"
+            "Ludwig Brandt settled in Springfield in 1900 and worked the brick kilns.\n"
+        )
+        recent_story = (
+            "---\ntitle: Clara's Modern Chapter\nsubtitle: Springfield\nline: Brandt\npeople: I3\n---\n\n"
+            "{{step place=\"Springfield, Ohio, USA\" year=1985 person=I3 zoom=10}}\n\nClara worked in Ohio.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "site", "img"), exist_ok=True)
+            with open(os.path.join(tmp, "site", "img", "deadbeef0000.webp"), "wb") as fh:
+                fh.write(b"stale")
+            site_project(
+                tmp,
+                tree=tree,
+                rights=rights,
+                extra_images=("sources/1930-04-census-Springfield-Ludwig.jpg",),
+                files={
+                    "site-src/places.json": places_map,
+                    "biographies.md": bio,
+                    "stories/02-clara.md": recent_story,
+                    "site-src/curiosities.json": {
+                        "curiosities": [
+                            {"slug": "pub-cu", "title": "Old kiln", "kind": "work", "y": 1905, "people": ["I11"], "text": "Public kiln."},
+                            {"slug": "rc-cu", "title": "Clara note", "kind": "modern", "y": 1985, "people": ["I3"], "text": "Recent scene."},
+                        ]
+                    },
+                    "site-src/service.json": {
+                        "service": [
+                            {"person": "I11", "war": "WWI", "stops": []},
+                            {"person": "I7", "war": "Korea", "stops": []},
+                        ]
+                    },
+                    "site-src/neighborhoods.json": {
+                        "neighborhoods": [
+                            {
+                                "slug": "spf",
+                                "title": "Springfield",
+                                "stops": [
+                                    {"title": "1900 Kiln", "place": "Springfield, Ohio, USA", "people": ["I11"]},
+                                    {"title": "1985 Home", "place": "Springfield, Ohio, USA", "people": ["I3"]},
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+            r = build(tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            pub, priv = outputs(tmp)
+            # Stale orphaned WebP in site/img/ is purged.
+            self.assertFalse(os.path.exists(os.path.join(tmp, "site", "img", "deadbeef0000.webp")))
+            # Split boot/archive bundles + .gz sidecars + HTML attributes + vendored Leaflet exist.
+            data_files = os.listdir(os.path.join(tmp, "site", "data"))
+            boot_fns = [f for f in data_files if re.match(r"^boot\.v[0-9a-f]+\.json$", f)]
+            arch_fns = [f for f in data_files if re.match(r"^archive\.v[0-9a-f]+\.json$", f)]
+            self.assertEqual(len(boot_fns), 1)
+            self.assertEqual(len(arch_fns), 1)
+            self.assertTrue(os.path.exists(os.path.join(tmp, "site", "data", boot_fns[0] + ".gz")))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "site", "data", arch_fns[0] + ".gz")))
+            with open(os.path.join(tmp, "site", "index.html"), encoding="utf-8") as fh:
+                html_out = fh.read()
+            self.assertIn(f'data-boot="data/{boot_fns[0]}"', html_out)
+            self.assertIn(f'data-archive="data/{arch_fns[0]}"', html_out)
+            self.assertRegex(html_out, r'"vendor/leaflet\.js\?v=[0-9a-f]{10}"')
+
+        # Living-only place and recent street numbers never leak into public.json["places"].
+        self.assertNotIn("42 Maple Ave, Livington, Ohio, USA", pub["places"])
+        self.assertNotIn("Livington, Ohio, USA", pub["places"])
+        self.assertNotIn("99 Elm Street, Springfield, Ohio, USA", pub["places"])
+        self.assertNotIn("99 Elm Street", json.dumps(pub))
+        # Post-1926 deceased childless sibling I12 is marked recent (rc=1) with notes kept out of public.json.
+        self.assertEqual(pub["people"]["I12"]["rc"], 1)
+        self.assertEqual(pub["people"]["I12"]["notes"], [])
+        self.assertIn("I12", priv["people"])
+        # 1930 United States Federal Census routes to private.json only.
+        self.assertFalse(any("1930-04-census" in im["file"] for im in pub["images"].values()))
+        self.assertTrue(any("1930-04-census" in im["file"] for im in priv["images"].values()))
+        # Non-living 2-word subsequence ("Ludwig Brandt" vs "Ludwig Gabriel Adler-Brandt") keeps I11's biography public,
+        # while unique living name ("Bernd Adler") in I11's note is withheld from public.json.
+        self.assertEqual(len(pub["people"]["I11"]["story"]), 1)
+        self.assertNotIn("Bernd Adler", json.dumps(pub["people"]["I11"]["notes"]))
+        # Recent relatives' curated stories, service, curiosities, and neighborhood stops move to private.json.
+        self.assertEqual([s["slug"] for s in pub["stories"]], [])
+        self.assertEqual([s["slug"] for s in priv["stories"]], ["clara"])
+        self.assertEqual([c["slug"] for c in pub["curiosities"]], ["pub-cu"])
+        self.assertEqual([c["slug"] for c in priv["curiosities"]], ["rc-cu"])
+        self.assertEqual([s["person"] for s in pub["service"]], ["I11"])
+        self.assertEqual([s["person"] for s in priv["service"]], ["I7"])
+        self.assertEqual([st["title"] for st in pub["neighborhoods"][0]["stops"]], ["1900 Kiln"])
+        self.assertEqual([st["title"] for st in priv["neighborhoods"][0]["stops"]], ["1985 Home"])
 
 
 if __name__ == "__main__":

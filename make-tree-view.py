@@ -42,6 +42,10 @@ def parse(text):
             if lvl == 1:
                 cur = {"tag": tag, "val": val, "sub": []}
                 facts.append(cur)
+            elif lvl == 2 and tag in ("CONT", "CONC") and cur is not None:
+                cur["val"] += ("\n" if tag == "CONT" else "") + val
+            elif lvl == 3 and tag in ("CONT", "CONC") and cur is not None and cur["sub"]:
+                cur["sub"][-1][1] += ("\n" if tag == "CONT" else "") + val
             elif cur is not None:
                 cur["sub"].append([tag, val])
         recs[rid] = {"type": typ, "facts": facts}
@@ -49,8 +53,18 @@ def parse(text):
 
 
 def year(d):
-    m = re.search(r"(\d{4})", d or "")
-    return int(m.group(1)) if m else None
+    m = re.search(r"(\d{4})(?:/(\d{2,4}))?", d or "")
+    if not m:
+        return None
+    y = int(m.group(1))
+    sl = m.group(2)
+    if sl:
+        if len(sl) == 4:
+            return int(sl)
+        tail = int(sl)
+        cand = (y // 100) * 100 + tail
+        return cand + 100 if cand < y else cand
+    return y
 
 
 def build(recs):
@@ -71,9 +85,16 @@ def build(recs):
         for x in r["facts"]:
             t = x["tag"]
             if t == "NAME":
-                p["names"].append(x["val"].replace("/", "").strip())
+                nm_clean = x["val"].replace("/", "").strip()
+                if nm_clean and nm_clean not in p["names"]:
+                    p["names"].append(nm_clean)
                 for st, sv in x["sub"]:
-                    if st == "NSFX": p["nsfx"] = sv
+                    if st == "NSFX":
+                        p["nsfx"] = sv
+                    elif st == "NOTE":
+                        mm = re.match(r"Married name:?\s+([A-ZÀ-ÖØ-Ý][^\n.;]+?)\.?\s*$", sv.strip())
+                        if mm and mm.group(1).strip() not in p["names"]:
+                            p["names"].append(mm.group(1).strip())
             elif t == "SEX": p["sex"] = x["val"]
             elif t == "FAMC": p["famc"].append(x["val"].strip("@"))
             elif t == "FAMS": p["fams"].append(x["val"].strip("@"))

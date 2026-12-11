@@ -8,6 +8,15 @@ services:
     container_name: family-api
     build: .
     restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - ${DATA_HOST_DIR:-/data/family}:/data              # family.db (readers, requests, sessions) and uploads
       - ${FAMILY_HOST_DIR}/private:/private:ro             # private.json and img/, from tools/build_site.py
@@ -27,6 +36,10 @@ services:
       - SES_REGION=${SES_REGION:-us-east-1}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
     networks:
       - web
 

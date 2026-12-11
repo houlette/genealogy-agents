@@ -27,8 +27,10 @@ Privacy rules (site-src/README.md, "Living relatives"):
 Compiled by Claude, 9 November 2026; made project-neutral for genealogy-agents, 17 November 2026.
 """
 import glob
+import gzip
 import hashlib
 import html
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -93,11 +95,23 @@ REGION_WORDS = [(pat, code) for pat, code in SITE_CONF["regions"]]
 
 # ---------- helpers ----------
 
+def _resolve_dual_year(y_str, slash_str):
+    y = int(y_str)
+    if not slash_str:
+        return y
+    if len(slash_str) == 4:
+        return int(slash_str)
+    tail = int(slash_str)
+    cand = (y // 100) * 100 + tail
+    return cand + 100 if cand < y else cand
+
+
 def sort_year(d):
-    m = re.search(r"(?:(\d{1,2}) )?(?:([A-Z]{3}) )?(\d{4})", d or "")
+    m = re.search(r"(?:(\d{1,2}) )?(?:([A-Z]{3}) )?(\d{4})(?:/(\d{2,4}))?", d or "")
     if not m:
         return None
-    return round(int(m.group(3)) + MONTHS.get(m.group(2) or "", 0) / 12 + (int(m.group(1) or 1) - 1) / 365, 3)
+    yr = _resolve_dual_year(m.group(3), m.group(4))
+    return round(yr + MONTHS.get(m.group(2) or "", 0) / 12 + (int(m.group(1) or 1) - 1) / 365, 3)
 
 
 SPAN_TAGS = {"RESI", "OCCU", "EDUC", "TITL", "PROP", "MILI"}
@@ -309,10 +323,87 @@ def sidecar_of(path):
     return None
 
 
-def _clean_sidecar_excerpt(s):
+SAFE_HTML_TAGS = {
+    "p", "br", "strong", "b", "em", "i", "code", "ul", "ol", "li",
+    "blockquote", "h3", "h4", "h5", "a", "span", "sup", "sub",
+}
+SAFE_HTML_VOID = {"br"}
+SAFE_HREF_RE = re.compile(r"^(?:https?://|#/|mailto:)", re.I)
+
+
+class _SafeHTMLFilter(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.out = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t in ("script", "style", "iframe", "object", "embed"):
+            self._skip_depth += 1
+            return
+        if self._skip_depth or t not in SAFE_HTML_TAGS:
+            return
+        clean_attrs = []
+        for k, v in attrs:
+            kl = (k or "").lower()
+            if t == "a" and kl == "href" and v and SAFE_HREF_RE.match(v.strip()):
+                clean_attrs.append(f' href="{html.escape(v.strip(), quote=True)}"')
+                if v.strip().lower().startswith(("http://", "https://")):
+                    clean_attrs.append(' target="_blank" rel="noopener"')
+            elif t == "span" and kl in ("class", "data-k", "data-w", "data-side"):
+                clean_attrs.append(f' {kl}="{html.escape(v or "", quote=True)}"')
+            elif t == "span" and kl == "data-cap":
+                clean_attrs.append(" data-cap")
+        self.out.append(f"<{t}{''.join(clean_attrs)}>")
+
+    def handle_startendtag(self, tag, attrs):
+        t = tag.lower()
+        if not self._skip_depth and t in SAFE_HTML_VOID:
+            self.out.append(f"<{t}>")
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in ("script", "style", "iframe", "object", "embed"):
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if not self._skip_depth and t in SAFE_HTML_TAGS and t not in SAFE_HTML_VOID:
+            self.out.append(f"</{t}>")
+
+    def handle_data(self, data):
+        if not self._skip_depth:
+            self.out.append(html.escape(data, quote=False))
+
+    def handle_entityref(self, name):
+        if not self._skip_depth:
+            self.out.append(f"&{name};")
+
+    def handle_charref(self, name):
+        if not self._skip_depth:
+            self.out.append(f"&#{name};")
+
+
+def _sanitize_rendered_html(raw_html):
+    if not raw_html:
+        return ""
+    p = _SafeHTMLFilter()
+    p.feed(raw_html)
+    p.close()
+    return "".join(p.out)
+
+
+def _clean_sidecar_excerpt(s, names_map=None, living_set=None):
     s = re.sub(r"(?m)^>\s?", "", s or "")
-    s = re.sub(r"TODO:.*?(?=(?:\s+[A-Z][a-z]+:)|$)", "", s, flags=re.S)
-    s = re.sub(r"\((?:claude|gemini|gpt)[^)]*\)", "", s, flags=re.I)
+    s = re.sub(r"\bTODO\b[^.\n]*\.?", "", s, flags=re.I)
+    s = re.sub(r"\((?:claude|gemini|gpt|argon|neon|opus|sonnet|haiku)[^)]*\)", "", s, flags=re.I)
+    s = re.sub(r"\b(?:claude-sub-\d+|gemini-[a-z0-9-]+)\b", "", s, flags=re.I)
+    if names_map is not None:
+        lv = living_set or set()
+        s = re.sub(r"@(I\d+)@", lambda m: (names_map.get(m.group(1)) or "") if m.group(1) not in lv else "", s)
+    else:
+        s = re.sub(r"@I\d+@", "", s)
+    s = re.sub(r"@F\d+@", "", s)
     s = re.sub(r"[`*_]", "", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s[:700]
@@ -390,8 +481,11 @@ def _strip_nested_parens(s):
 
 
 def _clean_paleo_note(s):
-    s = re.sub(r"\b(?:image[12]\.(?:jpg|png|webp)|argon|opus|neon|haiku|sonnet|claude|gemini|gpt)\b", "the scan", s or "", flags=re.I)
+    s = re.sub(r"\b(?:claude-sub-\d+|gemini-[a-z0-9-]+)\b", "a reader", s or "", flags=re.I)
+    s = re.sub(r"\b(?:image[12]\.(?:jpg|png|webp)|argon|opus|neon|haiku|sonnet|claude|gemini|gpt)\b", "the scan", s, flags=re.I)
     s = re.sub(r"\b(?:blind|informed)\s+reading\b", "reading", s, flags=re.I)
+    s = re.sub(r"\bTODO\b[^.\n]*\.?", "", s, flags=re.I)
+    s = re.sub(r"@[IF]\d+@", "", s)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -445,14 +539,16 @@ def _extract_md_transcription(text):
                 if re.match(r"^(?:First|Second|Third|Right|Left|Entry|Line)\b.*:$", ln_s) and len(ln_s) < 60:
                     continue
                 ln_s = re.sub(r"^>\s*", "", ln_s).strip("`").strip()
-                if ln_s:
+                ln_s = ln_s.replace("**", "")
+                ln_s = re.sub(r"\s*---+\s*$", "", ln_s).strip()
+                if ln_s and ln_s != "---":
                     lines.append(ln_s)
             if lines:
                 return "\n".join(lines[:20])[:1400]
     return ""
 
 
-def enrich_magic_lens(pub_imgs, living_only_names):
+def enrich_magic_lens(pub_imgs, living_only_names, names_map=None, living_set=None):
     """Link full-page / close-up image pairs and attach pre-1901 paleography 'lens' data from readings.json and sidecars."""
     by_base = {}
     for key, im in pub_imgs.items():
@@ -601,6 +697,10 @@ def enrich_magic_lens(pub_imgs, living_only_names):
         if len(orig) < 12 and len(uniq_spots) < 2:
             continue
 
+        if plain:
+            plain = _clean_sidecar_excerpt(plain, names_map, living_set)
+        if im.get("tr"):
+            im["tr"] = _clean_sidecar_excerpt(im["tr"], names_map, living_set)
         lens = {"lang": lang or "Historical manuscript", "orig": orig, "plain": plain, "spots": uniq_spots}
         if alt:
             lens["alt"] = alt
@@ -678,6 +778,12 @@ def make_image(path, private, images, citation, pid):
         big, th = os.path.join(outdir, key + ".webp"), os.path.join(outdir, key + "_t.webp")
         here = os.path.exists(path)
         if not (os.path.exists(big) and os.path.exists(th) and (not here or os.path.getmtime(big) >= os.path.getmtime(path))):
+            alt_dir = os.path.join(SITE if private else PRIV, "img")
+            alt_big, alt_th = os.path.join(alt_dir, key + ".webp"), os.path.join(alt_dir, key + "_t.webp")
+            if os.path.exists(alt_big) and os.path.exists(alt_th) and (not here or os.path.getmtime(alt_big) >= os.path.getmtime(path)):
+                shutil.copy2(alt_big, big)
+                shutil.copy2(alt_th, th)
+        if not (os.path.exists(big) and os.path.exists(th) and (not here or os.path.getmtime(big) >= os.path.getmtime(path))):
             from PIL import Image
             src = path if here else fetch_image(path)
             if not src:
@@ -699,8 +805,11 @@ def make_image(path, private, images, citation, pid):
         from PIL import Image
         with Image.open(big) as im:
             w, h = im.size
+        cite_out = citation
+        if re.search(r"\bMatricula\b", cite_out or "", re.I) and "CC BY-NC-ND" not in (cite_out or ""):
+            cite_out = f"{cite_out} (image: Matricula Online, CC BY-NC-ND 2.0)"
         images[key] = {"src": ("pimg/" if private else "img/") + key + ".webp", "th": ("pimg/" if private else "img/") + key + "_t.webp",
-                       "w": w, "h": h, "file": os.path.basename(path), "cite": citation, "people": [], **caption_of(path, citation)}
+                       "w": w, "h": h, "file": os.path.basename(path), "cite": cite_out, "people": [], **caption_of(path, citation)}
     if pid and pid not in images[key]["people"]:
         images[key]["people"].append(pid)
     return key
@@ -733,9 +842,14 @@ def clean_biography_body(body):
         body,
     )
     body = re.sub(r"[ \t]*\*{0,2}\bTODO\b(?:\s*\([^)\n]*\))?\*{0,2}[,:][^\n]*", "", body)
+    body = re.sub(r"[ \t]*\bSee `?open-questions\.md`?[^.\n]*\.?", "", body)
+    body = re.sub(r"\b`?open-questions\.md`?\b", "the open research notes", body)
+    body = re.sub(r"\b`?research-log(?:-\d{4}-\d{2})?\.md`?\b", "the research log", body)
+    body = re.sub(r"\b`?tree\.ged`?\b", "the family tree", body)
     body = re.sub(r"\(\s*`?@[IF]\d+@`?\s*,\s*", "(", body)
     body = re.sub(r",\s*`?@[IF]\d+@`?\s*\)", ")", body)
     body = re.sub(r"[ \t]*\(\s*`?@[IF]\d+@`?(?:\s*(?:[-–,]|and|or|to)\s*`?@[IF]\d+@`?)*\s*\)", "", body)
+    body = re.sub(r"[ \t]+`?@[IF]\d+@`?(?=\*+)", "", body)
     body = re.sub(r"`?@[IF]\d+@`?[ \t]*", "", body)
     body = BIO_CITE_BRACKET_RE.sub("", body)
     body = re.sub(r"[ \t]+([.,;:!?])", r"\1", body)
@@ -805,7 +919,7 @@ def biography_sections(people, names, problems=None, path="biographies.md", idma
         cleaned = clean_biography_body(body)
         if not cleaned:
             continue
-        rendered = markdown.markdown(cleaned, extensions=["sane_lists"])
+        rendered = _sanitize_rendered_html(markdown.markdown(cleaned, extensions=["sane_lists"]))
         for pid in found:
             sections.setdefault(pid, []).append({"head": head, "html": rendered})
     return sections, unmatched
@@ -816,12 +930,32 @@ def biography_sections(people, names, problems=None, path="biographies.md", idma
 STEP_RE = re.compile(r"^\{\{(step|note)([^}]*)\}\}\s*$", re.M)
 
 
-def read_stories(people, living, places_raw, stories_dir="stories", idmap=None):
+def _clean_story_source_note(c, names_map, living_set):
+    c = re.sub(r"TODO:.*?(?=(?:\s+[A-Z][a-z]+:)|$)", "", c or "", flags=re.S)
+    c = re.sub(r"\bTODO\b[^.\n]*\.?", "", c, flags=re.I)
+    c = re.sub(
+        r"`?@(I\d+)@`?",
+        lambda m: (names_map.get(m.group(1)) or "a relative") if m.group(1) not in living_set else "a living relative",
+        c,
+    )
+    c = re.sub(r"\bon the family `?@?F\d+@?`?\b", "on the family record", c)
+    c = re.sub(r"`?@F\d+@`?", "", c)
+    c = BIO_CITE_BRACKET_RE.sub("", c)
+    c = re.sub(r"\b`?tree\.ged`?\b", "the family tree", c)
+    c = re.sub(r"\b`?open-questions\.md`?\b", "the open research notes", c)
+    c = re.sub(r"\b`?research-log(?:-\d{4}-\d{2})?\.md`?\b", "the research log", c)
+    c = re.sub(r"\b(?:claude-sub-\d+|gemini-[a-z0-9-]+)\b", "", c, flags=re.I)
+    c = re.sub(r"[ \t]+([.,;:!?])", r"\1", c)
+    return re.sub(r"\s+", " ", c).strip()
+
+
+def read_stories(people, living, places_raw, stories_dir="stories", idmap=None, names=None):
     """Parse stories/*.md: front matter, then sections each opened by {{step place="..." year=... person=I.. zoom=..}}
     or {{note}}. HTML comments become a collapsed 'About the sources' note, without their TODO sentences."""
     if not stories_dir or not os.path.isdir(stories_dir):
         return [], []
     import markdown
+    names_map = names if names is not None else {k: (p["names"][0] if p.get("names") else "") for k, p in people.items()}
     out, problems = [], []
     for path in sorted(glob.glob(os.path.join(stories_dir, "*.md"))):
         with open(path, encoding="utf-8") as f:
@@ -839,12 +973,12 @@ def read_stories(people, living, places_raw, stories_dir="stories", idmap=None):
             attrs = {k: a or b for k, a, b in re.findall(r'(\w+)=(?:"([^"]*)"|(\S+))', parts[i + 1])}
             notes = []
             for c in re.findall(r"<!--(.*?)-->", md, re.S):
-                c = re.sub(r"TODO:.*?(?=(?:\s+[A-Z][a-z]+:)|$)", "", c, flags=re.S).strip()
+                c = _clean_story_source_note(c, names_map, living)
                 if c:
                     notes.append(c)
-            md = re.sub(r"<!--.*?-->", "", md, flags=re.S).strip()
-            step = {"kind": kind, "html": markdown.markdown(md),
-                    "src": markdown.markdown(" ".join(notes)) if notes else ""}
+            md = clean_biography_body(md)
+            step = {"kind": kind, "html": _sanitize_rendered_html(markdown.markdown(md)),
+                    "src": _sanitize_rendered_html(markdown.markdown(" ".join(notes))) if notes else ""}
             if kind == "step":
                 pl, pid = attrs.get("place", ""), attrs.get("person", "")
                 r = places_raw.get(pl)
@@ -859,7 +993,10 @@ def read_stories(people, living, places_raw, stories_dir="stories", idmap=None):
                 step.update(person=pid, year=float(attrs.get("year", 0)) or None, zoom=int(attrs.get("zoom", 8)))
             steps.append(step)
         slug = re.sub(r"^\d+-", "", os.path.basename(path)[:-3])
-        ppl = meta.get("people", "").split()
+        ppl = [p.strip("@") for p in meta.get("people", "").split() if p.strip("@")]
+        for pid in ppl:
+            if pid in living:
+                raise SystemExit(f"{path}: {pid} is living and may not appear in story people")
         out.append({"slug": slug, "title": meta.get("title", slug), "subtitle": meta.get("subtitle", ""),
                     "line": meta.get("line", ""), "people": ppl, "steps": steps})
     return out, problems
@@ -893,8 +1030,12 @@ def mark_perspective(sections, chapters, people, graph, names, writer):
     def words(s):
         return set(fold(re.sub(r"<[^>]+>", " ", s)).split())
 
+    def _name_tokens(x):
+        raw = re.sub(r"\b(?:Sr|Jr|II|III|IV)\b\.?", "", names.get(x) or "", flags=re.I)
+        return fold(raw).split()
+
     def named(x, window, whole):
-        t = fold(names.get(x) or "").split()
+        t = _name_tokens(x)
         return bool(t) and t[0] in window and (t[-1] in window or t[-1] in whole)
 
     def mark(html, subjects, where, extra=()):
@@ -916,14 +1057,21 @@ def mark_perspective(sections, chapters, people, graph, names, writer):
             b = html.find(". ", m.end())
             b = html.find(". ", b + 2) if b >= 0 else -1
             window = words(html[a:b if b >= 0 else len(html)])
-            # Who it is about: the section's own people, then someone named in the sentence or the next, then the
-            # parents, children or spouses of the section's people ("daughter Ellen (Ryan's great-grandmother)"), then
-            # the chapter's people. Several at one generation give the same words, so the first one or two serve.
-            reps = ([x for x in subjects if x in cands] or [x for x in cands if named(x, window, whole)]
-                    or [x for x in cands if x in near] or [x for x in extra if x in cands])
+            pre_clause = html[a:m.start()].lower()
+            named_other = [x for x in cands if x not in subjects and named(x, window, whole)]
+            if "another of" in pre_clause and named_other:
+                reps = named_other
+            else:
+                reps = ([x for x in subjects if x in cands] or [x for x in cands if named(x, window, whole)]
+                        or [x for x in cands if x in near] or [x for x in extra if x in cands])
             if not reps:
                 left.append(f"{where}: {m.group(0)}")
                 return m.group(0)
+            if w.endswith("s") and len(reps) == 1 and reps[0] in graph:
+                for sp_id in graph[reps[0]]["s"]:
+                    if sp_id in cands and sp_id not in reps:
+                        reps.append(sp_id)
+                        break
             reps = reps[:2 if w.endswith("s") else 1]
             start = html[:m.start()].rstrip()
             cap = not start or start.endswith((">", ".", ":", ";")) and not start.endswith("</strong>")
@@ -964,11 +1112,12 @@ def date_phrase(d):
     if not d:
         return ""
     def words(x):
-        m = re.fullmatch(r"(?:(\d{1,2}) )?(?:([A-Z]{3}) )?(\d{4})", x.strip())
+        m = re.fullmatch(r"(?:(\d{1,2}) )?(?:([A-Z]{3}) )?(\d{4})(?:/(\d{2,4}))?", x.strip())
         if not m:
             return None
         mon = MONTH_NAMES[MONTHS[m.group(2)]] if m.group(2) in MONTHS else ""
-        return " ".join(x for x in (str(int(m.group(1))) if m.group(1) and mon else "", mon, m.group(3)) if x)
+        yr = f"{m.group(3)}/{m.group(4)}" if m.group(4) else m.group(3)
+        return " ".join(x for x in (str(int(m.group(1))) if m.group(1) and mon else "", mon, yr) if x)
     m = re.fullmatch(r"(ABT|EST|CAL|BEF|AFT) (.+)", d)
     if m and words(m.group(2)):
         return {"ABT": "about ", "EST": "about ", "CAL": "about ", "BEF": "before ", "AFT": "after "}[m.group(1)] + words(m.group(2))
@@ -1009,6 +1158,19 @@ def year_qual(events, labels):
     return ""
 
 
+def vital_upper_year(events, labels):
+    """Upper year bound when a vital date is a BET ... AND ... range."""
+    e = next((ev for lab in labels for ev in events if ev.get("label") == lab and ev.get("date")), None)
+    d = (e.get("date") or "").strip() if e else ""
+    m = re.match(r"^BET\s+(.+?)\s+AND\s+(.+)$", d, re.I)
+    if not m:
+        return None
+    y1, y2 = sort_year(m.group(1)), sort_year(m.group(2))
+    if y1 and y2 and int(y2) > int(y1):
+        return int(y2)
+    return None
+
+
 def hedge(e):
     """A word of caution taken from the fact's Evidence note, so the summary is no surer than the tree."""
     ev = next((n for n in e.get("notes", []) if n.startswith("Evidence:")), "").lower()
@@ -1017,7 +1179,7 @@ def hedge(e):
         return "possibly "
     if lvl.startswith(("inferred, probable", "conflict")):
         return "probably "
-    if lvl.startswith("secondary"):
+    if lvl.startswith(("secondary", "attributed")):
         return "reportedly "
     return ""
 
@@ -1035,18 +1197,25 @@ def intro_of(k, p, people, fams, names, living):
     if im and date_phrase(im.get("date")):
         bits.append(f"{hedge(im)}{'emigrated' if im['label'] == 'Emigrated' else 'came to America'} {date_phrase(im['date'])}"
                     if "USA" in (im.get("place") or "USA") else f"{hedge(im)}emigrated {date_phrase(im['date'])}")
-    kids = 0
+    est_kids, hyp_kids = 0, 0
     for f in p["fams"]:
         fam = fams[f]
-        kids += len(fam["chil"])
+        for ch_id in fam["chil"]:
+            if people.get(ch_id, {}).get("link") == "hypothesis":
+                hyp_kids += 1
+            else:
+                est_kids += 1
         sp = fam["wife"] if fam["husb"] == k else fam["husb"]
         mar = next((e for e in fam["events"] if e.get("label") == "Married"), None)
         if sp and sp not in living and names.get(sp) and not any(x.startswith("married") or " married" in x for x in bits):
             when = date_phrase(mar.get("date")) if mar else ""
             when = re.sub(r"^on \d{1,2} \w+ ", "in ", when)
             bits.append(f"{hedge(mar) if mar else ''}married {names[sp]}" + (" " + when if when else ""))
-    if kids:
-        bits.append(f"{'father' if p['sex'] == 'M' else 'mother' if p['sex'] == 'F' else 'parent'} of {'one child' if kids == 1 else f'{kids} children'} in the tree")
+    role_word = "father" if p["sex"] == "M" else "mother" if p["sex"] == "F" else "parent"
+    if est_kids:
+        bits.append(f"{role_word} of {'one child' if est_kids == 1 else f'{est_kids} children'} in the tree")
+    elif hyp_kids:
+        bits.append(f"possible {role_word} of {'one child' if hyp_kids == 1 else f'{hyp_kids} children'} in the tree")
     d = first("Died") or first("Buried")
     if d and k not in living:
         verb = "died" if d["label"] == "Died" else "buried"
@@ -1054,10 +1223,16 @@ def intro_of(k, p, people, fams, names, living):
         bits.append(" ".join(x for x in (hedge(d) + verb, date_phrase(d.get("date")), "in " + place_phrase(d["place"]) if d.get("place") else "") if x) + age)
     if not bits:
         return ""
-    occ = next((e["val"] for e in evs if e.get("label") == "Occupation" and e.get("val") and len(e["val"]) <= 60), "")
+    occ_ev = next((e for e in evs if e.get("label") == "Occupation" and e.get("val") and len(e["val"]) <= 60), None)
+    occ = ""
+    if occ_ev:
+        occ_h = hedge(occ_ev)
+        raw_occ = occ_ev["val"].rstrip(".")
+        occ = (occ_h + raw_occ[0].lower() + raw_occ[1:]) if occ_h else raw_occ
+        occ = occ[0].upper() + occ[1:] + ". "
     text = "; ".join(bits)
     text = text[0].upper() + text[1:] + "."
-    return (occ[0].upper() + occ[1:].rstrip(".") + ". " if occ else "") + text
+    return occ + text
 
 
 # ---------- main build ----------
@@ -1097,6 +1272,26 @@ def use_joined_trees():
     cfg.TREE = path
 
 
+MODERN_CENSUS_RE = re.compile(r"\b19[345]0\b[^;\n]{0,60}\bcensus\b|\bcensus\b[^;\n]{0,60}\b19[345]0\b", re.I)
+STREET_NUM_PREFIX_RE = re.compile(r"^\d+[A-Za-z0-9/.-]*\s+[^,]+,\s*")
+
+
+def _strip_street_prefix(pl):
+    if not pl:
+        return ""
+    stripped = STREET_NUM_PREFIX_RE.sub("", pl)
+    return stripped if stripped and "," in stripped else pl
+
+
+def _write_json_with_gz(path, data):
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(raw)
+    with gzip.open(path + ".gz", "wb", compresslevel=6) as gz:
+        gz.write(raw)
+    return hashlib.sha1(raw).hexdigest()[:10]
+
+
 def main():
     global RIGHTS, EXTRA_SOURCE_DIRS
     os.chdir(cfg.PROJECT_DIR)
@@ -1131,6 +1326,9 @@ def main():
     sname = surnames()
     names = {k: p["names"][0] if p["names"] else "" for k, p in people.items()}
 
+    def _is_divorced_fam(fid):
+        return any(ev.get("tag") == "DIV" or ev.get("label") == "Divorced" for ev in fams[fid]["events"])
+
     graph = {}
     for k, p in people.items():
         par, kids, sp = [], [], []
@@ -1138,7 +1336,8 @@ def main():
             par += [x for x in (fams[f]["husb"], fams[f]["wife"]) if x]
         for f in p["fams"]:
             kids += fams[f]["chil"]
-            sp += [x for x in (fams[f]["husb"], fams[f]["wife"]) if x and x != k]
+            if not _is_divorced_fam(f):
+                sp += [x for x in (fams[f]["husb"], fams[f]["wife"]) if x and x != k]
         graph[k] = {"p": par, "c": kids, "s": sp}
 
     def living_desc(k, depth):
@@ -1150,11 +1349,85 @@ def main():
                 out |= living_desc(c, depth - 1)
         return out
 
-    audience = {k: sorted(living_desc(k, 2)) for k in people if k not in living}
-    recent = {k for k, a in audience.items() if a}
-    non_living_names = {names[k].strip().lower() for k in people if k not in living and names.get(k)}
-    living_only_names = [names[k].strip() for k in living if names.get(k) and len(names[k].strip()) > 3
-                         and names[k].strip().lower() not in non_living_names]
+    # A deceased person is 'recent' (rc=1) when they have a living child, grandchild, parent, active spouse,
+    # or sibling, or were born after the project's living cutoff.
+    audience = {}
+    recent = set()
+    for k, p in people.items():
+        if k in living:
+            continue
+        dq_k = year_qual(p["events"], ("Died", "Buried")) if p.get("dy") else ""
+        dy_upper = (vital_upper_year(p["events"], ("Died", "Buried")) or p["dy"]) if p.get("dy") else None
+        if dy_upper and dy_upper <= livingmod.CUTOFF and not dq_k.startswith("after"):
+            continue
+        lv_rel = set(living_desc(k, 2))
+        lv_rel |= {pid for pid in graph[k]["p"] if pid in living}
+        lv_rel |= {sid for sid in graph[k]["s"] if sid in living}
+        for pid in graph[k]["p"]:
+            lv_rel |= {sib for sib in graph[pid]["c"] if sib != k and sib in living}
+        eff_by = p.get("by") or ((est.get(k) or [0])[0])
+        is_post_cutoff = bool((eff_by or 0) > livingmod.CUTOFF)
+        if lv_rel or is_post_cutoff:
+            if not lv_rel:
+                # Fall back to living nieces/nephews/cousins descending from parents or grandparents.
+                anc2 = set(graph[k]["p"]) | {gp for pid in graph[k]["p"] for gp in graph[pid]["p"]}
+                for aid in anc2:
+                    lv_rel |= living_desc(aid, 3)
+            recent.add(k)
+            if lv_rel:
+                audience[k] = sorted(lv_rel)
+
+    # Build non-living multi-token subsequences so living names like 'Louis Houlette' do not collide with
+    # 18th-century ancestors like 'Louis Gabriel Houlette', and ignore single-word given-name-only stubs.
+    non_living_phrases = set()
+    for k, p in people.items():
+        if k in living:
+            continue
+        for raw_nm in p.get("names") or []:
+            clean_nm = re.sub(r"\b(?:Sr|Jr|II|III|IV)\b\.?", "", raw_nm, flags=re.I).strip().lower()
+            clean_nm = re.sub(r"\s+", " ", clean_nm)
+            if not clean_nm:
+                continue
+            non_living_phrases.add(clean_nm)
+            toks = clean_nm.split()
+            if len(toks) >= 3:
+                non_living_phrases.add(f"{toks[0]} {toks[-1]}")
+                non_living_phrases.add(f"{toks[0]} {toks[1]}")
+                non_living_phrases.add(f"{toks[-2]} {toks[-1]}")
+
+    living_name_to_ids = {}
+    for k in living:
+        for raw_nm in (people[k].get("names") or []):
+            nm_s = re.sub(r"\s+", " ", raw_nm.strip())
+            if len(nm_s) <= 3 or len(nm_s.split()) < 2:
+                continue
+            if nm_s.lower() in non_living_phrases:
+                continue
+            living_name_to_ids.setdefault(nm_s, set()).add(k)
+    living_only_names = sorted(living_name_to_ids)
+    living_name_pats = [(re.compile(rf"\b{re.escape(lnm)}\b", re.I), lnm, living_name_to_ids[lnm]) for lnm in living_only_names]
+
+    def _living_ids_in_text(txt, ignore_attribution=False):
+        if not txt:
+            return set()
+        probe = txt
+        if ignore_attribution:
+            probe = re.sub(r"Researched by [A-ZÀ-ÖØ-Ý][A-Za-zÀ-ÖØ-öø-ÿ .'-]+", "", probe)
+            probe = re.sub(r"[A-ZÀ-ÖØ-Ý][A-Za-zÀ-ÖØ-öø-ÿ .'-]+['\u2019]s (?:research(?:ed)? (?:repository|tree|notes|biographies|narrative)|[A-Za-z -]+ dossier)", "", probe)
+            probe = re.sub(r"[A-ZÀ-ÖØ-Ý][A-Za-zÀ-ÖØ-öø-ÿ .'-]+,\s*statements in chat,\s*202\d", "", probe)
+            probe = re.sub(r"\((?:Ryan|Laura|[A-Z][a-z]+),\s*\d{1,2}\s+[A-Z][a-z]+\s+202\d[^)]*\)", "", probe)
+            probe = re.sub(r"Family knowledge,\s*[A-Z][A-Za-z .'-]+,\s*\d{1,2}\s+[A-Z][a-z]+\s+202\d", "Family knowledge", probe)
+        hits = set()
+        for pat_re, _lnm, lids in living_name_pats:
+            if pat_re.search(probe):
+                hits |= lids
+        for raw_id in re.findall(r"@(I\d+)@", probe):
+            if raw_id in living:
+                hits.add(raw_id)
+        return hits
+
+    required_living = {}
+    image_required_living = {}
 
     places_raw = read_json(os.path.join(SRC, "places.json"), {})
     for entry, _ in joined_specs:
@@ -1197,26 +1470,54 @@ def main():
     pub_people, priv_people, pub_imgs, priv_imgs = {}, {}, {}, {}
     used_places = set()
 
+    # Pre-pass: classify every cited image path once so shared recent/living/1930-1950 census scans
+    # are never dual-published in both public.json and private.json.
+    priv_image_paths = set()
+    for k, p in people.items():
+        is_priv_person = k in living or k in recent
+        for e in p["events"]:
+            if e["tag"] in SKIP_TAGS or (e["tag"] == "EVEN" and e.get("label") == "Archival Extinction"):
+                continue
+            for c in e.get("sources", []):
+                if not allowed(c):
+                    continue
+                is_mod_census = bool(MODERN_CENSUS_RE.search(c))
+                for f in files_in(c):
+                    if is_priv_person or is_mod_census or bool(MODERN_CENSUS_RE.search(os.path.basename(f))):
+                        priv_image_paths.add(f)
+
     for k, p in people.items():
         if k in living:
             pub_people[k] = {"lv": 1, "sx": p["sex"], "famc": p["famc"], "fams": p["fams"]}
         is_private = k in living or k in recent
         evs_pub, evs_priv = [], []
         imgs_pub, imgs_priv = [], []
+        ev_req_living = set()
         for e in p["events"]:
             if e["tag"] in SKIP_TAGS or e["tag"] == "EVEN" and e.get("label") == "Archival Extinction":
                 continue
             evs_priv.append(event_of(e, p["by"], True))
-            evs_pub.append(event_of(e, p["by"], not is_private))
-            if e.get("place"):
-                used_places.add(e["place"])
+            ev_pub = event_of(e, p["by"], not is_private)
+            if k in recent and ev_pub.get("pk"):
+                clean_pk = _strip_street_prefix(ev_pub["pk"])
+                ev_pub["pk"] = clean_pk
+                ev_pub["pl"] = short_place(clean_pk)
+            elif not is_private:
+                ev_blob = " ".join([ev_pub.get("ev", ""), *(ev_pub.get("nt") or []), *(ev_pub.get("src") or [])])
+                lids = _living_ids_in_text(ev_blob, ignore_attribution=True)
+                if lids:
+                    ev_req_living |= lids
+                    ev_pub.pop("ev", None)
+                    ev_pub.pop("nt", None)
+                    ev_pub.pop("src", None)
+            evs_pub.append(ev_pub)
+            if k not in living and ev_pub.get("pk"):
+                used_places.add(ev_pub["pk"])
             for c in e.get("sources", []):
                 if not allowed(c):
                     continue
                 for f in files_in(c):
-                    priv_img = is_private or bool(
-                        re.search(r"\b19[45]0\s+(?:US\s+|U\.S\.\s+|federal\s+)?census\b|\bcensus\b[^;]{0,30}\b19[45]0\b", c, re.I)
-                    )
+                    priv_img = is_private or (f in priv_image_paths)
                     key = make_image(f, bool(priv_img), priv_imgs if priv_img else pub_imgs, c, k)
                     if key:
                         (imgs_priv if priv_img else imgs_pub).append(key)
@@ -1228,47 +1529,84 @@ def main():
                "link": p["link"], "regions": sorted({r for e in p["events"] for r in regions(e.get("place"))})}
         bq = year_qual(p["events"], ("Born", "Christened", "Baptized")) if p["by"] else ""
         dq = year_qual(p["events"], ("Died", "Buried")) if p["dy"] else ""
+        by2 = vital_upper_year(p["events"], ("Born", "Christened", "Baptized")) if p["by"] else None
+        dy2 = vital_upper_year(p["events"], ("Died", "Buried")) if p["dy"] else None
         if bq:
             rec["bq"] = bq
         if dq:
             rec["dq"] = dq
+        if by2:
+            rec["by2"] = by2
+        if dy2:
+            rec["dy2"] = dy2
         story = stories.get(k, [])
         rec["intro"] = intro_of(k, p, people, fams, names, living)
         if k in living:
             priv_people[k] = dict(rec, lv=1, ev=evs_priv, story=story, notes=notes, img=sorted(set(imgs_priv + imgs_pub)))
             continue
         pub_story, priv_only_story = [], []
+        story_req_living = set()
         if k not in recent and story:
             for sec in story:
-                sec_low = (sec.get("head", "") + " " + sec.get("html", "")).lower()
-                if any(re.search(rf"\b{re.escape(lnm.lower())}\b", sec_low) for lnm in living_only_names):
+                lids = _living_ids_in_text((sec.get("head", "") + " " + sec.get("html", "")), ignore_attribution=True)
+                if lids:
                     priv_only_story.append(sec)
+                    story_req_living |= lids
                 else:
                     pub_story.append(sec)
+        pub_notes, priv_only_notes = [], []
+        note_req_living = set()
+        if k not in recent and notes:
+            for nt in notes:
+                lids = _living_ids_in_text(nt, ignore_attribution=True)
+                if lids:
+                    priv_only_notes.append(nt)
+                    note_req_living |= lids
+                else:
+                    pub_notes.append(nt)
         pub_people[k] = dict(rec, ev=evs_pub, img=sorted(set(imgs_pub)),
-                             story=[] if k in recent else pub_story, notes=[] if k in recent else notes, rc=1 if k in recent else 0)
+                             story=[] if k in recent else pub_story, notes=[] if k in recent else pub_notes, rc=1 if k in recent else 0)
+        all_req_lv = ev_req_living | story_req_living | note_req_living
         if k in recent:
-            priv_people[k] = {"ev": evs_priv, "story": story, "notes": notes, "img": sorted(set(imgs_priv))}
-        elif imgs_priv or priv_only_story:
+            priv_people[k] = {"ev": evs_priv, "story": story, "notes": notes, "img": sorted(set(imgs_pub + imgs_priv))}
+        elif imgs_priv or priv_only_story or priv_only_notes or ev_req_living:
             priv_entry = {}
             if imgs_priv:
-                priv_entry["img"] = sorted(set(imgs_priv))
+                priv_entry["img"] = sorted(set(imgs_pub + imgs_priv))
             if priv_only_story:
                 priv_entry["story"] = story
+            if priv_only_notes:
+                priv_entry["notes"] = notes
+            if ev_req_living:
+                priv_entry["ev"] = evs_priv
             priv_people[k] = priv_entry
-            audience[k] = sorted(living_desc(k, 8))
+            audience[k] = sorted(set(audience.get(k, [])) | living_desc(k, 25) | all_req_lv)
+            if all_req_lv:
+                required_living[k] = sorted(all_req_lv)
 
     pub_fams, priv_fams = {}, {}
     for f, fam in fams.items():
         members = [x for x in (fam["husb"], fam["wife"]) if x]
         has_living = any(x in living for x in members)
+        has_recent = any(x in recent for x in members)
         evs = []
         for e in fam["events"]:
             if e["tag"] in SKIP_TAGS:
                 continue
-            evs.append(event_of(e, None, not has_living and not any(x in recent for x in members)))
-            if e.get("place"):
-                used_places.add(e["place"])
+            ev_f = event_of(e, None, not has_living and not has_recent)
+            if has_recent and ev_f.get("pk"):
+                clean_pk = _strip_street_prefix(ev_f["pk"])
+                ev_f["pk"] = clean_pk
+                ev_f["pl"] = short_place(clean_pk)
+            elif not has_living and not has_recent:
+                f_blob = " ".join([ev_f.get("ev", ""), *(ev_f.get("nt") or []), *(ev_f.get("src") or [])])
+                if _living_ids_in_text(f_blob, ignore_attribution=True):
+                    ev_f.pop("ev", None)
+                    ev_f.pop("nt", None)
+                    ev_f.pop("src", None)
+            evs.append(ev_f)
+            if not has_living and ev_f.get("pk"):
+                used_places.add(ev_f["pk"])
         pub_fams[f] = {"h": fam["husb"], "w": fam["wife"], "c": fam["chil"], "ev": [] if has_living else evs}
         if has_living:
             priv_fams[f] = {"ev": [event_of(e, None, True) for e in fam["events"] if e["tag"] not in SKIP_TAGS]}
@@ -1356,7 +1694,7 @@ def main():
                 if "person" in sc:
                     sc["person"] = _map_pid(sc["person"], idmap)
                 raw_service.append(sc)
-    service = []
+    pub_service, priv_service = [], []
     for s in raw_service:
         spid = str(s.get("person") or "").strip("@")
         s = dict(s, person=spid)
@@ -1364,8 +1702,10 @@ def main():
             story_problems.append(f"service.json: no such person {spid}")
         elif spid in living:
             raise SystemExit(f"service.json: {spid} is living and may not appear")
+        elif spid in recent:
+            priv_service.append(dict(s, _priv_pids=[spid]))
         else:
-            service.append(s)
+            pub_service.append(s)
 
     # Street-level neighborhood tours (site-src/neighborhoods.json): only non-living people may appear.
     # Portraits & family photographs (site-src/portraits.json + optional joined portraits): follow living/recent privacy.
@@ -1456,6 +1796,9 @@ def main():
         if ph.get("yr"):
             target_imgs[key]["yr"] = int(ph["yr"])
         photo_aud = sorted({x for p in pids for x in ([p] if p in living else audience.get(p, []))}) if is_priv else []
+        lv_in_photo = sorted(p for p in pids if p in living)
+        if is_priv and lv_in_photo:
+            image_required_living[key] = lv_in_photo
         for pid in pids:
             if is_priv:
                 pe = priv_people.setdefault(pid, {})
@@ -1477,10 +1820,11 @@ def main():
                     for st in jnb.get("stops", [])
                 ]
                 raw_neighborhoods.append(nbc)
-    neighborhoods = []
+    pub_neighborhoods, priv_neighborhoods = [], []
     for nb in raw_neighborhoods:
         nb_copy = dict(nb)
-        stops_out = []
+        pub_stops, priv_stops = [], []
+        priv_nb_pids = set()
         for st in nb.get("stops", []):
             st_copy = dict(st)
             valid_pids = []
@@ -1502,13 +1846,20 @@ def main():
                         st_copy["approx"] = bool(r.get("dropped")) or bool(r.get("approx"))
                 else:
                     story_problems.append(f"neighborhoods.json: place not on the map: {st_copy['place']}")
-            stops_out.append(st_copy)
-        nb_copy["stops"] = stops_out
-        blob_low = json.dumps(nb_copy, ensure_ascii=False).lower()
+            rc_in_stop = [p for p in valid_pids if p in recent]
+            if rc_in_stop:
+                priv_stops.append(st_copy)
+                priv_nb_pids.update(rc_in_stop)
+            else:
+                pub_stops.append(st_copy)
+        blob_low = json.dumps(dict(nb_copy, stops=pub_stops + priv_stops), ensure_ascii=False).lower()
         for lnm in living_only_names:
             if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
                 raise SystemExit(f"neighborhoods.json: {lnm} is living and may not appear")
-        neighborhoods.append(nb_copy)
+        if pub_stops:
+            pub_neighborhoods.append(dict(nb_copy, stops=pub_stops))
+        if priv_stops:
+            priv_neighborhoods.append(dict(nb_copy, stops=priv_stops, _priv_pids=sorted(priv_nb_pids)))
 
     # Immigrant crossings (site-src/voyages.json + optional joined voyages): only non-living people may appear.
     raw_voyages = list(read_json(os.path.join(SRC, "voyages.json"), {}).get("voyages", []))
@@ -1664,15 +2015,17 @@ def main():
 
     def _register_curated_image(fname, cite_str, pid_list):
         if not fname:
-            return fname
+            return fname, None
         base_fn = os.path.basename(str(fname).strip())
         if not cite_str or not allowed(cite_str):
-            return base_fn
+            return base_fn, None
         fpath = resolve_source_path(str(fname).strip()) or resolve_source_path(os.path.join("sources", base_fn))
         if not fpath:
-            return base_fn
-        is_priv = any(p in living or p in recent for p in (pid_list or [])) or bool(
-            re.search(r"\b19[45]0\s+(?:US\s+|U\.S\.\s+|federal\s+)?census\b|\bcensus\b[^;]{0,30}\b19[45]0\b", cite_str, re.I)
+            return base_fn, None
+        is_priv = (
+            any(p in living or p in recent for p in (pid_list or []))
+            or (fpath in priv_image_paths)
+            or bool(MODERN_CENSUS_RE.search(cite_str + " " + base_fn))
         )
         target_imgs = priv_imgs if is_priv else pub_imgs
         lead_pid = (pid_list or [""])[0]
@@ -1686,10 +2039,10 @@ def main():
                     continue
                 if is_priv:
                     pe = priv_people.setdefault(pid, {})
-                    pe["img"] = sorted(set((pe.get("img") or []) + [key]))
+                    pe["img"] = sorted(set((pub_people.get(pid, {}).get("img") or []) + (pe.get("img") or []) + [key]))
                 elif pid in pub_people:
                     pub_people[pid]["img"] = sorted(set((pub_people[pid].get("img") or []) + [key]))
-        return os.path.basename(fpath)
+        return os.path.basename(fpath), (key if is_priv else None)
 
     # Short 1-minute archival scene cards (site-src/curiosities.json + optional joined curiosities): only non-living people may appear.
     raw_curiosities = list(read_json(os.path.join(SRC, "curiosities.json"), {}).get("curiosities", []))
@@ -1700,13 +2053,20 @@ def main():
                 cuc = _dedup_slug(dict(jcu), cu_slugs)
                 cuc["people"] = _map_pids(jcu.get("people"), idmap)
                 raw_curiosities.append(cuc)
-    curiosities = []
+    pub_curiosities, priv_curiosities = [], []
     for cu in raw_curiosities:
         cu_copy = dict(cu)
         cu_copy["people"] = _clean_pid_list(cu.get("people"), "curiosities.json")
+        priv_keys = []
         if cu_copy.get("files"):
             cu_cite = cu_copy.get("src") or cu_copy.get("title") or ""
-            cu_copy["files"] = [_register_curated_image(fn, cu_cite, cu_copy["people"]) for fn in cu_copy["files"]]
+            reg_files = []
+            for fn in cu_copy["files"]:
+                bfn, pk = _register_curated_image(fn, cu_cite, cu_copy["people"])
+                reg_files.append(bfn)
+                if pk:
+                    priv_keys.append(pk)
+            cu_copy["files"] = reg_files
         if (cu_copy.get("lat") is None or cu_copy.get("lon") is None) and cu_copy.get("place"):
             r = places_raw.get(cu_copy["place"])
             if r and r.get("precision") == "place":
@@ -1718,7 +2078,11 @@ def main():
         for lnm in living_only_names:
             if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
                 raise SystemExit(f"curiosities.json: {lnm} is living and may not appear")
-        curiosities.append(cu_copy)
+        rc_pids = [p for p in cu_copy["people"] if p in recent]
+        if rc_pids:
+            priv_curiosities.append(dict(cu_copy, _priv_pids=rc_pids, _img_keys=priv_keys))
+        else:
+            pub_curiosities.append(cu_copy)
 
     # Signatures, house marks, monograms & seals gallery (site-src/signatures.json + optional joined signatures): only non-living people may appear.
     raw_signatures = list(read_json(os.path.join(SRC, "signatures.json"), {}).get("signatures", []))
@@ -1729,21 +2093,51 @@ def main():
                 sgc = _dedup_slug(dict(jsg), sg_slugs)
                 sgc["people"] = _map_pids(jsg.get("people"), idmap)
                 raw_signatures.append(sgc)
-    signatures = []
+    pub_signatures, priv_signatures = [], []
     for sg in raw_signatures:
         sg_copy = dict(sg)
         sg_copy["people"] = _clean_pid_list(sg.get("people"), "signatures.json")
+        priv_keys = []
         if sg_copy.get("file"):
-            sg_copy["file"] = _register_curated_image(
+            bfn, pk = _register_curated_image(
                 sg_copy["file"], sg_copy.get("src") or sg_copy.get("title") or "", sg_copy["people"]
             )
+            sg_copy["file"] = bfn
+            if pk:
+                priv_keys.append(pk)
         blob_low = json.dumps(sg_copy, ensure_ascii=False).lower()
         for lnm in living_only_names:
             if re.search(rf"\b{re.escape(lnm.lower())}\b", blob_low):
                 raise SystemExit(f"signatures.json: {lnm} is living and may not appear")
-        signatures.append(sg_copy)
+        rc_pids = [p for p in sg_copy["people"] if p in recent]
+        if rc_pids:
+            priv_signatures.append(dict(sg_copy, _priv_pids=rc_pids, _img_keys=priv_keys))
+        else:
+            pub_signatures.append(sg_copy)
 
-    lens_count = enrich_magic_lens(pub_imgs, living_only_names)
+    pub_chapters, priv_chapters = [], []
+    for ch in chapters:
+        ch_blob = json.dumps(ch, ensure_ascii=False)
+        lids = _living_ids_in_text(ch_blob, ignore_attribution=True)
+        if lids:
+            bad_nm = next((names.get(x) or x for x in sorted(lids)), "living person")
+            raise SystemExit(f"stories/{ch['slug']}: {bad_nm} is living and may not appear")
+        ch_pids = set(ch.get("people") or []) | {st.get("person") for st in ch.get("steps") or [] if st.get("person")}
+        rc_pids = sorted(p for p in ch_pids if p in recent)
+        if rc_pids:
+            priv_chapters.append(dict(ch, _priv_pids=rc_pids))
+        else:
+            pub_chapters.append(ch)
+
+    lens_count = enrich_magic_lens(pub_imgs, living_only_names, names_map=names, living_set=living)
+
+    # Purge any stale or moved WebP files from site/img/ and private/img/ so private scans never linger publicly.
+    for folder, active_keys in ((os.path.join(SITE, "img"), pub_imgs), (os.path.join(PRIV, "img"), priv_imgs)):
+        if os.path.isdir(folder):
+            keep_files = {f"{k}.webp" for k in active_keys} | {f"{k}_t.webp" for k in active_keys}
+            for fn in os.listdir(folder):
+                if fn.endswith(".webp") and fn not in keep_files:
+                    os.remove(os.path.join(folder, fn))
 
     joined_meta = [
         {
@@ -1755,54 +2149,155 @@ def main():
     ]
     site = {k: SITE_CONF[k] for k in ("name", "owner_name", "root_name", "story_footer", "history_footer", "origins_note",
                                       "request_example", "regions", "countries")}
-    public = {"built": date.today().isoformat(), "root": root, "site": site, "joined": joined_meta, "people": pub_people, "fams": pub_fams,
-              "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": chapters, "service": service,
-              "neighborhoods": neighborhoods, "voyages": voyages, "villages": villages, "plats": plats,
-              "curiosities": curiosities, "signatures": signatures}
-    private = {"built": public["built"], "people": priv_people, "fams": priv_fams, "images": priv_imgs,
+    public = {"built": date.today().isoformat(), "schema": 2, "root": root, "site": site, "joined": joined_meta, "people": pub_people, "fams": pub_fams,
+              "places": places, "images": pub_imgs, "history": history, "lines": lines, "stories": pub_chapters, "service": pub_service,
+              "neighborhoods": pub_neighborhoods, "voyages": voyages, "villages": villages, "plats": plats,
+              "curiosities": pub_curiosities, "signatures": pub_signatures}
+    private = {"built": public["built"], "schema": 2, "people": priv_people, "fams": priv_fams, "images": priv_imgs,
                "graph": graph, "living": sorted(living),
-               "audience": {k: audience[k] for k in priv_people if k not in living and audience.get(k)},
+               "audience": {k: audience[k] for k in set(priv_people) | recent if k not in living and audience.get(k)},
                "names": {k: names[k] for k in living}}
+    if required_living:
+        private["required_living"] = required_living
+    if image_required_living:
+        private["image_required_living"] = image_required_living
+    if priv_chapters:
+        private["stories"] = priv_chapters
+    if priv_service:
+        private["service"] = priv_service
+    if priv_neighborhoods:
+        private["neighborhoods"] = priv_neighborhoods
+    if priv_curiosities:
+        private["curiosities"] = priv_curiosities
+    if priv_signatures:
+        private["signatures"] = priv_signatures
 
-    os.makedirs(os.path.join(SITE, "data"), exist_ok=True)
-    for path, data in ((os.path.join(SITE, "data", "public.json"), public), (os.path.join(PRIV, "private.json"), private)):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    # Version stamps on the script and stylesheet links, so browsers fetch new copies after a deploy.
+    data_dir = os.path.join(SITE, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    for old_fn in os.listdir(data_dir):
+        if re.match(r"^(?:boot|archive)\.v[0-9a-f]+\.json(?:\.gz)?$", old_fn):
+            os.remove(os.path.join(data_dir, old_fn))
+
+    # Build lightweight ~170 KB gzipped boot payload + lazy archive payload for fast mobile startup.
+    boot_people = {}
+    archive_people = {}
+    for k, rec in pub_people.items():
+        if rec.get("lv"):
+            boot_people[k] = rec
+            continue
+        evs = rec.get("ev") or []
+        b_ev = next((e for e in evs if e.get("t") in ("Born", "Christened", "Baptized") and e.get("pk")), None)
+        d_ev = next((e for e in evs if e.get("t") in ("Died", "Buried") and e.get("pk")), None)
+        lite = {fk: fv for fk, fv in rec.items() if fk not in ("ev", "notes", "story")}
+        if b_ev:
+            lite["bpk"] = b_ev["pk"]
+        if d_ev:
+            lite["dpk"] = d_ev["pk"]
+        if rec.get("story"):
+            lite["hasStory"] = 1
+        boot_people[k] = lite
+        if evs or rec.get("notes") or rec.get("story"):
+            archive_people[k] = {"ev": evs, "notes": rec.get("notes") or [], "story": rec.get("story") or []}
+
+    boot_fams = {f: {"h": v["h"], "w": v["w"], "c": v["c"]} for f, v in pub_fams.items()}
+    archive_fams = {f: v["ev"] for f, v in pub_fams.items() if v.get("ev")}
+    boot_imgs = {
+        k: {fk: v[fk] for fk in ("src", "th", "w", "h", "title", "group", "yr", "people") if fk in v}
+        for k, v in pub_imgs.items()
+    }
+    archive_imgs = {
+        k: {fk: v[fk] for fk in ("file", "cite", "tr", "lens", "crop_key", "page_key") if fk in v}
+        for k, v in pub_imgs.items()
+    }
+    boot_stories = [
+        {"slug": c["slug"], "title": c["title"], "subtitle": c["subtitle"], "line": c["line"], "people": c["people"],
+         "stepCount": len(c.get("steps") or [])}
+        for c in pub_chapters
+    ]
+    boot_data = {
+        "built": public["built"], "schema": 2, "partial": 1, "root": root, "site": site, "joined": joined_meta,
+        "people": boot_people, "fams": boot_fams, "places": places, "images": boot_imgs,
+        "history": history, "lines": lines, "stories": boot_stories,
+        "service": [], "neighborhoods": [], "voyages": [], "villages": [], "plats": [], "curiosities": [], "signatures": [],
+        "counts": {
+            "stories": len(pub_chapters), "service": len(pub_service), "neighborhoods": len(pub_neighborhoods),
+            "voyages": len(voyages), "villages": len(villages), "plats": len(plats),
+            "curiosities": len(pub_curiosities), "signatures": len(pub_signatures),
+        },
+    }
+    archive_data = {
+        "schema": 2, "people": archive_people, "fams": archive_fams, "images": archive_imgs,
+        "stories": pub_chapters, "service": pub_service, "neighborhoods": pub_neighborhoods,
+        "voyages": voyages, "villages": villages, "plats": plats,
+        "curiosities": pub_curiosities, "signatures": pub_signatures,
+    }
+
+    _write_json_with_gz(os.path.join(data_dir, "public.json"), public)
+    with open(os.path.join(PRIV, "private.json"), "w", encoding="utf-8") as f:
+        json.dump(private, f, ensure_ascii=False, separators=(",", ":"))
+    tmp_boot = os.path.join(data_dir, "boot.tmp.json")
+    tmp_arch = os.path.join(data_dir, "archive.tmp.json")
+    b_hash = _write_json_with_gz(tmp_boot, boot_data)
+    a_hash = _write_json_with_gz(tmp_arch, archive_data)
+    boot_rel = f"data/boot.v{b_hash}.json"
+    arch_rel = f"data/archive.v{a_hash}.json"
+    os.replace(tmp_boot, os.path.join(SITE, boot_rel))
+    os.replace(tmp_boot + ".gz", os.path.join(SITE, boot_rel + ".gz"))
+    os.replace(tmp_arch, os.path.join(SITE, arch_rel))
+    os.replace(tmp_arch + ".gz", os.path.join(SITE, arch_rel + ".gz"))
+
+    # Version stamps on the script, stylesheet, and vendored Leaflet links, plus split-bundle URLs on <html>.
     with open(os.path.join(SRC, "index.html"), encoding="utf-8") as f:
         page = f.read().replace("{{SITE_NAME}}", html.escape(SITE_CONF["name"]))
+    page = page.replace('<html lang="en">', f'<html lang="en" data-boot="{boot_rel}" data-archive="{arch_rel}">', 1)
     for f in ("app.js", "style.css"):
         shutil.copy(os.path.join(SRC, f), os.path.join(SITE, f))
         with open(os.path.join(SRC, f), "rb") as fh:
             stamp = hashlib.sha1(fh.read()).hexdigest()[:10]
         page = page.replace(f'"{f}"', f'"{f}?v={stamp}"')
+    v_src = os.path.join(SRC, "vendor")
+    if os.path.isdir(v_src):
+        v_dst = os.path.join(SITE, "vendor")
+        os.makedirs(v_dst, exist_ok=True)
+        for vf in os.listdir(v_src):
+            sp = os.path.join(v_src, vf)
+            if os.path.isfile(sp):
+                shutil.copy2(sp, os.path.join(v_dst, vf))
+                with open(sp, "rb") as fh:
+                    vstamp = hashlib.sha1(fh.read()).hexdigest()[:10]
+                page = page.replace(f'"vendor/{vf}"', f'"vendor/{vf}?v={vstamp}"')
     with open(os.path.join(SITE, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
 
+    total_service = len(pub_service) + len(priv_service)
+    total_nb = len({nb.get("slug") for nb in pub_neighborhoods + priv_neighborhoods})
+    total_cu = len(pub_curiosities) + len(priv_curiosities)
+    total_sg = len(pub_signatures) + len(priv_signatures)
+    total_ch = len(pub_chapters) + len(priv_chapters)
     unplaced = sorted(pl for pl in used_places if pl not in places)
     print(f"site/: {len(pub_people)} people ({len(living)} living as stubs, {len(recent)} recent), "
           f"{len(pub_imgs)} public images, {len(places)} mapped places, {len(lines)} lines, {len(history)} historical events")
     print(f"private/: {len(priv_people)} records, {len(priv_imgs)} private images")
     if _SKIPPED_ARCHIVE:
         print(f"archive: {len(_SKIPPED_ARCHIVE)} manifest images skipped (not on local disk and S3 unavailable)")
-    print(f"{len(service)} service records")
-    if neighborhoods:
-        print(f"{len(neighborhoods)} neighborhood tours")
+    print(f"{total_service} service records")
+    if total_nb:
+        print(f"{total_nb} neighborhood tours")
     if voyages:
         print(f"{len(voyages)} immigrant voyages")
     if villages:
         print(f"{len(villages)} ancestral village clusters")
     if plats:
         print(f"{len(plats)} land plats")
-    if curiosities:
-        print(f"{len(curiosities)} curiosity scenes")
-    if signatures:
-        print(f"{len(signatures)} signatures and marks")
+    if total_cu:
+        print(f"{total_cu} curiosity scenes")
+    if total_sg:
+        print(f"{total_sg} signatures and marks")
     if portrait_count:
         print(f"{portrait_count} family portraits")
     if lens_count:
         print(f"{lens_count} deciphered manuscripts")
-    print(f"{len(chapters)} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
+    print(f"{total_ch} story chapters" + (": " + "; ".join(story_problems) if story_problems else ""))
     print(f"stories matched to {len(stories)} people; {len(unmatched)} headings unmatched; {len(unplaced)} places not mapped")
     if persp_left:
         print(f"\n{len(persp_left)} phrases name the project's root person and are shown to every reader as written "

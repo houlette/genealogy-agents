@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="{{SITE_NAME}}">
 <meta name="theme-color" content="#f6f2ea">
@@ -19,10 +20,11 @@ try {
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23a64b26'/%3E%3Cpath d='M32 14c-9 0-16 6.5-16 14.5 0 5.4 3.3 10.1 8.2 12.6L22 50h20l-2.2-8.9c4.9-2.5 8.2-7.2 8.2-12.6C48 20.5 41 14 32 14z' fill='%23fffdf8'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet"></noscript>
+<link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="style.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
+<script src="vendor/leaflet.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -31,7 +33,7 @@ try {
   <a class="brand" href="#/">{{SITE_NAME}}</a>
   <div class="aawrap" id="aawrap">
     <button class="aabtn" id="aabtn" type="button" aria-expanded="false" aria-controls="aapop" title="Text size and reading theme">Aa</button>
-    <div class="aapop" id="aapop" hidden></div>
+    <div class="aapop" id="aapop" role="dialog" aria-label="Text size, reading theme, and password" hidden></div>
   </div>
   <button class="menubtn" id="menubtn" type="button" aria-expanded="false" aria-controls="menu">Menu</button>
   <div class="menu" id="menu">
@@ -43,7 +45,7 @@ try {
       <a href="#/work" data-tab="work">Life &amp; work</a>
       <a href="#/records" data-tab="records">Records</a>
     </nav>
-    <div class="search"><input id="q" type="search" placeholder="Search people, places, stories" autocomplete="off" aria-label="Search people, places, and stories"><div class="qres" id="qres" role="listbox"></div></div>
+    <div class="search"><input id="q" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qres" placeholder="Search people, places, stories" autocomplete="off" aria-label="Search people, places, and stories"><div class="qres" id="qres" role="listbox"></div></div>
     <div class="me" id="me"></div>
   </div>
 </header>

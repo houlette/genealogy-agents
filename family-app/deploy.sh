@@ -38,12 +38,12 @@ if ! "$PYTHON" -c "import PIL, markdown" >/dev/null 2>&1; then
   done
 fi
 "$PYTHON" tools/build_site.py
-rsync -az --delete site/ "$HOST:$DIR/site/"
-rsync -az --delete private/ "$HOST:$DIR/private/"
+rsync -az --delay-updates --delete site/ "$HOST:$DIR/site/"
+rsync -az --delay-updates --delete private/ "$HOST:$DIR/private/"
 CHANGED=$(rsync -az --itemize-changes --exclude __pycache__ --exclude family.env --exclude data/ family-app/ "$HOST:$DIR/app/" | grep -v '/$' || true)
 if [ -n "$CHANGED" ]; then
   echo "App code changed:"; echo "$CHANGED"
-  ssh "$HOST" "cd $DIR/app && docker compose --env-file $ENV_FILE up -d --build"
+  ssh "$HOST" "cd \"$DIR/app\" && docker compose --env-file \"$ENV_FILE\" up -d --build"
   sleep "${DEPLOY_WAIT:-4}"
   ssh "$HOST" 'docker ps --filter name=family-api --format "family-api: {{.Status}}"'
 else
@@ -53,6 +53,14 @@ if [ -z "$URL" ]; then
   echo "No deploy.url in site-src/site.json, so the sign-in page was not checked."
   exit 0
 fi
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${URL%/}/signin" || true)
+ATTEMPTS=0
+STATUS=000
+while [ "$ATTEMPTS" -lt 5 ]; do
+  STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${URL%/}/signin" || true)
+  [ "$STATUS" = "200" ] && break
+  ATTEMPTS=$((ATTEMPTS + 1))
+  [ "${DEPLOY_WAIT:-4}" = "0" ] && break
+  sleep 2
+done
 echo "Sign-in page: HTTP $STATUS"
 [ "$STATUS" = "200" ] || { echo "Warning: the sign-in page did not answer 200."; exit 1; }

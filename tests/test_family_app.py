@@ -15,12 +15,14 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import tempfile
 import time
 import unittest
 import warnings
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support
 
 try:
@@ -474,7 +476,7 @@ class AccessRequests(AppCase):
     def test_denied_address_does_not_email_admin_again(self):
         self.post_request()
         tok = self.review_token()
-        self.assertEqual(self.client().post(f"/review/{tok}", data={"decision": "denied"}).status_code, 200)
+        self.assertEqual(self.client(ADMIN).post(f"/review/{tok}", data={"decision": "denied"}).status_code, 200)
         self.sent.clear()
         r = self.post_request()
         self.assertIn("Thank you", r.text)
@@ -526,18 +528,28 @@ class Review(AppCase):
         self.tok = self.review_token()
         self.sent.clear()
 
+    def test_unauthenticated_or_non_admin_cannot_view_or_post_review(self):
+        self.add_reader("amy@example.org", "I6")
+        for c in (self.client(origin=False), self.client("amy@example.org", origin=False)):
+            g = c.get(f"/review/{self.tok}", follow_redirects=False)
+            self.assertEqual(g.status_code, 302)
+            self.assertEqual(g.headers["location"], f"/signin?next=/review/{self.tok}")
+            self.assertNotIn("Nora Adler", g.text)
+        self.assertEqual(self.client().post(f"/review/{self.tok}", data={"decision": "approved"}).status_code, 403)
+        self.assertEqual(self.client("amy@example.org").post(f"/review/{self.tok}", data={"decision": "approved"}).status_code, 403)
+
     def test_review_page_preselects_single_guess(self):
-        r = self.client(origin=False).get(f"/review/{self.tok}")
+        r = self.client(ADMIN, origin=False).get(f"/review/{self.tok}")
         self.assertIn("Nora Smith asks to join", r.text)
         self.assertIn("<option value='I6' selected>", r.text)
         self.assertIn("Chosen from the name: Nora Adler [I6]", r.text)
         self.assertIn("Hugo Adler (1900", r.text)   # deceased people from public.json can be chosen too
 
     def test_unknown_review_token(self):
-        self.assertIn("not found", self.client(origin=False).get("/review/zzz").text)
+        self.assertIn("not found", self.client(ADMIN, origin=False).get("/review/zzz").text)
 
     def test_approve_links_person_and_emails_welcome(self):
-        r = self.client().post(f"/review/{self.tok}", data={"decision": "approved", "person": "I6"})
+        r = self.client(ADMIN).post(f"/review/{self.tok}", data={"decision": "approved", "person": "I6"})
         self.assertIn("Approved", r.text)
         row = self.sql("select * from readers where email = 'newbie@example.org'")[0]
         self.assertEqual((row["status"], row["person"], row["name"]), ("approved", "I6", "Nora Smith"))
@@ -553,16 +565,16 @@ class Review(AppCase):
         self.assertEqual(c.get("/api/me").json()["anchor"], "I6")
 
     def test_welcome_link_lasts_fourteen_days(self):
-        self.client().post(f"/review/{self.tok}", data={"decision": "approved"})
+        self.client(ADMIN).post(f"/review/{self.tok}", data={"decision": "approved"})
         exp = self.sql("select expires from links")[0]["expires"]
         self.assertAlmostEqual(exp - time.time(), self.mod.WELCOME_LINK_DAYS * 86400, delta=60)
 
     def test_approve_without_person_leaves_reader_unlinked(self):
-        self.client().post(f"/review/{self.tok}", data={"decision": "approved", "person": ""})
+        self.client(ADMIN).post(f"/review/{self.tok}", data={"decision": "approved", "person": ""})
         self.assertIsNone(self.sql("select person from readers where email = 'newbie@example.org'")[0]["person"])
 
     def test_deny_sends_nothing_and_blocks_sign_in(self):
-        r = self.client().post(f"/review/{self.tok}", data={"decision": "denied"})
+        r = self.client(ADMIN).post(f"/review/{self.tok}", data={"decision": "denied"})
         self.assertIn("Denied", r.text)
         self.assertEqual(self.sent, [])
         self.assertEqual(self.sql("select status from readers where email = 'newbie@example.org'")[0]["status"], "denied")
@@ -570,16 +582,16 @@ class Review(AppCase):
         self.assertEqual(self.sent, [])
 
     def test_second_decision_shows_already_decided(self):
-        self.client().post(f"/review/{self.tok}", data={"decision": "denied"})
-        r = self.client().post(f"/review/{self.tok}", data={"decision": "approved", "person": "I6"})
+        self.client(ADMIN).post(f"/review/{self.tok}", data={"decision": "denied"})
+        r = self.client(ADMIN).post(f"/review/{self.tok}", data={"decision": "approved", "person": "I6"})
         self.assertIn("Already decided", r.text)
         self.assertEqual(self.sql("select status from readers where email = 'newbie@example.org'")[0]["status"], "denied")
-        self.assertIn("Already decided", self.client(origin=False).get(f"/review/{self.tok}").text)
+        self.assertIn("Already decided", self.client(ADMIN, origin=False).get(f"/review/{self.tok}").text)
 
     def test_bad_decision_or_origin_refused(self):
-        self.assertEqual(self.client().post(f"/review/{self.tok}", data={"decision": "maybe"}).status_code, 400)
-        evil = self.client(origin=False, headers={"origin": "https://evil.example"})
-        self.assertEqual(evil.post(f"/review/{self.tok}", data={"decision": "approved"}).status_code, 400)
+        self.assertEqual(self.client(ADMIN).post(f"/review/{self.tok}", data={"decision": "maybe"}).status_code, 400)
+        evil = self.client(ADMIN, origin=False, headers={"origin": "https://evil.example"})
+        self.assertEqual(evil.post(f"/review/{self.tok}", data={"decision": "approved"}).status_code, 403)
         self.assertEqual(self.sql("select count(*) n from readers where email = 'newbie@example.org'")[0]["n"], 0)
 
     def test_guess_people(self):
@@ -1030,6 +1042,100 @@ class PublicJsonReread(Settings):
         self.assertEqual(self.mod.site_name(), "Renamed")
 
 
+class SecurityHardening(AppCase):
+    def test_xff_spoofing_uses_rightmost_proxy_ip(self):
+        # Attacker rotates leftmost X-Forwarded-For while reverse proxy appends real peer IP on the right.
+        for i in range(20):
+            c = self.client(headers={"x-forwarded-for": f"198.51.100.{i + 1}, 203.0.113.77"})
+            self.assertNotIn("Please wait", c.post("/signin", data={"email": f"u{i}@example.org"}).text)
+        c_blocked = self.client(headers={"x-forwarded-for": "198.51.100.250, 203.0.113.77"})
+        self.assertIn("Please wait", c_blocked.post("/signin", data={"email": "u99@example.org"}).text)
+
+    def test_password_change_requires_current_password_and_revokes_other_sessions_and_links(self):
+        self.add_reader("amy@example.org", "I6", name="Amy")
+        dev1 = self.client("amy@example.org")
+        dev2 = self.client("amy@example.org")
+        link_url = self.mod.new_link("amy@example.org", 60)
+        tok = link_url.split("t=")[1]
+        # First password set (no existing password) succeeds and revokes other sessions and pending links.
+        r1 = dev1.post("/api/password", data={"password": "first-password"})
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(dev1.get("/auth/check").status_code, 204)
+        self.assertEqual(dev2.get("/auth/check", headers={"x-forwarded-uri": "/api/x"}).status_code, 401)
+        self.assertIn("expired", self.client().post("/auth/login", data={"t": tok}).text)
+        # Subsequent change requires current_password.
+        self.assertEqual(dev1.post("/api/password", data={"password": "second-password"}).status_code, 400)
+        self.assertEqual(dev1.post("/api/password", data={"password": "second-password", "current_password": "wrong"}).status_code, 400)
+        self.assertEqual(dev1.post("/api/password", data={"password": "second-password", "current_password": "first-password"}).status_code, 200)
+
+    def test_six_digit_code_burns_after_five_failed_guesses(self):
+        self.add_reader("amy@example.org", "I6", name="Amy")
+        c = self.client()
+        c.post("/signin", data={"email": "amy@example.org"})
+        code = re.search(r"\b(\d{6})\b", self.sent[-1][2]).group(1)
+        # Short non-6-digit typos do not burn the email bucket or code.
+        for _ in range(3):
+            c.post("/auth/code", data={"email": "amy@example.org", "code": "12"})
+        # Five wrong 6-digit guesses burn the code even if the right code is tried on attempt 6.
+        wrong = "999999" if code != "999999" else "888888"
+        for _ in range(5):
+            self.assertIn("did not match", c.post("/auth/code", data={"email": "amy@example.org", "code": wrong}).text)
+        burned = c.post("/auth/code", data={"email": "amy@example.org", "code": code})
+        self.assertIn("did not match", burned.text)
+
+    def test_active_markup_uploads_rejected_and_exif_gps_stripped(self):
+        self.add_reader("amy@example.org", "I6", name="Amy")
+        amy = self.client("amy@example.org")
+        for payload, ct in ((b"<svg onload=alert(1)>", "image/png"), (b"<!doctype html><script>alert(1)</script>", "application/pdf")):
+            r = amy.post("/api/contribute", data={"message": "hi", "person": "I3"}, files={"photo": ("x.png", payload, ct)})
+            self.assertEqual(r.status_code, 400)
+        try:
+            from PIL import Image
+            buf = __import__("io").BytesIO()
+            im = Image.new("RGB", (16, 16), (120, 80, 40))
+            exif = im.getexif()
+            exif[271] = "SecretPhoneCamera"
+            exif[34853] = {1: "N", 2: (38, 15, 0)}  # GPSInfo tag
+            im.save(buf, format="JPEG", exif=exif.tobytes())
+            raw_jpg = buf.getvalue()
+            self.assertIn(b"SecretPhoneCamera", raw_jpg)
+            r_ok = amy.post("/api/contribute", data={"message": "Photo", "person": "I1"}, files={"photo": ("p.jpg", raw_jpg, "image/jpeg")})
+            self.assertEqual(r_ok.status_code, 200)
+            with open(os.path.join(self.data, "uploads", "1.jpg"), "rb") as fh:
+                saved = fh.read()
+            self.assertNotIn(b"SecretPhoneCamera", saved)
+        except ImportError:
+            pass
+
+    def test_cross_site_get_signout_does_not_drop_session_and_healthz_works(self):
+        self.assertEqual(self.client(origin=False).get("/healthz").json(), {"ok": True})
+        self.add_reader("amy@example.org", "I6")
+        c = self.client("amy@example.org", origin=False)
+        csrf_get = c.get("/auth/signout", headers={"sec-fetch-site": "cross-site"})
+        self.assertIn("Sign out?", csrf_get.text)
+        self.assertEqual(c.get("/auth/check").status_code, 204)
+        self.assertEqual(c.post("/auth/signout", headers={"origin": BASE}).status_code, 200)
+        self.assertEqual(self.client(headers={"cookie": c.headers["cookie"]}).get("/auth/check", headers={"x-forwarded-uri": "/api/x"}).status_code, 401)
+
+    def test_admin_audio_relink_and_email_redaction(self):
+        self.add_reader("amy@example.org", "I6", name="")
+        amy = self.client("amy@example.org")
+        self.assertEqual(amy.post("/api/contribute", data={"message": "", "person": "I1"},
+                                  files={"audio": ("v.m4a", b"M4A-DATA", "audio/mp4")}).status_code, 200)
+        admin = self.client(ADMIN)
+        self.assertEqual(amy.get("/admin/audio/1").status_code, 403)
+        self.assertEqual(admin.get("/admin/audio/1").content, b"M4A-DATA")
+        # Contributor without a saved name shows as 'Family member', never leaking email local-part.
+        admin.post("/admin/share/1")
+        self.assertEqual(amy.get("/api/private").json()["memories"]["I1"][0]["who"], "Family member")
+        # Admin can relink a reader's tree ID.
+        self.assertEqual(admin.post("/admin/relink", data={"email": "amy@example.org", "person": "I8"}, follow_redirects=False).status_code, 303)
+        self.assertEqual(amy.get("/api/me").json()["anchor"], "I8")
+        # Log helpers redact 6-digit OTPs and living names.
+        self.assertNotIn("654321", self.mod._safe_log_subject("Your sign-in code for Site: 654321"))
+        self.assertNotIn("Karl Adler", self.mod._safe_log_subject("Family site: Amy wrote about Karl Adler"))
+
+
 class PurePrivacyAndGuess(unittest.TestCase):
     """Runs close_family, visible_living, private_for and guess_people even when FastAPI or Python 3.12 is absent."""
 
@@ -1052,6 +1158,10 @@ class PurePrivacyAndGuess(unittest.TestCase):
                     pass
                 def on_event(self, *a, **kw):
                     return lambda fn: fn
+                def middleware(self, *a, **kw):
+                    return lambda fn: fn
+                def add_middleware(self, *a, **kw):
+                    pass
                 def get(self, *a, **kw):
                     return lambda fn: fn
                 def post(self, *a, **kw):
@@ -1059,6 +1169,7 @@ class PurePrivacyAndGuess(unittest.TestCase):
 
             fake_fastapi = types.ModuleType("fastapi")
             fake_fastapi.FastAPI = DummyApp
+            fake_fastapi.BackgroundTasks = object
             for attr in ("File", "Form", "Request", "UploadFile"):
                 setattr(fake_fastapi, attr, lambda *a, **kw: None)
             fake_resp = types.ModuleType("fastapi.responses")
@@ -1077,7 +1188,7 @@ class PurePrivacyAndGuess(unittest.TestCase):
             src = f.read()
         ns = {"re": re, "unicodedata": __import__("unicodedata"), "ADMIN_EMAIL": ADMIN,
               "private_data": lambda: priv_data}
-        for fn_name in ("close_family", "visible_living", "private_for", "_tokens", "guess_people"):
+        for fn_name in ("close_family", "visible_living", "_curated_item_visible", "_strip_priv_meta", "private_for", "_tokens", "guess_people"):
             m = re.search(rf"(?ms)^def {fn_name}\(.*?(?=\n(?:def |@app\.|# ---))", src)
             self.assertIsNotNone(m, fn_name)
             exec(m.group(0), ns)

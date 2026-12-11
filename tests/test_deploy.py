@@ -4,9 +4,11 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support
 from test_build_site import HAVE_DEPS, site_project
 
@@ -64,8 +66,8 @@ class DeployTests(unittest.TestCase):
         self.settings({"ssh_host": "user@host", "remote_dir": "/srv/fam", "url": "https://family.example.com/"})
         r, calls = self.deploy()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(calls[0], "rsync -az --delete site/ user@host:/srv/fam/site/")
-        self.assertEqual(calls[1], "rsync -az --delete private/ user@host:/srv/fam/private/")
+        self.assertEqual(calls[0], "rsync -az --delay-updates --delete site/ user@host:/srv/fam/site/")
+        self.assertEqual(calls[1], "rsync -az --delay-updates --delete private/ user@host:/srv/fam/private/")
         self.assertIn("--exclude family.env", calls[2])
         self.assertIn("--exclude data/", calls[2])
         self.assertTrue(calls[2].endswith("family-app/ user@host:/srv/fam/app/"))
@@ -80,7 +82,7 @@ class DeployTests(unittest.TestCase):
         r, calls = self.deploy(FAKE_CHANGED="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         ssh = [c for c in calls if c.startswith("ssh")]
-        self.assertEqual(ssh[0], "ssh user@host cd family/app && docker compose --env-file /etc/other.env up -d --build")
+        self.assertEqual(ssh[0], 'ssh user@host cd "family/app" && docker compose --env-file "/etc/other.env" up -d --build')
         self.assertIn("docker ps", ssh[1])
         self.assertIn("No deploy.url", r.stdout)
         self.assertFalse(any(c.startswith("curl") for c in calls))
